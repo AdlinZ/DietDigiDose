@@ -1,5 +1,6 @@
-jest.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
+jest.mock("@react-navigation/native", () => ({ useIsFocused: () => mockFocused }));
 import React from "react";
+import { Text, TouchableOpacity } from "react-native";
 import renderer, { act } from "react-test-renderer";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { AgentResponse, ChatSession, Message } from "./types";
@@ -14,12 +15,19 @@ const mockWait = jest.fn();
 const mockSpeak = jest.fn();
 const mockStop = jest.fn();
 const mockFetch = jest.fn();
+const mockHealthProfile = jest.fn();
+const mockImageLibrary = jest.fn();
+const mockRecorder = {
+  isRecording: false, isTranscribing: false,
+  startRecording: jest.fn(), stopRecording: jest.fn(),
+};
+let mockFocused = true;
 let mockOwner = { userId: 1, generation: 1, active: true };
 let mockCheck: (userId: number, generation: number) => boolean;
 let mockVoice: { onSpeechFinal: (text: string) => void; onDiscard: () => void };
 let mockUuid = 0;
 const mockRouter = { push: jest.fn(), replace: jest.fn(), back: jest.fn(), setParams: jest.fn(), canGoBack: () => true };
-const mockParams = {};
+const mockParams: { prompt?: string } = {};
 
 jest.mock("@react-native-async-storage/async-storage", () => ({ __esModule: true, default: {
   getItem: jest.fn(async (key: string) => mockStorage.get(key) ?? null),
@@ -27,22 +35,25 @@ jest.mock("@react-native-async-storage/async-storage", () => ({ __esModule: true
 } }));
 jest.mock("@/services/api", () => ({
   aiApi: { chat: (...args: unknown[]) => mockChat(...args), agentRun: (...args: unknown[]) => mockRun(...args), deleteConversation: (...args: unknown[]) => mockDelete(...args) },
-  healthApi: { profile: async () => null }, waitForAgentRun: (...args: unknown[]) => mockWait(...args), ApiError: class extends Error {},
+  healthApi: { profile: () => mockHealthProfile() }, waitForAgentRun: (...args: unknown[]) => mockWait(...args), ApiError: class extends Error {},
 }));
+jest.mock("@/contexts/ThemeContext", () => ({ useThemePreference: () => ({ resolvedTheme: "light" }) }));
 jest.mock("@/contexts/AuthContext", () => ({
   useAuth: () => ({ user: mockOwner.active ? { id: mockOwner.userId } : null, sessionGeneration: mockOwner.generation, isSessionCurrent: mockCheck }),
   useAuthFetch: () => mockFetch,
 }));
 jest.mock("@/components/Screen", () => ({ Screen: ({ children }: { children: React.ReactNode }) => children }));
 jest.mock("@/components/ThemedFontAwesome6", () => "Icon");
-jest.mock("@/components/VoiceWaveform", () => ({ VoiceWaveform: "VoiceWaveform" }));
 jest.mock("expo-blur", () => ({ BlurView: "BlurView" }));
-jest.mock("expo-image-picker", () => ({}));
+jest.mock("expo-image-picker", () => ({
+  MediaTypeOptions: { Images: "Images" },
+  launchImageLibraryAsync: () => mockImageLibrary(),
+}));
 jest.mock("expo-file-system", () => ({ Paths: { cache: { size: 0 } } }));
 jest.mock("expo-crypto", () => ({ randomUUID: () => `id-${++mockUuid}` }));
 jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
 jest.mock("@/hooks/useSafeRouter", () => ({ useSafeRouter: () => mockRouter, useSafeSearchParams: () => mockParams }));
-jest.mock("@/hooks/useVoiceRecorder", () => ({ useVoiceRecorder: (options: typeof mockVoice) => { mockVoice = options; return { isRecording: false, toggleRecording: jest.fn(), stopRecording: jest.fn() }; } }));
+jest.mock("@/hooks/useVoiceRecorder", () => ({ useVoiceRecorder: (options: typeof mockVoice) => { mockVoice = options; return mockRecorder; } }));
 jest.mock("@/hooks/useTTS", () => ({ useTTS: () => ({ speak: mockSpeak, stop: mockStop, isSpeaking: false, error: "" }) }));
 jest.mock("./AssistantMessageItem", () => ({ AssistantMessageItem: (props: unknown) => require("react").createElement("AssistantMessage", props) }));
 jest.mock("./AssistantDrawers", () => ({ HistoryDrawer: (props: unknown) => require("react").createElement("History", props), ShoppingListDrawer: () => null }));
@@ -79,6 +90,10 @@ async function mount() { await act(async () => { tree = renderer.create(<AIAssis
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockFocused = true;
+  mockRecorder.isRecording = false;
+  mockRecorder.isTranscribing = false;
+  mockHealthProfile.mockReset().mockResolvedValue(null);
   jest.useFakeTimers();
   mockStorage.clear(); mockUuid = 0;
   mockOwner = { userId: 1, generation: 1, active: true };
@@ -270,4 +285,133 @@ test("foreground cancellation suppresses late voice TTS without losing the submi
   expect(mockWait).not.toHaveBeenCalled();
   expect(mockSpeak).not.toHaveBeenCalled();
   expect(visibleMessages(tree).some(item => item.agentRun?.run.id === "run-A")).toBe(true);
+});
+
+test("a kitchen question remains an editable draft even with a prompt in the tab URL", async () => {
+  mockParams.prompt = "不应自动发送";
+  try {
+    await act(async () => { tree = renderer.create(<AIAssistantScreen draft="今晚还能做什么？" />); });
+    expect(tree.root.findByProps({ value: "今晚还能做什么？", multiline: true })).toBeTruthy();
+    expect(mockChat).not.toHaveBeenCalled();
+  } finally {
+    delete mockParams.prompt;
+  }
+});
+
+test("history is available only through More and opens the history drawer", async () => {
+  await mount();
+  const control = { accessibilityLabel: "历史对话" };
+  expect(tree.root.findAllByProps(control)).toHaveLength(0);
+  act(() => tree.root.findByProps({ accessibilityLabel: "更多操作" }).props.onPress());
+  act(() => tree.root.findByProps(control).props.onPress());
+  expect(tree.root.findAllByProps(control)).toHaveLength(0);
+  expect(history(tree).props.visible).toBe(true);
+});
+
+test("dietary restrictions appear only in More and refresh after editing the profile", async () => {
+  mockStorage.delete(key());
+  mockHealthProfile.mockResolvedValueOnce({
+    allergies: [
+      { name: "乳糖", type: "intolerance", severity: "moderate" },
+      { name: "坚果", type: "allergy", severity: "severe" },
+    ],
+    dietary_restrictions: ["无坚果", "低乳糖"],
+  });
+  await mount();
+  const control = { accessibilityLabel: "查看当前安全与饮食限制" };
+  const openMenu = () => act(() => tree.root.findByProps({ accessibilityLabel: "更多操作" }).props.onPress());
+  const notice = () => tree.root.findByProps(control);
+  const labels = () => notice().findAllByType(Text).map(node => node.props.children).flat().join("");
+  expect(tree.root.findAllByProps(control)).toHaveLength(0);
+  openMenu();
+  expect(labels()).toBe("饮食限制+2坚果过敏重度乳糖不耐受中度");
+  expect(notice().props.accessibilityValue.text).toContain("无坚果、低乳糖");
+  act(() => notice().props.onPress());
+  expect(mockRouter.push).toHaveBeenCalledWith("/health-profile");
+  expect(tree.root.findAllByProps(control)).toHaveLength(0);
+  const focus = async (focused: boolean) => {
+    mockFocused = focused;
+    await act(async () => { tree.update(<AIAssistantScreen />); });
+  };
+  await focus(false);
+  mockHealthProfile.mockResolvedValueOnce({ dietary_restrictions: ["低盐"], medications: "用药详情" });
+  await focus(true);
+  openMenu();
+  expect(labels()).toBe("饮食限制低盐已记录用药信息");
+  await focus(false);
+  await focus(true);
+  expect(tree.root.findAllByProps(control)).toHaveLength(0);
+});
+
+test("a welcome suggestion fills the composer without sending a message", async () => {
+  mockStorage.delete(key());
+  await mount();
+  const suggestion = tree.root.findByProps({ accessibilityLabel: "家里的食材能做什么？" });
+  act(() => suggestion.props.onPress());
+  expect(tree.root.findByProps({ accessibilityLabel: "问食语" }).props.value).toContain("保鲜库");
+  expect(mockChat).not.toHaveBeenCalled();
+});
+
+test("the composer always shows send and keeps photo recognition and voice inside tools", async () => {
+  mockStorage.delete(key());
+  await act(async () => { tree = renderer.create(<AIAssistantScreen draft="" />); });
+  const control = (accessibilityLabel: string) => tree.root.findByProps({ accessibilityLabel });
+  const suggestion = "今天吃得怎么样？";
+  expect(control("发送").props.disabled).toBe(true);
+  expect(tree.root.findAllByProps({ accessibilityLabel: "从相册识别食物" })).toHaveLength(0);
+  expect(tree.root.findAllByProps({ accessibilityLabel: "语音输入" })).toHaveLength(0);
+  act(() => control("问食语").props.onChangeText("   "));
+  expect(control("发送").props.disabled).toBe(true);
+  act(() => control(suggestion).props.onPress());
+  const draft = control("问食语").props.value;
+  expect(draft).toContain("饮食记录");
+  expect(control("发送").props.disabled).toBe(false);
+  act(() => control("打开工具").props.onPress());
+  expect(control("语音输入")).toBeTruthy();
+  expect(tree.root.findAllByProps({ accessibilityLabel: suggestion })).toHaveLength(0);
+  mockImageLibrary.mockResolvedValueOnce({ canceled: true });
+  await act(async () => { control("从相册识别食物").props.onPress(); });
+  expect(mockImageLibrary).toHaveBeenCalledTimes(1);
+  expect(control("打开工具").props.accessibilityState.expanded).toBe(false);
+  act(() => control("打开工具").props.onPress());
+  act(() => control("问食语").props.onFocus());
+  expect(control("打开工具").props.accessibilityState.expanded).toBe(false);
+  expect(control("问食语").props.value).toBe(draft);
+  expect(mockChat).not.toHaveBeenCalled();
+});
+
+test("an image attachment enables send without submitting an empty message", async () => {
+  await mount();
+  const control = (accessibilityLabel: string) => tree.root.findByProps({ accessibilityLabel });
+  act(() => control("打开工具").props.onPress());
+  const attachment = tree.root.findAllByType(TouchableOpacity).find(button =>
+    button.findAllByType(Text).some(text => text.props.children === "图片附件")
+  );
+  mockImageLibrary.mockResolvedValueOnce({ assets: [{ uri: "file:///meal.jpg", base64: "YWJj" }] });
+  await act(async () => { attachment!.props.onPress(); });
+  expect(control("问食语").props.value).toBe("");
+  expect(control("发送").props.disabled).toBe(false);
+  expect(mockChat).not.toHaveBeenCalled();
+});
+
+test("voice tools close on start and expose stop while preserving the draft", async () => {
+  await mount();
+  const control = (accessibilityLabel: string) => tree.root.findByProps({ accessibilityLabel });
+  act(() => control("问食语").props.onChangeText("稍后再问"));
+  act(() => control("打开工具").props.onPress());
+  mockRecorder.isRecording = true;
+  act(() => control("语音输入").props.onPress());
+  expect(mockRecorder.startRecording).toHaveBeenCalledTimes(1);
+  expect(control("打开工具").props.accessibilityState.expanded).toBe(false);
+  expect(control("发送").props.disabled).toBe(true);
+  act(() => control("停止录音").props.onPress());
+  expect(mockRecorder.stopRecording).toHaveBeenCalledTimes(1);
+  mockRecorder.isRecording = false;
+  mockRecorder.isTranscribing = true;
+  act(() => tree.update(<AIAssistantScreen />));
+  expect(control("发送").props.disabled).toBe(true);
+  mockRecorder.isTranscribing = false;
+  act(() => tree.update(<AIAssistantScreen />));
+  expect(control("问食语").props.value).toBe("稍后再问");
+  expect(control("发送").props.disabled).toBe(false);
 });

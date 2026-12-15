@@ -13,7 +13,7 @@ import FontAwesome6 from "@/components/ThemedFontAwesome6";
 import * as ImagePicker from "expo-image-picker";
 import { Screen } from "@/components/Screen";
 import { useAuth, useAuthFetch } from "@/contexts/AuthContext";
-import { useSafeRouter } from "@/hooks/useSafeRouter";
+import { useSafeRouter, useSafeSearchParams } from "@/hooks/useSafeRouter";
 import { recipesApi } from "@/services/api";
 
 type IngredientGroup = "主料" | "辅料" | "调味料";
@@ -69,7 +69,8 @@ export default function RecipeSubmitScreen() {
   const router = useSafeRouter();
   const { isAuthenticated, token } = useAuth();
   const authFetch = useAuthFetch();
-  const [activeTab, setActiveTab] = useState<"submit" | "mine">("submit");
+  const { tab } = useSafeSearchParams<{ tab?: string }>();
+  const [activeTab, setActiveTab] = useState<"submit" | "mine">(tab === "mine" ? "mine" : "submit");
   const [form, setForm] = useState(emptyForm);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -244,7 +245,7 @@ export default function RecipeSubmitScreen() {
           <FontAwesome6 name="arrow-left" size={15} colorClassName="accent-ink" />
         </TouchableOpacity>
         <View className="ml-3 flex-1">
-          <Text className="text-lg font-black text-ink">食谱创作中心</Text>
+          <Text className="text-lg font-black text-ink">菜谱投稿</Text>
           <Text className="text-[11px] text-copy-muted">分享好味道，审核后公开展示</Text>
         </View>
       </View>

@@ -1,52 +1,57 @@
 import { Text, TouchableOpacity, View } from "react-native";
-
+import { useScreenDockAction } from "@/contexts/DockActionContext";
 import FontAwesome6 from "@/components/ThemedFontAwesome6";
 
 export type InventorySegment = "inventory" | "recipes" | "kitchenware";
+type Library = "official" | "personal";
 
-export function InventorySegmentTabs({
-  active,
-  counts,
-  onChange,
-}: {
-  active: InventorySegment;
-  counts: Record<InventorySegment, number>;
-  onChange: (segment: InventorySegment) => void;
+function SectionChoice({ label, count, selected, disabled = false, onPress }: {
+  label: string;
+  count: number;
+  selected: boolean;
+  disabled?: boolean;
+  onPress: () => void;
 }) {
-  const segments = [
-    { key: "inventory" as const, label: "食材", icon: "boxes-stacked" },
-    { key: "recipes" as const, label: "食谱", icon: "utensils" },
-    { key: "kitchenware" as const, label: "厨具", icon: "fire-burner" },
-  ];
-
   return (
-    <View className="border-b border-line/70 bg-canvas/95 px-4 py-2">
-      <View className="h-11 flex-row items-center gap-1">
-        {segments.map((segment) => {
-          const isActive = active === segment.key;
-          return (
-            <TouchableOpacity
-              key={segment.key}
-              onPress={() => onChange(segment.key)}
-              accessibilityRole="tab"
-              accessibilityState={{ selected: isActive }}
-              className={`flex-1 flex-row items-center justify-center gap-1.5 rounded-full py-2.5 ${
-                isActive ? "bg-brand-fill shadow-xs" : "bg-transparent"
-              }`}
-            >
-              <FontAwesome6 name={segment.icon} size={12} colorClassName={isActive ? "accent-on-brand" : "accent-copy-muted"} />
-              <Text className={`text-xs ${isActive ? "font-black text-white" : "font-bold text-copy-muted"}`}>
-                {segment.label}
-              </Text>
-              <View className={`min-w-5 items-center rounded-full px-1.5 py-0.5 ${isActive ? "bg-surface/20" : "bg-background-secondary"}`}>
-                <Text className={`text-[9px] font-black ${isActive ? "text-white" : "text-copy-muted"}`}>
-                  {counts[segment.key]}
-                </Text>
-              </View>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
+    <TouchableOpacity accessibilityRole="tab" accessibilityLabel={`${label}，${count}`}
+      accessibilityState={{ selected, disabled }} disabled={disabled} onPress={onPress}
+      className="min-h-11 flex-row items-center gap-1.5 disabled:opacity-50">
+      <Text className={selected ? "text-base font-bold text-brand-strong" : "text-base text-ink/70"}>{label}</Text>
+      <Text className={selected ? "text-sm font-bold text-brand" : "text-sm text-copy-muted"}>{count}</Text>
+    </TouchableOpacity>
+  );
+}
+
+export function InventorySegmentTabs({ active, counts, onChange, onAdd, onHistory, library, onLibraryChange, signedIn }: {
+  active: InventorySegment;
+  counts: Record<"inventory" | "kitchenware" | Library, number>;
+  onChange: (segment: InventorySegment) => void;
+  onAdd: () => void;
+  onHistory: () => void;
+  library: Library;
+  onLibraryChange: (library: Library) => void;
+  signedIn: boolean;
+}) {
+  const label = { inventory: "食材", recipes: "食谱", kitchenware: "厨具" }[active];
+  useScreenDockAction({ route: "inventory", label: `存${label}`, onPress: onAdd });
+  const recipes = active === "recipes";
+  return (
+    <View className="flex-row flex-wrap items-center gap-x-3 bg-canvas px-4 py-1">
+      <SectionChoice label={recipes ? "官方库" : "食材"} count={recipes ? counts.official : counts.inventory}
+        selected={recipes ? library === "official" : active === "inventory"}
+        onPress={() => recipes ? onLibraryChange("official") : onChange("inventory")} />
+      <View className="h-3.5 w-px bg-line" />
+      <SectionChoice label={recipes ? "我的食谱" : "厨具"} count={recipes ? counts.personal : counts.kitchenware}
+        selected={recipes ? library === "personal" : active === "kitchenware"} disabled={recipes && !signedIn}
+        onPress={() => recipes ? onLibraryChange("personal") : onChange("kitchenware")} />
+      {recipes || (signedIn && active === "inventory") ? (
+        <TouchableOpacity onPress={recipes ? onAdd : onHistory} accessibilityRole="button"
+          accessibilityLabel={recipes ? "投稿" : "操作历史"}
+          className="ml-auto min-h-11 flex-row items-center gap-1.5 pl-1">
+          <FontAwesome6 name={recipes ? "pen-to-square" : "clock-rotate-left"} size={13} colorClassName="accent-brand" />
+          <Text className="text-sm font-semibold text-brand">{recipes ? "投稿" : "历史"}</Text>
+        </TouchableOpacity>
+      ) : null}
     </View>
   );
 }

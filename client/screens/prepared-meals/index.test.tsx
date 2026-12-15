@@ -4,6 +4,7 @@ import { Alert, Modal, Text, TextInput, TouchableOpacity } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { PreparedMeal, PreparedMealEventInput } from "@dietdigidose/contracts";
 
+let mockEatMealId: string | undefined;
 const mockList = jest.fn();
 const mockEvent = jest.fn();
 const mockAuthFetch = jest.fn();
@@ -13,7 +14,7 @@ let mockSessionGeneration = 1;
 const mockRandomUUID = jest.fn(() => "stable-time-correction");
 jest.mock("@/services/api", () => ({ dietApi: { preparedMeals: (...args: unknown[]) => mockList(...args), mealEvent: (...args: unknown[]) => mockEvent(...args) }, ApiError: class extends Error {} }));
 jest.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: mockUser, isAuthenticated: Boolean(mockUser), sessionGeneration: mockSessionGeneration }), useAuthFetch: () => mockAuthFetch }));
-jest.mock("@/hooks/useSafeRouter", () => ({ useSafeRouter: () => ({ back: jest.fn(), push: jest.fn() }) }));
+jest.mock("@/hooks/useSafeRouter", () => ({ useSafeSearchParams: () => ({ eatMealId: mockEatMealId }), useSafeRouter: () => ({ back: jest.fn(), push: jest.fn() }) }));
 jest.mock("expo-router", () => ({ useFocusEffect: (callback: () => void) => require("react").useEffect(callback, [callback]) }));
 jest.mock("@/components/Screen", () => ({ Screen: ({ children }: { children: React.ReactNode }) => children }));
 jest.mock("expo-file-system", () => ({ Paths: { cache: { size: 0 } } }));
@@ -58,6 +59,7 @@ beforeAll(async () => {
   act(() => warmup.unmount());
 }, 30_000);
 beforeEach(() => {
+  mockEatMealId = undefined;
   jest.clearAllMocks(); mockStore.clear(); mockUser = { id: 501 }; mockSessionGeneration = 1;
   activatePrivateStorage(501); activatePrivateStorage(502);
   mockList.mockReset().mockResolvedValue([meal(3, 1)]);
@@ -401,5 +403,28 @@ test.each([
   expect(output(tree)).not.toContain("剩余 ");
   expect(output(tree)).not.toContain("重试原提交");
   expect(mockStore.has(storageKey)).toBe(false);
+  act(() => tree.unmount());
+});
+
+test("kitchen opens only the requested portion for confirmation, without recording it", async () => {
+  mockEatMealId = "meal";
+  mockList.mockResolvedValueOnce([{ ...meal(1, 2), id: "other" }, meal(3, 0.5)]);
+  const tree = await renderScreen();
+  expect(tree.root.findByType(Modal).props.visible).toBe(true);
+  expect(tree.root.findByProps({ accessibilityLabel: "食用或丢弃份量" }).props.value).toBe("0.5");
+  act(() => tree.root.findByType(Modal).props.onRequestClose());
+  await act(async () => { press(tree, "刷新"); });
+  expect(tree.root.findByType(Modal).props.visible).toBe(false);
+  expect(mockEvent).not.toHaveBeenCalled();
+  act(() => tree.unmount());
+});
+
+test.each(["pending", "finished"])("kitchen does not reopen an unavailable portion (%s)", async state => {
+  mockEatMealId = "meal";
+  if (state === "pending") mockStore.set(storageKey, JSON.stringify(pendingRequest()));
+  else mockList.mockResolvedValueOnce([meal(4, 0)]);
+  const tree = await renderScreen();
+  expect(tree.root.findByType(Modal).props.visible).toBe(false);
+  expect(mockEvent).not.toHaveBeenCalled();
   act(() => tree.unmount());
 });

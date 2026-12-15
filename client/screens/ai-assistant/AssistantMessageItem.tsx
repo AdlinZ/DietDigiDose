@@ -141,19 +141,19 @@ export function AssistantMessageItem({
                 >
                   {msg.sender === "ai" && (
                     <Image
-                      source={require("@/assets/shiyu-avatar.jpg")}
-                      className="w-9 h-9 rounded-full border border-highlight mr-2.5 mt-0.5 shadow-xs"
+                      source={require("@/assets/images/shiyu.png")}
+                      className="mr-2 mt-1 h-9 w-9 rounded-full bg-kitchen-sage"
                       resizeMode="cover"
                     />
                   )}
 
                   <View
-                    className={`${msg.inventoryScanCard ? "max-w-[90%]" : "max-w-[78%]"} p-4 rounded-3xl shadow-xs ${
+                    className={`${msg.inventoryScanCard ? "flex-1" : "max-w-[84%]"} p-4 rounded-3xl shadow-xs ${
                       msg.sender === "user"
-                        ? "bg-brand-fill rounded-tr-none"
+                        ? "bg-brand-fill rounded-tr-md"
                         : msg.status === "failed"
                           ? "bg-danger-soft border border-critical/40 rounded-tl-none"
-                          : "bg-surface border border-line rounded-tl-none"
+                          : "bg-kitchen-paper border border-line rounded-tl-md"
                     }`}
                   >
                     {msg.imageUri || msg.imageRunId ? (
@@ -184,7 +184,7 @@ export function AssistantMessageItem({
                     {msg.sender === "ai" ? (
                       <AIMarkdown content={msg.text} />
                     ) : (
-                      <Text className="text-xs leading-6 font-bold text-white">
+                      <Text className="text-[15px] leading-6 text-on-brand">
                         {msg.text}
                       </Text>
                     )}

@@ -18,6 +18,9 @@ describe("login returnTo allowlist", () => {
       pathname: "/inventory",
       params: { action: "add" },
     });
+    expect(createAuthReturnTo("/journal", { ignored: true })).toEqual({ pathname: "/journal" });
+    expect(createAuthReturnTo("/prepared-meals", { action: "eat", servings: 1 }))
+      .toEqual({ pathname: "/prepared-meals" });
     expect(createAuthReturnTo("/cooking-queue", { ignored: "value" })).toEqual({
       pathname: "/cooking-queue",
     });
@@ -59,4 +62,11 @@ describe("login returnTo allowlist", () => {
     expect(createAuthReturnTo("/user-profile", { userId: 9, pendingAction: "follow" }))
       .toEqual({ pathname: "/user-profile", params: { userId: 9, pendingAction: "follow" } });
   });
+});
+
+test("community sign-in only preserves the supported following destination", () => {
+  expect(validateAuthReturnTo({pathname: "/community", params: {tab: "following", userId: 9}}))
+    .toEqual({pathname: "/community", params: {tab: "following"}});
+  expect(validateAuthReturnTo({pathname: "/community", params: {tab: "https://example.com"}}))
+    .toEqual({pathname: "/community"});
 });

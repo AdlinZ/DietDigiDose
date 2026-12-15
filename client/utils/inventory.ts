@@ -30,6 +30,15 @@ export const getInventoryStatus = (
   return { freshness: "fresh", daysRemaining };
 };
 
+export function getExpiringItems<T extends { expiration_date: string; is_available: boolean }>(
+  items: readonly T[], today = new Date()
+): T[] {
+  return items.filter(item => {
+    const { freshness } = getInventoryStatus(item, today);
+    return freshness === "urgent" || freshness === "expiring";
+  }).sort((a, b) => a.expiration_date.localeCompare(b.expiration_date));
+}
+
 export interface BadgeConfig {
   label: string;
   badgeBg: string;

@@ -1,37 +1,51 @@
 import React from "react";
 import renderer, { act } from "react-test-renderer";
-import { Animated, Text } from "react-native";
+import { ScrollView, Text, TouchableOpacity } from "react-native";
 import HomeScreen from "./index";
 
+const mockNavigate = jest.fn();
+const mockPush = jest.fn();
+let mockAuthenticated = true;
 const mockAuthFetch = jest.fn();
 const mockRefresh = jest.fn();
 let mockRecords: unknown[] = [];
 const mockInventory: unknown[] = [];
+let mockRecommendations: unknown;
+const mockQueue: unknown[] = [];
 const mockRecipes = [{ id: 1, title: "未知营养菜谱", calories: null, protein: null, carbs: null, fat: null,
   nutrition_basis: "unknown", tags: [], ingredients: [], category: "其他" }];
 jest.mock("./useHomeData", () => ({ useHomeData: () => ({
   todayRecords: mockRecords, recipes: mockRecipes, inventoryItems: mockInventory,
-  expiringItems: [], posts: [], healthLogs: [], loading: false, error: null, refresh: mockRefresh,
+  expiringItems: [], failures: [], recommendations: mockRecommendations, queue: mockQueue, preparedMeals: [], healthLogs: [], loading: false, error: null, refresh: mockRefresh,
 }) }));
 jest.mock("@/contexts/AuthContext", () => ({
-  useAuth: () => ({ user: { id: 1 }, isAuthenticated: true }), useAuthFetch: () => mockAuthFetch,
+  useAuth: () => ({ user: mockAuthenticated ? { id: 1 } : null, isAuthenticated: mockAuthenticated }), useAuthFetch: () => mockAuthFetch,
 }));
-jest.mock("@/hooks/useSafeRouter", () => ({ useSafeRouter: () => ({ push: jest.fn() }) }));
+jest.mock("@/hooks/useSafeRouter", () => ({ useSafeRouter: () => ({ push: mockPush, navigate: mockNavigate }) }));
 jest.mock("@/hooks/useHealthSummary", () => ({ useHealthSummary: () => ({ targetCalories: 2000, targetLabel: "参考目标" }) }));
 jest.mock("expo-router", () => ({ useFocusEffect: (callback: () => void) => require("react").useEffect(callback, [callback]) }));
-jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ top: 0 }) }));
+jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) }));
 jest.mock("@react-native-async-storage/async-storage", () => ({ getItem: async () => null }));
 jest.mock("@/components/Screen", () => ({ Screen: ({ children }: { children: React.ReactNode }) => children }));
-jest.mock("@/components/ThemedFontAwesome6", () => "Icon");
+jest.mock("@expo/vector-icons", () => ({ Ionicons: "Icon" }));
+jest.mock("@/hooks/useAppThemeColors", () => ({ useAppThemeColors: () => ({}) }));
 jest.mock("@/components/RecipeCover", () => ({ RecipeCover: () => null }));
 jest.mock("@/components/OnboardingProgressCard", () => ({ OnboardingProgressCard: () => null }));
-jest.mock("./TodayRecordsModal", () => ({ TodayRecordsModal: () => null }));
 jest.mock("@/services/api", () => ({
-  cookingQueueApi: { list: async () => [] },
-  recipesApi: {}, recommendationsApi: { event: async () => ({}) },
-  aiApi: { homeRecommendations: async () => ({ cards: [{ title: "未知营养菜谱", tag: "推荐", desc: "测试", calories: null, prompt: "查看菜谱", recipeId: 1 }],
-    recommendations: { items: [{ recipeId: 1, recipe: mockRecipes[0], features: { matchedIngredients: [], expiringIngredients: [] } }], requestId: "test", scoringVersion: "test" } }) },
+  recommendationsApi: { event: async () => ({}) },
 }));
+
+test("the kitchen tab and today summary both open the journal", async () => {
+  let tree!: renderer.ReactTestRenderer;
+  try {
+    await act(async () => { tree = renderer.create(<HomeScreen />); });
+    for (const label of ["手记", "查看饮食手记"]) {
+      mockNavigate.mockClear();
+      act(() => { tree.root.findByProps({ accessibilityLabel: label }).props.onPress(); });
+      expect(mockNavigate).toHaveBeenCalledWith("/journal");
+    }
+  } finally { if (tree) act(() => tree.unmount()); }
+});
 
 test.each([
   { value: null, expected: "未知", macro: "未知", progress: "热量待补全" },
@@ -47,8 +61,10 @@ test.each([
     expect(labels).toContain(expected);
     expect(labels).toContain(macro);
     expect(labels).toContain(progress);
-    expect(labels).toContain("营养待补全");
-    expect(labels).toContain("蛋白质未知");
+    if (value === null) {
+      expect(labels).toContain("营养待补全");
+      expect(tree.root.findByProps({ accessibilityLabel: "蛋白质未知" })).toBeTruthy();
+    }
   } finally {
     if (tree) act(() => tree.unmount());
     jest.useRealTimers();
@@ -59,25 +75,133 @@ test("home counts unconfirmed locations once and shows unknown latest-stock quan
   jest.useFakeTimers();
   const locations = ["", "冷藏", "冷冻", "常温", null, undefined, "未知", "柜子"];
   mockInventory.push(...locations.map((storage_location, id) => ({ id, food_name: `食材${id}`, storage_location, quantity: "" })));
-  const animation = jest.spyOn(Animated, "parallel").mockImplementation(() => ({
-    start: callback => callback?.({ finished: true }), stop: jest.fn(), reset: jest.fn(),
-  }));
   let tree!: renderer.ReactTestRenderer;
   const labels = () => tree.root.findAllByType(Text).map(node =>
     React.Children.toArray(node.props.children).filter(child => typeof child === "string" || typeof child === "number").join(""));
   try {
     await act(async () => { tree = renderer.create(<HomeScreen />); });
-    expect(labels()).toContain("冷藏 1 · 冷冻 1 · 常温 1 · 位置待确认 5");
-    expect(labels()).toContain("当前共 8 种食材，随时可以开始配餐");
-    expect(labels()).toContain("位置待确认");
-    await act(async () => { jest.advanceTimersByTime(4200); });
-    expect(labels()).toContain("位置待确认 · 数量未知，已加入你的保鲜库");
+    const storage = labels();
+    const heading = storage.indexOf("库存分布");
+    expect(storage.slice(heading + 1, heading + 10)).toEqual([
+      "共 8 样", "冷藏", "1", "冷冻", "1", "常温", "1", "位置待确认", "5",
+    ]);
+    expect(labels()).toContain("8 样食材");
+    expect(labels().join(" ")).toContain("位置待确认 · 数量未知");
     expect(labels().join(" ")).not.toContain("1份");
     expect(mockInventory.map(item => (item as { storage_location?: string | null }).storage_location)).toEqual(locations);
   } finally {
     if (tree) act(() => tree.unmount());
     mockInventory.length = 0;
-    animation.mockRestore();
     jest.useRealTimers();
+  }
+});
+
+test("only the calorie ring is capped when intake exceeds the target", async () => {
+  mockRecords = [{ calories: 2500, protein: 0, carbs: 0, fat: 0 }];
+  let tree!: renderer.ReactTestRenderer;
+  try {
+    await act(async () => { tree = renderer.create(<HomeScreen />); });
+    expect(tree.root.findAllByType(Text).map(node => node.props.children)).toContain("125%");
+    expect(tree.root.findAll(node => node.props.strokeDashoffset === 0).length).toBeGreaterThan(0);
+  } finally {
+    if (tree) act(() => tree.unmount());
+    mockRecords = [];
+  }
+});
+
+test.each([true, false])("kitchen shortcuts preserve the intended destination (signed in: %s)", async signedIn => {
+  jest.useFakeTimers();
+  mockAuthenticated = signedIn;
+  mockPush.mockClear();
+  let tree!: renderer.ReactTestRenderer;
+  try {
+    await act(async () => { tree = renderer.create(<HomeScreen />); });
+    for (const [label, target] of [
+      ["录入食材", { pathname: "/inventory", params: { action: "add" } }],
+      ["采购清单", { pathname: "/shopping-list" }],
+      ["烹饪队列", { pathname: "/cooking-queue" }],
+      ["记一餐", { pathname: "/diet-record", params: { action: "add" } }],
+    ] as const) {
+      const shortcut = tree.root.findByProps({ accessibilityRole: "button", accessibilityLabel: label });
+      act(() => shortcut.props.onPress());
+      if (signedIn) expect(mockPush).toHaveBeenLastCalledWith(target);
+      else expect(mockPush).toHaveBeenLastCalledWith("/login", { returnTo: target });
+    }
+    expect(mockPush).toHaveBeenCalledTimes(4);
+  } finally {
+    if (tree) act(() => tree.unmount());
+    mockAuthenticated = true;
+    jest.useRealTimers();
+  }
+});
+
+test.each([
+  { name: "confirmed", overrides: {}, action: "开始做饭", target: "/cooking-mode", params: { recipeId: 1 } },
+  { name: "missing", overrides: { missingIngredients: [{ name: "油" }] }, action: "看做法", target: "/recipe-detail", params: { id: 1, recommendationRequestId: "home-1" } },
+  { name: "quantity unknown", overrides: { uncertainIngredients: [{ name: "油" }] }, action: "看做法", target: "/recipe-detail", params: { id: 1, recommendationRequestId: "home-1" } },
+  { name: "no evidence", overrides: { matchedIngredients: [] }, action: "看做法", target: "/recipe-detail", params: { id: 1, recommendationRequestId: "home-1" } },
+  { name: "queued", overrides: {}, action: "查看队列", target: "/cooking-queue", params: { highlightRecipeId: 1 } },
+  { name: "in progress", overrides: {}, action: "继续做饭", target: "/cooking-mode", params: { recipeId: 1, queueItemId: "queue-1", queueVersion: 3, fromQueue: true } },
+])("kitchen recommendation action respects ingredients and queue status ($name)", async ({ name, overrides, action, target, params }) => {
+  mockPush.mockClear();
+  mockRecommendations = {
+    requestId: "home-1",
+    items: [{ recipeId: 1, hardConstraints: { unmet: [] }, features: {
+      inventoryCoverage: 100, missingIngredients: [], matchedIngredients: [{ name: "米" }], ...overrides,
+    } }],
+  };
+  if (name === "queued" || name === "in progress") mockQueue.push({
+    id: "queue-1", version: 3, recipeId: 1, recipeAvailable: true, title: "米饭", status: name === "queued" ? "waiting" : "cooking",
+  });
+  let tree!: renderer.ReactTestRenderer;
+  try {
+    await act(async () => { tree = renderer.create(<HomeScreen />); });
+    const buttons = tree.root.findAllByType(TouchableOpacity).filter(node =>
+      node.props.accessibilityLabel === action && node.findAllByType(Text).some(label => label.props.children === action));
+    expect(buttons).toHaveLength(1);
+    act(() => buttons[0].props.onPress());
+    expect(mockPush).toHaveBeenCalledWith(target, params);
+  } finally {
+    if (tree) act(() => tree.unmount());
+    mockQueue.length = 0;
+    mockRecommendations = undefined;
+  }
+});
+
+test("recommendations and kitchen notes stay together above shortcuts, and swipes update pagination", async () => {
+  let tree!: renderer.ReactTestRenderer;
+  try {
+    await act(async () => { tree = renderer.create(<HomeScreen />); });
+    const labels = tree.root.findAllByType(Text).map(node => node.props.children);
+    expect(labels.filter(label => ["未知营养菜谱", "查看库存", "查看待吃餐", "录入食材", "记一餐"].includes(label)))
+      .toEqual(["未知营养菜谱", "查看库存", "查看待吃餐", "录入食材", "记一餐"]);
+    expect(tree.root.findAllByProps({ accessibilityLabel: "切换到未知营养菜谱" })).toHaveLength(0);
+
+    mockRecipes.push({ ...mockRecipes[0], id: 2, title: "番茄面" });
+    await act(async () => { tree.update(<HomeScreen />); });
+    const selected = (title: string) => tree.root.findByProps({ accessibilityLabel: `切换到${title}` }).props.accessibilityState.selected;
+    expect(selected("未知营养菜谱")).toBe(true);
+    const carousel = tree.root.findAllByType(ScrollView).find(node => node.props.pagingEnabled)!;
+    const width = carousel.props.children[0].props.style.width;
+    act(() => carousel.props.onScroll({ nativeEvent: { contentOffset: { x: width } } }));
+    expect(selected("番茄面")).toBe(true);
+    expect(selected("未知营养菜谱")).toBe(false);
+  } finally {
+    mockRecipes.length = 1;
+    if (tree) act(() => tree.unmount());
+  }
+});
+
+test("kitchen starts with five section tabs and no second title row", async () => {
+  let tree!: renderer.ReactTestRenderer;
+  await act(async () => { tree = renderer.create(<HomeScreen />); });
+  try {
+    const tabs = tree.root.findAllByType(TouchableOpacity).filter(node => node.props.accessibilityRole === "tab");
+    expect(tabs.map(node => node.props.accessibilityLabel)).toEqual(["今日", "保鲜库", "菜谱", "备餐", "手记"]);
+    expect(tree.root.findAllByType(Text).some(node => node.props.children === "我的厨房")).toBe(false);
+    act(() => tabs[2].props.onPress());
+    expect(mockNavigate).toHaveBeenLastCalledWith("/inventory", { segment: "recipes" });
+  } finally {
+    act(() => tree.unmount());
   }
 });

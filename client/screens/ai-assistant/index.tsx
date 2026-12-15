@@ -13,6 +13,7 @@ import {
   TextInput,
   Image,
   ActivityIndicator,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   Alert,
@@ -21,6 +22,10 @@ import {
   StyleSheet,
 } from "react-native";
 import { BlurView } from "expo-blur";
+import { useThemePreference } from "@/contexts/ThemeContext";
+import { songti } from "@/utils/typography";
+import { useTabKeyboard } from "@/hooks/useTabKeyboard";
+import { ShiyuQuestions, ShiyuWelcome } from "./ShiyuWelcome";
 import { Screen } from "@/components/Screen";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSafeRouter, useSafeSearchParams } from "@/hooks/useSafeRouter";
@@ -36,19 +41,26 @@ import {
 } from "@/utils/userStorage";
 import { aiApi, ApiError, dietApi, healthApi, inventoryApi, recipesApi, waitForAgentRun } from "@/services/api";
 import { dateKeyAfterDays, toLocalDateKey, toLocalTimeKey } from "@/utils/date";
-import { hasSafetyProfile, safetySummary, type HealthProfile } from "@/utils/healthProfile";
+import type { HealthProfile } from "@/utils/healthProfile";
+import { SafetyMenuItem } from "./SafetyMenuItem";
 import { useVoiceRecorder } from "@/hooks/useVoiceRecorder";
 import { useTTS } from "@/hooks/useTTS";
-import { VoiceWaveform, type VoiceState } from "@/components/VoiceWaveform";
+import type { VoiceState } from "@/components/VoiceWaveform";
 import type { AgentActionProposal, AgentRunEvent, AgentResponse, AgentRunSummary, AIWriteConfirmation, ChatSession, DietRecordActionCard, DietRecordMissingCard, InventoryScanCard, InventoryScanFood, Message, SolutionCard } from "./types";
 import { inferInventoryCategory, normalizeInventoryScanFoods } from "./inventoryScan";
 import { AssistantMessageItem } from "./AssistantMessageItem";
 import { normalizeShoppingItems, type ShoppingItem } from "@/utils/shoppingList";
 import { HistoryDrawer, ShoppingListDrawer } from "./AssistantDrawers";
 
+// Browser textareas otherwise reserve two rows and clip longer suggestions.
+const webComposerProps = Platform.OS === "web"
+  ? { rows: 1, style: { minWidth: 0, fieldSizing: "content" } }
+  : {};
+
 type ChatHistoryMessage = { role: "user" | "assistant"; content: string };
 
 function GlassComposerBackdrop() {
+  const dark = useThemePreference().resolvedTheme === "dark";
   return (
     <View
       pointerEvents="none"
@@ -64,7 +76,7 @@ function GlassComposerBackdrop() {
     >
       <BlurView
         pointerEvents="none"
-        tint="systemMaterialLight"
+        tint={dark ? "systemMaterialDark" : "systemMaterialLight"}
         intensity={68}
         {...(Platform.OS === "android"
           ? { experimentalBlurMethod: "dimezisBlurView" as const }
@@ -75,7 +87,7 @@ function GlassComposerBackdrop() {
         pointerEvents="none"
         style={[
           StyleSheet.absoluteFillObject,
-          { backgroundColor: "rgba(255, 255, 255, 0.38)" },
+          { backgroundColor: dark ? "rgba(17, 23, 19, 0.54)" : "rgba(255, 255, 255, 0.38)" },
         ]}
       />
     </View>
@@ -125,34 +137,37 @@ function buildChatHistory(messages: Message[], userText: string): ChatHistoryMes
     .concat({ role: "user", content: userText.trim().slice(0, 12_000) });
 }
 
-export default function AIAssistantScreen() {
+export default function AIAssistantScreen({ draft }: { draft?: string } = {}) {
   const router = useSafeRouter();
   const focused = useIsFocused();
   const insets = useSafeAreaInsets();
-  const {
-    prompt,
-    prefill_food: prefillFood,
-    inventory_scan_job_id: inventoryScanJobId,
-    inventory_scan_image_uri: inventoryScanImageUri,
-    open_shopping_list: openShoppingList,
-  } = useSafeSearchParams<{
+  const params = useSafeSearchParams<{
     prompt?: string | string[];
     prefill_food?: string | string[];
     inventory_scan_job_id?: string | string[];
     inventory_scan_image_uri?: string | string[];
     open_shopping_list?: string | string[];
   }>();
+  const {
+    prompt,
+    prefill_food: prefillFood,
+    inventory_scan_job_id: inventoryScanJobId,
+    inventory_scan_image_uri: inventoryScanImageUri,
+    open_shopping_list: openShoppingList,
+  } = draft === undefined ? params : {};
   const { user, sessionGeneration, isSessionCurrent } = useAuth();
   const authFetch = useAuthFetch();
   const [healthProfile, setHealthProfile] = useState<HealthProfile | null>(null);
   const chatStorageKey = getUserStorageKey(CHAT_SESSIONS_STORAGE_KEY, user?.id);
   const shoppingListStorageKey = getUserStorageKey(SHOPPING_LIST_STORAGE_KEY, user?.id);
   const aiConsentStorageKey = getUserStorageKey("@ai_data_consent_v1", user?.id);
-  const [inputText, setInputText] = useState("");
+  const keyboardInset = useTabKeyboard();
+  const [inputFocused, setInputFocused] = useState(false);
+  const [inputText, setInputText] = useState(draft ?? "");
   const [pendingConsentText, setPendingConsentText] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [showToolsGrid, setShowToolsGrid] = useState(false);
-  const [voiceState, setVoiceState] = useState<VoiceState>("idle");
+  const [replyState, setReplyState] = useState<VoiceState>("idle");
   const [voiceTTSEnabled, setVoiceTTSEnabled] = useState(true);
   const [currentRecognizedText, setCurrentRecognizedText] = useState("");
   const [lastAIReplyText, setLastAIReplyText] = useState("");
@@ -229,12 +244,13 @@ export default function AIAssistantScreen() {
       setHealthProfile(null);
       return;
     }
+    if (!focused) return;
     let active = true;
     void healthApi.profile<HealthProfile>(authFetch)
       .then((profile) => { if (active) setHealthProfile(profile); })
       .catch(() => { if (active) setHealthProfile(null); });
     return () => { active = false; };
-  }, [authFetch, user?.id]);
+  }, [authFetch, focused, user?.id]);
 
   // --- TTS 语音播报 ---
   const { speak, stop: stopTTS, isSpeaking, error: ttsError } = useTTS();
@@ -243,15 +259,15 @@ export default function AIAssistantScreen() {
     stopTTS();
     setLastAIReplyText("");
     setCurrentRecognizedText("");
-    setVoiceState("idle");
+    setReplyState("idle");
   }, [scope, stopTTS]);
 
-  // 同步 TTS 的 isSpeaking 到 voiceState
+  // 同步 TTS 播放状态
   useEffect(() => {
-    if (!isSpeaking && voiceState === "speaking") {
-      setVoiceState("completed");
+    if (!isSpeaking && replyState === "speaking") {
+      setReplyState("completed");
     }
-  }, [isSpeaking, voiceState]);
+  }, [isSpeaking, replyState]);
 
   const voiceGeneration = useRef(0);
 
@@ -268,7 +284,7 @@ export default function AIAssistantScreen() {
     setSendError(null);
     const responseId = Crypto.randomUUID();
 
-    setVoiceState("thinking");
+    setReplyState("thinking");
     stopTTS();
 
     const userMsg: Message = {
@@ -303,7 +319,7 @@ export default function AIAssistantScreen() {
       setLastAIReplyText(replyText);
       // 聊天回复已经落入消息列表，不能让浏览器的 TTS 初始化或回调异常
       // 继续占用“思考中”状态。
-      setVoiceState("completed");
+      setReplyState("completed");
 
       if (voiceTTSEnabled) {
         speak(replyText);
@@ -317,17 +333,17 @@ export default function AIAssistantScreen() {
         ? { ...item, text: message, status: "failed" } : item));
       if (!isVoiceCurrent()) return;
       console.error("Voice pipeline error:", err);
-      setVoiceState("completed");
+      setReplyState("completed");
     }
     finally { releaseRequest(); }
   }, [chatReady, setMessages, requestGate, authFetch, currentSessionId, scope, speak, stopTTS, voiceTTSEnabled]);
 
-  const { isRecording, toggleRecording, stopRecording } = useVoiceRecorder({
+  const { isRecording, isTranscribing, startRecording, stopRecording } = useVoiceRecorder({
     focused,
     onDiscard: () => {
       voiceGeneration.current += 1;
       stopTTS();
-      setVoiceState("idle");
+      setReplyState("idle");
       setCurrentRecognizedText("");
     },
     scopeKey: scope,
@@ -343,7 +359,7 @@ export default function AIAssistantScreen() {
     onSpeechEmpty: () => {
       if (scopeRef.current !== scope) return;
       setCurrentRecognizedText("");
-      setVoiceState("completed");
+      setReplyState("completed");
       setMessages((prev) => [...prev, {
         id: String(Date.now()),
         sender: "ai",
@@ -353,25 +369,18 @@ export default function AIAssistantScreen() {
     },
   });
 
-  // --- 麦克风按钮处理（含全双工打断） ---
-  const handleMicPress = useCallback(() => {
-    if (voiceState === "speaking") {
-      stopTTS();
-      setVoiceState("listening");
-      toggleRecording();
-      return;
-    }
-    if (isRecording) {
-      setVoiceState("recognizing");
-      stopRecording();
-    } else {
-      stopTTS();
-      setCurrentRecognizedText("");
-      setLastAIReplyText("");
-      setVoiceState("listening");
-      toggleRecording();
-    }
-  }, [voiceState, isRecording, stopTTS, toggleRecording, stopRecording]);
+  const voiceState = isTranscribing ? "recognizing" : isRecording ? "listening" : replyState;
+  const capturingVoice = isRecording || isTranscribing;
+  const canSend = chatReady && !loading && !capturingVoice && Boolean(inputText.trim() || selectedImage);
+
+  const handleVoiceInput = () => {
+    setShowToolsGrid(false);
+    stopTTS();
+    setCurrentRecognizedText("");
+    setLastAIReplyText("");
+    setReplyState("idle");
+    void startRecording();
+  };
 
   // 🛒 智能采购清单 Modal State
   const [shoppingListModalVisible, setShoppingListModalVisible] = useState(false);
@@ -1223,7 +1232,7 @@ export default function AIAssistantScreen() {
     if (router.canGoBack()) {
       router.back();
     } else {
-      router.push("/(tabs)");
+      router.replace("/");
     }
   };
 
@@ -1252,14 +1261,9 @@ export default function AIAssistantScreen() {
     />
   );
 
-  const greeting = new Date().getHours() < 11
-    ? "早上好"
-    : new Date().getHours() < 18
-      ? "下午好"
-      : "晚上好";
-
   return (
-    <Screen safeAreaEdges={["top", "bottom", "left", "right"]}>
+    <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} className="flex-1">
+    <Screen style={keyboardInset ? { paddingBottom: keyboardInset } : undefined}>
       <Modal visible={pendingConsentText !== null} transparent animationType="fade" onRequestClose={() => setPendingConsentText(null)}>
         <View className="flex-1 justify-center bg-black/45 px-6">
           <View className="rounded-3xl bg-surface p-5 gap-4">
@@ -1282,31 +1286,24 @@ export default function AIAssistantScreen() {
           </View>
         </View>
       </Modal>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-        className="flex-1 flex-col justify-between"
-      >
+      <View className="min-h-0 flex-1">
         {sendError || chatStorageError ? <Text accessibilityRole="alert" className="px-4 py-2 text-xs text-critical">{sendError || chatStorageError}</Text> : null}
-        {/* Full Screen Header */}
-        <View className="relative flex-row items-center justify-between border-b border-line/70 bg-surface/45 px-4 py-2.5">
-          <TouchableOpacity
-            onPress={handleSafeGoBack}
-            accessibilityLabel="返回"
-            className="h-10 w-10 items-center justify-center rounded-full bg-surface/55 active:bg-surface"
-          >
-            <FontAwesome6 name="chevron-left" size={16} colorClassName="accent-ink" />
+        <View className="flex-row items-center px-4 pt-2">
+          <TouchableOpacity onPress={handleSafeGoBack} accessibilityRole="button" accessibilityLabel="返回"
+            className="mr-11 h-11 w-11 justify-center">
+            <FontAwesome6 name="chevron-left" size={17} colorClassName="accent-ink" />
           </TouchableOpacity>
-
-          <View pointerEvents="none" className="absolute inset-x-16 flex-row items-center justify-center">
-            <Text className="text-base font-black text-ink">食语</Text>
-            <View className="mx-2 h-3.5 w-px bg-line" />
-            <Text className="text-[11px] font-bold text-brand">AI 助手</Text>
+          <View className="flex-1 items-center">
+            {messages.length > 0 && <Text style={songti} className="text-xl font-black text-ink">食语</Text>}
           </View>
-
-          <TouchableOpacity
+          <TouchableOpacity onPress={handleStartNewChat} accessibilityRole="button" accessibilityLabel="新建对话"
+            className="h-11 w-11 items-center justify-center">
+            <FontAwesome6 name="pen-to-square" size={17} colorClassName="accent-ink" />
+          </TouchableOpacity>
+          <TouchableOpacity accessibilityRole="button"
             onPress={() => setHeaderMoreVisible(true)}
             accessibilityLabel="更多操作"
-            className="relative h-10 w-10 items-center justify-center rounded-full bg-surface/55 active:bg-surface"
+            className="relative h-11 w-11 items-center justify-center rounded-full active:bg-kitchen-sage"
           >
             <FontAwesome6 name="ellipsis" size={14} colorClassName="accent-ink" />
             {shoppingItems.length > 0 ? (
@@ -1323,23 +1320,10 @@ export default function AIAssistantScreen() {
           renderItem={renderMessage}
           keyExtractor={(message) => message.id}
           showsVerticalScrollIndicator={false}
-          contentContainerStyle={{ flexGrow: 1, paddingBottom: 24, paddingTop: 16 }}
-          className="flex-1 px-5"
-          ListEmptyComponent={
-            <View className="flex-1 items-center justify-center">
-              <View className="items-center px-4">
-                <View className="h-16 w-16 overflow-hidden rounded-[22px] border-2 border-white bg-brand-soft">
-                  <Image
-                    source={require("@/assets/shiyu-avatar.jpg")}
-                    className="h-16 w-16"
-                    resizeMode="cover"
-                  />
-                </View>
-                <Text className="mt-3 text-xs font-bold text-brand">{greeting}，{user?.username || "食友"}</Text>
-                <Text className="mt-1 text-center text-[22px] font-black leading-7 text-ink">今天想先解决哪一餐？</Text>
-              </View>
-            </View>
-          }
+          contentContainerStyle={{ flexGrow: 1, paddingVertical: messages.length ? 16 : 0 }}
+          keyboardShouldPersistTaps="handled"
+          className="min-h-0 flex-1 px-4"
+          ListEmptyComponent={<ShiyuWelcome />}
           ListFooterComponent={
             <>
               {currentRecognizedText ? (
@@ -1352,31 +1336,14 @@ export default function AIAssistantScreen() {
               {loading ? (
                 <View className="flex-row items-center gap-2 bg-surface p-3.5 rounded-2xl border border-line self-start ml-2 mb-4 shadow-xs">
                   <ActivityIndicator size="small" colorClassName="accent-brand" />
-                  <Text className="text-xs text-copy-muted font-bold">AI 正在为您检索食材库与营养数据库...</Text>
+                  <Text className="text-xs text-copy-muted font-bold">食语正在思考…</Text>
                 </View>
               ) : null}
             </>
           }
         />
 
-
-
-        {/* Floating composer: content remains visually continuous behind the frosted controls. */}
-        <View className="px-4 pb-3 pt-2">
-          {hasSafetyProfile(healthProfile) ? (
-            <TouchableOpacity
-              onPress={() => router.push("/health-profile")}
-              accessibilityLabel="查看当前安全与饮食限制"
-              className="mb-2 flex-row items-center self-start rounded-full bg-danger-soft/90 px-3 py-1.5"
-            >
-              <FontAwesome6 name="shield-halved" size={10} colorClassName="accent-critical" />
-              <Text className="ml-1.5 max-w-[290px] text-[10px] font-bold text-critical" numberOfLines={1}>
-                已按安全档案避开：{safetySummary(healthProfile).slice(0, 2).join("、")}
-              </Text>
-              <FontAwesome6 name="chevron-right" size={8} colorClassName="accent-critical" style={{ marginLeft: 6 }} />
-            </TouchableOpacity>
-          ) : null}
-
+        <View className="mx-auto w-full max-w-[600px] px-4 pb-2 pt-1">
           {/* Selected Image Attachment Badge */}
           {selectedImage && (
             <View className="relative mb-2 flex-row items-center self-start rounded-2xl bg-surface/80 p-1.5 pr-3">
@@ -1402,15 +1369,22 @@ export default function AIAssistantScreen() {
                 {(voiceState === "thinking" || voiceState === "recognizing") && <ActivityIndicator size="small" colorClassName="accent-brand" />}
                 {voiceState === "speaking" && <View className="w-2.5 h-2.5 rounded-full bg-info" />}
                 <Text className="text-xs font-bold text-brand" numberOfLines={1}>
-                  {voiceState === "listening" ? "正在倾听…说完停顿会自动提交" :
+                  {voiceState === "listening" ? "正在倾听，结束后自动提交" :
                    voiceState === "recognizing" ? "正在识别语音…" :
                    voiceState === "thinking" ? "食语正在思考…" :
                    voiceState === "speaking" ? "食语正在回答…" : ""}
                 </Text>
               </View>
+              {voiceState === "listening" && (
+                <TouchableOpacity accessibilityRole="button" accessibilityLabel="停止录音"
+                  onPress={stopRecording} className="min-h-11 flex-row items-center gap-1 px-2">
+                  <FontAwesome6 name="circle-stop" size={15} colorClassName="accent-critical" />
+                  <Text className="text-xs font-bold text-ink">停止录音</Text>
+                </TouchableOpacity>
+              )}
               {voiceState === "speaking" && (
                 <TouchableOpacity
-                  onPress={() => { stopTTS(); setVoiceState("idle"); }}
+                  onPress={() => { stopTTS(); setReplyState("idle"); }}
                   className="bg-danger-soft px-2.5 py-1 rounded-full border border-critical/40 flex-row items-center gap-1"
                 >
                   <FontAwesome6 name="circle-stop" size={10} colorClassName="accent-critical" />
@@ -1430,7 +1404,7 @@ export default function AIAssistantScreen() {
                 <Text className="text-[10px] font-bold text-info">重播回答</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                onPress={() => { setVoiceState("idle"); setLastAIReplyText(""); }}
+                onPress={() => { setReplyState("idle"); setLastAIReplyText(""); }}
                 className="rounded-full bg-surface border border-line px-2 py-1"
               >
                 <FontAwesome6 name="xmark" size={10} colorClassName="accent-copy-muted" />
@@ -1440,87 +1414,46 @@ export default function AIAssistantScreen() {
 
           {ttsError ? <Text className="mb-2 px-4 text-center text-[10px] text-critical">{ttsError}</Text> : null}
 
-          {!showToolsGrid ? (
-            <ScrollView
-              horizontal
-              keyboardShouldPersistTaps="handled"
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={{ gap: 8, paddingRight: 12 }}
-              className="mb-2"
-            >
-              <TouchableOpacity
-                onPress={() => setInputText("根据现有冰箱食材推荐一份健康、简单的晚餐")}
-                className="flex-row items-center rounded-full bg-surface/65 px-3 py-1.5"
-              >
-                <FontAwesome6 name="utensils" size={10} colorClassName="accent-brand" />
-                <Text className="ml-1.5 text-[10px] font-bold text-brand">现有食材做什么</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => setInputText("分析我今天的热量和营养摄入，并给出下一餐建议")}
-                className="flex-row items-center rounded-full bg-surface/65 px-3 py-1.5"
-              >
-                <FontAwesome6 name="chart-simple" size={10} colorClassName="accent-warm" />
-                <Text className="ml-1.5 text-[10px] font-bold text-warm">分析今日饮食</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={handleActionVisionFood}
-                className="flex-row items-center rounded-full bg-surface/65 px-3 py-1.5"
-              >
-                <FontAwesome6 name="camera" size={10} colorClassName="accent-copy-muted" />
-                <Text className="ml-1.5 text-[10px] font-bold text-copy-muted">拍照识别</Text>
-              </TouchableOpacity>
-            </ScrollView>
-          ) : null}
-
-          <View
-            className={`relative overflow-hidden rounded-[24px] p-3 shadow-lg ${isRecording ? "border border-critical/50" : ""}`}
-          >
-            <GlassComposerBackdrop />
+          {!messages.length && keyboardInset === null && !showToolsGrid && !selectedImage && !capturingVoice && (
+            <ShiyuQuestions onChoose={setInputText} />
+          )}
+          <View className={`rounded-[20px] border bg-kitchen-paper px-2 pb-2 pt-1 ${isRecording ? "border-critical" : inputFocused ? "border-brand" : "border-line"}`}>
             <TextInput
+              accessibilityLabel="问食语"
               value={inputText}
               onChangeText={setInputText}
-              placeholder={isRecording ? "正在倾听…" : selectedImage ? "想了解照片里的什么？" : "问食语：这一餐怎么吃？"}
+              onFocus={() => {
+                setInputFocused(true);
+                setShowToolsGrid(false);
+              }}
+              onBlur={() => setInputFocused(false)}
+              placeholder={isRecording ? "正在倾听…" : selectedImage ? "想了解这张图的什么？" : "问问食语…"}
+              {...webComposerProps}
               placeholderTextColorClassName="accent-copy-muted"
               multiline
-              className="min-h-[42px] max-h-[96px] px-1 py-1 text-sm leading-5 text-ink"
-              onSubmitEditing={() => handleSendMessage()}
+              className="min-h-11 max-h-[116px] resize-none px-2 py-2.5 text-base leading-6 text-ink outline-none"
+              onSubmitEditing={() => { if (canSend) void handleSendMessage(); }}
             />
-
-            <View className="mt-1 flex-row items-center justify-between">
-              <TouchableOpacity
-                onPress={() => setShowToolsGrid((prev) => !prev)}
-                className={`h-8 flex-row items-center rounded-full px-3 ${showToolsGrid ? "bg-brand-fill" : "bg-surface/55"}`}
-              >
-                <FontAwesome6 name={showToolsGrid ? "xmark" : "plus"} size={11} colorClassName={showToolsGrid ? "accent-on-brand" : "accent-ink"} />
-                <Text className={`ml-1.5 text-[10px] font-bold ${showToolsGrid ? "text-white" : "text-ink"}`}>
-                  {showToolsGrid ? "收起" : "工具"}
-                </Text>
+            <View className="flex-row items-center">
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel={showToolsGrid ? "收起工具" : "打开工具"}
+                disabled={capturingVoice}
+                accessibilityState={{ expanded: showToolsGrid, disabled: capturingVoice }}
+                onPress={() => {
+                  Keyboard.dismiss();
+                  setShowToolsGrid(prev => !prev);
+                }}
+                className="h-11 w-11 items-center justify-center">
+                <FontAwesome6 name={showToolsGrid ? "xmark" : "plus"} size={19} colorClassName="accent-brand-strong" />
               </TouchableOpacity>
-
-              <View className="ml-2 flex-row items-center gap-2">
-                <VoiceWaveform
-                  voiceState={voiceState}
-                  onPress={handleMicPress}
-                  size="sm"
-                />
-
-                {inputText.trim() || selectedImage ? (
-                  <TouchableOpacity
-                    onPress={() => handleSendMessage()}
-                    disabled={loading}
-                    className="h-8 w-8 items-center justify-center rounded-full bg-brand-fill"
-                  >
-                    <FontAwesome6 name="arrow-up" size={13} colorClassName="accent-on-brand" />
-                  </TouchableOpacity>
-                ) : null}
-              </View>
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel="发送"
+                accessibilityState={{ disabled: !canSend }} disabled={!canSend}
+                onPress={() => { setShowToolsGrid(false); void handleSendMessage(); }}
+                className="ml-auto h-11 w-11 items-center justify-center rounded-full bg-brand-fill disabled:opacity-50">
+                <FontAwesome6 name="arrow-up" size={19} colorClassName="accent-on-brand" />
+              </TouchableOpacity>
             </View>
           </View>
-
-          <View className="mt-1.5 flex-row items-center justify-center px-3">
-            <FontAwesome6 name="circle-info" size={8} colorClassName="accent-copy-muted" />
-            <Text className="ml-1 text-[9px] text-copy-muted">AI 营养建议仅供日常健康管理，不替代专业诊疗</Text>
-          </View>
+          <Text className="mt-3 text-center text-[11px] text-copy-muted">AI 营养建议仅供参考，不能替代专业诊疗</Text>
 
           {/* Expanded tools stay secondary to the conversation composer. */}
           {showToolsGrid && (
@@ -1531,12 +1464,12 @@ export default function AIAssistantScreen() {
                   setShowToolsGrid(false);
                   void handlePickImageAttachment("library");
                 }}
-                className="w-1/3 items-center gap-1.5 py-2 active:opacity-70"
+                className="w-1/4 items-center gap-1.5 py-2 active:opacity-70"
               >
                 <View className="h-10 w-10 items-center justify-center rounded-2xl bg-info-soft">
                   <FontAwesome6 name="image" size={16} colorClassName="accent-info" />
                 </View>
-                <Text className="text-[10px] font-bold text-ink">图片附件</Text>
+                <Text className="text-xs font-medium text-ink">图片附件</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -1544,25 +1477,39 @@ export default function AIAssistantScreen() {
                   setShowToolsGrid(false);
                   void handlePickImageAttachment("camera");
                 }}
-                className="w-1/3 items-center gap-1.5 py-2 active:opacity-70"
+                className="w-1/4 items-center gap-1.5 py-2 active:opacity-70"
               >
                 <View className="h-10 w-10 items-center justify-center rounded-2xl bg-background-secondary">
                   <FontAwesome6 name="camera-retro" size={16} colorClassName="accent-copy-muted" />
                 </View>
-                <Text className="text-[10px] font-bold text-ink">拍照附件</Text>
+                <Text className="text-xs font-medium text-ink">拍照附件</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
+                accessibilityRole="button" accessibilityLabel="从相册识别食物"
                 onPress={() => {
                   setShowToolsGrid(false);
                   handleActionVisionFood();
                 }}
-                className="w-1/3 items-center gap-1.5 py-2 active:opacity-70"
+                className="w-1/4 items-center gap-1.5 py-2 active:opacity-70"
               >
                 <View className="h-10 w-10 items-center justify-center rounded-2xl bg-brand/10">
                   <FontAwesome6 name="camera" size={16} colorClassName="accent-brand" />
                 </View>
-                <Text className="text-[10px] font-bold text-ink">识菜热量</Text>
+                <Text className="text-xs font-medium text-ink">识菜热量</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                accessibilityRole="button" accessibilityLabel="语音输入"
+                accessibilityHint="开始录音，结束后自动提交"
+                onPress={handleVoiceInput}
+                disabled={loading || !chatReady || voiceState === "thinking"}
+                className="w-1/4 items-center gap-1.5 py-2 active:opacity-70 disabled:opacity-50"
+              >
+                <View className="h-10 w-10 items-center justify-center rounded-2xl bg-brand/10">
+                  <FontAwesome6 name="microphone" size={16} colorClassName="accent-brand" />
+                </View>
+                <Text className="text-xs font-medium text-ink">语音输入</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -1570,12 +1517,12 @@ export default function AIAssistantScreen() {
                   setShowToolsGrid(false);
                   handleActionScanReceipt();
                 }}
-                className="w-1/3 items-center gap-1.5 py-2 active:opacity-70"
+                className="w-1/4 items-center gap-1.5 py-2 active:opacity-70"
               >
                 <View className="h-10 w-10 items-center justify-center rounded-2xl bg-highlight/15">
                   <FontAwesome6 name="receipt" size={16} colorClassName="accent-warm" />
                 </View>
-                <Text className="text-[10px] font-bold text-ink">扫码入库</Text>
+                <Text className="text-xs font-medium text-ink">扫码入库</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -1583,12 +1530,12 @@ export default function AIAssistantScreen() {
                   setShowToolsGrid(false);
                   handleActionFridgeClean();
                 }}
-                className="w-1/3 items-center gap-1.5 py-2 active:opacity-70"
+                className="w-1/4 items-center gap-1.5 py-2 active:opacity-70"
               >
                 <View className="h-10 w-10 items-center justify-center rounded-2xl bg-background-secondary">
                   <FontAwesome6 name="snowflake" size={16} colorClassName="accent-brand" />
                 </View>
-                <Text className="text-[10px] font-bold text-ink">冰箱清库</Text>
+                <Text className="text-xs font-medium text-ink">冰箱清库</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -1596,12 +1543,12 @@ export default function AIAssistantScreen() {
                   setShowToolsGrid(false);
                   handleOpenShoppingList();
                 }}
-                className="w-1/3 items-center gap-1.5 py-2 active:opacity-70"
+                className="w-1/4 items-center gap-1.5 py-2 active:opacity-70"
               >
                 <View className="h-10 w-10 items-center justify-center rounded-2xl bg-background-secondary">
                   <FontAwesome6 name="cart-shopping" size={16} colorClassName="accent-copy-muted" />
                 </View>
-                <Text className="text-[10px] font-bold text-ink">采购清单</Text>
+                <Text className="text-xs font-medium text-ink">采购清单</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -1609,17 +1556,17 @@ export default function AIAssistantScreen() {
                   setShowToolsGrid(false);
                   handleActionCookingVoice();
                 }}
-                className="w-1/3 items-center gap-1.5 py-2 active:opacity-70"
+                className="w-1/4 items-center gap-1.5 py-2 active:opacity-70"
               >
                 <View className="h-10 w-10 items-center justify-center rounded-2xl bg-danger-soft">
                   <FontAwesome6 name="fire-burner" size={16} colorClassName="accent-critical" />
                 </View>
-                <Text className="text-[10px] font-bold text-ink">做饭语音包</Text>
+                <Text className="text-xs font-medium text-ink">做饭语音包</Text>
               </TouchableOpacity>
             </View>
           )}
         </View>
-      </KeyboardAvoidingView>
+      </View>
 
       <Modal
         visible={Boolean(inventoryEditTarget)}
@@ -1846,7 +1793,16 @@ export default function AIAssistantScreen() {
               <FontAwesome6 name="cart-shopping" size={14} colorClassName="accent-warm" />
               <Text className="text-sm font-bold text-ink">采购清单</Text>
             </TouchableOpacity>
+            <SafetyMenuItem
+              profile={healthProfile}
+              onPress={() => {
+                setHeaderMoreVisible(false);
+                router.push("/health-profile");
+              }}
+            />
             <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="历史对话"
               onPress={() => {
                 setHeaderMoreVisible(false);
                 setHistoryDrawerVisible(true);
@@ -1899,5 +1855,6 @@ export default function AIAssistantScreen() {
       />
 
     </Screen>
+    </KeyboardAvoidingView>
   );
 }

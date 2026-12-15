@@ -2,22 +2,24 @@ let mockFocused = true;
 jest.mock("@react-navigation/native", () => ({ useIsFocused: () => mockFocused }));
 import React from "react";
 import renderer, { act } from "react-test-renderer";
-import { Modal, Platform, Text, TouchableOpacity } from "react-native";
+import { Alert, Modal, Platform, Text, TouchableOpacity } from "react-native";
 import type { Recipe } from "@/services/api";
 
 const mockRouter = { back: jest.fn(), push: jest.fn(), replace: jest.fn(), setParams: jest.fn() };
-let mockParams: { recipeId?: string; queueItemId?: string; queueVersion?: number } = { recipeId: "10" };
+let mockParams: { recipeId?: string; fromQueue?: boolean; queueItemId?: string; queueVersion?: number } = { recipeId: "10" };
 let mockUser: { id: number; username: string } | null = { id: 1, username: "测试大厨" };
 
 let mockSessionGeneration = 1;
 
 const mockRecipeDetail = jest.fn();
 const mockQueueList = jest.fn();
+const mockCompleteCooking = jest.fn();
 const mockVoiceCommand = jest.fn();
 const mockWaitForAgentRun = jest.fn();
 const mockVoiceRecorder = jest.fn();
 
 jest.mock("@/services/api", () => ({
+  dietApi: { completeCooking: (...args: unknown[]) => mockCompleteCooking(...args) },
   recipesApi: { detail: (id: number) => mockRecipeDetail(id) },
   cookingQueueApi: { list: () => mockQueueList() },
   aiApi: { voiceCommand: (...args: unknown[]) => mockVoiceCommand(...args) },
@@ -77,6 +79,7 @@ jest.mock("@/hooks/useRealtimeCookingVoice", () => ({
 
 const mockSetTimerSeconds = jest.fn();
 const mockSetTimerMode = jest.fn();
+const mockConfigureTimer = jest.fn();
 const mockSetIsTimerRunning = jest.fn();
 const mockFinishTimer = jest.fn();
 
@@ -89,6 +92,7 @@ jest.mock("@/hooks/useCookingTimer", () => ({
     isTimerRunning: false,
     setTimerSeconds: mockSetTimerSeconds,
     setTimerMode: mockSetTimerMode,
+    configureTimer: mockConfigureTimer,
     setIsTimerRunning: mockSetIsTimerRunning,
     finish: mockFinishTimer,
   }),
@@ -167,6 +171,58 @@ describe("CookingModeScreen", () => {
   const extractText = (node: renderer.ReactTestInstance) =>
     node.findAllByType(Text).map((t) => React.Children.toArray(t.props.children).join("")).join(" ");
 
+  test.each([
+    { remaining: 2, amount: null, queue: false, deducted: false },
+    { remaining: 1.5, amount: "0.5份", queue: false, deducted: true },
+    { remaining: 0, amount: "2份", queue: false, deducted: false },
+    { remaining: 0, amount: "2份", queue: true, deducted: false },
+  ])("receipt links confirmed records: $remaining left, queue=$queue", async ({ remaining, amount, queue, deducted }) => {
+    mockParams = { recipeId: "10", fromQueue: queue };
+    const day = "2026-12-13";
+    mockCompleteCooking.mockResolvedValue({
+      repeated: remaining === 0,
+      prepared_meal: { remaining_servings: remaining },
+      diet_record: amount ? { id: 42, amount, recorded_at: day } : null,
+      consumed_inventory_item_ids: deducted ? [1] : [],
+    });
+    await act(async () => { tree = renderer.create(<CookingModeScreen />); });
+    const find = (label: string) => tree!.root.findAllByType(TouchableOpacity).find(button => extractText(button) === label);
+    const press = async (label: string) => {
+      const button = find(label);
+      expect(button).toBeDefined();
+      await act(async () => { await button!.props.onPress(); });
+    };
+    await press("完成此步，下一步");
+    await press("完成此步，下一步");
+    await press("完成烹饪!");
+    const alert = jest.spyOn(Alert, "alert").mockImplementation(() => undefined);
+    await press("保存制作，不扣原料");
+    const errors = alert.mock.calls;
+    alert.mockRestore();
+    expect(errors).toEqual([]);
+
+    const receipt = tree!.root.findAllByType(Modal).find(modal => modal.props.visible)!;
+    expect(extractText(receipt)).toContain(remaining ? remaining + " 份待吃" : "没有剩余");
+    expect(extractText(receipt)).toContain(amount ? "已记入饮食：" + amount : "未新增饮食记录");
+    expect(extractText(receipt)).toContain(deducted ? "已扣减 1 项库存食材" : "未扣库存");
+    expect(find("查看待吃餐") !== undefined).toBe(remaining > 0);
+    expect(find("查看饮食记录") !== undefined).toBe(Boolean(amount));
+    expect(find("继续下一道") !== undefined).toBe(queue);
+    if (remaining) {
+      await press("查看待吃餐");
+      expect(mockRouter.replace).toHaveBeenLastCalledWith("/prepared-meals");
+    }
+    if (amount) {
+      await press("查看饮食记录");
+      expect(mockRouter.replace).toHaveBeenLastCalledWith("/diet-record", { view_date: day, view_record_id: 42 });
+    }
+    if (queue) {
+      await press("继续下一道");
+      expect(mockRouter.replace).toHaveBeenLastCalledWith("/cooking-queue");
+    }
+    expect(mockCompleteCooking).toHaveBeenCalledTimes(1);
+  });
+
   test("renders recipe steps and allows opening the kitchen timer modal", async () => {
     await act(async () => {
       tree = renderer.create(<CookingModeScreen />);
@@ -181,7 +237,7 @@ describe("CookingModeScreen", () => {
     const buttons = tree!.root.findAllByType(TouchableOpacity);
     const timerButton = buttons.find((btn) => {
       const text = extractText(btn);
-      return text.includes("建议") || text.includes("倒计时") || text.includes("正计时");
+      return text.includes("手动计时") || text.includes("原方时长") || text.includes("倒计时") || text.includes("正计时");
     });
     expect(timerButton).toBeDefined();
 
@@ -213,7 +269,7 @@ describe("CookingModeScreen", () => {
     const buttons = tree!.root.findAllByType(TouchableOpacity);
     const timerButton = buttons.find((btn) => {
       const text = extractText(btn);
-      return text.includes("建议") || text.includes("倒计时") || text.includes("正计时");
+      return text.includes("手动计时") || text.includes("原方时长") || text.includes("倒计时") || text.includes("正计时");
     });
     expect(timerButton).toBeDefined();
     await act(async () => {
@@ -230,7 +286,7 @@ describe("CookingModeScreen", () => {
     await act(async () => {
       modeToggle!.props.onPress();
     });
-    expect(mockSetTimerMode).toHaveBeenCalledWith("stopwatch");
+    expect(mockConfigureTimer).toHaveBeenCalledWith("stopwatch", 0);
 
     // Add 1 minute
     const addOneBtn = timerModal.findAllByType(TouchableOpacity).find((btn) =>
@@ -319,7 +375,7 @@ describe("CookingModeScreen", () => {
     expect(mockSetIsTimerRunning).not.toHaveBeenCalled();
     expect(speakWithVoiceFallback).not.toHaveBeenCalled();
     if (tree) {
-      expect(extractText(tree.root)).not.toMatch(/已为您开启倒计时|已为您切换至下一步/);
+      expect(extractText(tree.root)).not.toMatch(/已为您开启计时|已为您切换至下一步/);
       expect(extractText(tree.root)).not.toContain("2/3 步");
     }
   });
@@ -369,8 +425,8 @@ describe("CookingModeScreen", () => {
     await act(async () => { tree = renderer.create(<CookingModeScreen />); });
     await act(async () => { mockVoiceRecorder.mock.calls.at(-1)![0].onSpeechFinal("开始计时"); });
     expect(mockSetIsTimerRunning).toHaveBeenCalledTimes(1);
-    expect(extractText(tree!.root)).toContain("已为您开启倒计时");
-    expect(speakWithVoiceFallback).toHaveBeenCalledWith(mockAuthFetch, "已为您开启倒计时", expect.anything());
+    expect(extractText(tree!.root)).toContain("已为您开启计时");
+    expect(speakWithVoiceFallback).toHaveBeenCalledWith(mockAuthFetch, "已为您开启计时", expect.anything());
   });
 
   test("displays error when recipeId is invalid", async () => {

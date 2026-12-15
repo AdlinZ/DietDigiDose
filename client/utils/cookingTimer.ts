@@ -16,3 +16,18 @@ export function parseTimer(raw: string | null): CookingTimer | null {
     return { mode: value.mode, seconds: value.seconds, startedAt: value.startedAt };
   } catch { return null; }
 }
+
+
+// A countdown is offered only for one exact duration at the end of the instruction.
+export function exactStepSeconds(value: string): number | undefined {
+  const text = value.normalize("NFKC").trim();
+  const times = [...text.matchAll(/(\d+(?:\.\d+)?)\s*(小时|分钟|秒钟|秒)/g)];
+  if (times.length !== 1) return;
+  const match = times[0];
+  const before = text.slice(0, match.index);
+  const after = text.slice((match.index ?? 0) + match[0].length);
+  if (!before.trim() || /(?:[-~～–—至到]|[\d./]|约|大概|大约|不超过|至少|最多|不低于|不少于|不多于|将近)\s*$/u.test(before) ||
+      !/^(?:\s*(?:即可|为止))?\s*[。！!；;]?\s*$/u.test(after)) return;
+  const seconds = Number(match[1]) * (match[2] === "小时" ? 3600 : match[2] === "分钟" ? 60 : 1);
+  return Number.isInteger(seconds) && seconds > 0 ? seconds : undefined;
+}

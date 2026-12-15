@@ -6,7 +6,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { preparedMealEventSchema, type PreparedMeal, type PreparedMealEventInput } from "@dietdigidose/contracts";
 import { Screen } from "@/components/Screen";
 import { useAuth, useAuthFetch } from "@/contexts/AuthContext";
-import { useSafeRouter } from "@/hooks/useSafeRouter";
+import { useSafeRouter, useSafeSearchParams } from "@/hooks/useSafeRouter";
 import { ApiError, dietApi } from "@/services/api";
 import { getPrivateStorageGeneration, getUserStorageKey, removeUserPrivateStorage, writeUserPrivateStorage } from "@/utils/userStorage";
 import { mergePreparedMeals } from "@/utils/preparedMealState";
@@ -55,6 +55,8 @@ export default function PreparedMealsScreen() {
 
 function PreparedMealsAccount({ userId, generation }: { userId?: number; generation: number }) {
   const router = useSafeRouter();
+  const { eatMealId } = useSafeSearchParams<{ eatMealId?: string }>();
+  const requestedMeal = useRef(eatMealId);
   const authFetch = useAuthFetch();
   const [meals, setMeals] = useState<PreparedMeal[]>([]);
   const [loading, setLoading] = useState(false);
@@ -178,11 +180,18 @@ function PreparedMealsAccount({ userId, generation }: { userId?: number; generat
     finally { busy.current = false; if (isCurrent()) setSaving(false); }
   };
   const mutationsBlocked = saving || recovering || Boolean(pendingError) || Boolean(pending);
-  const open = (meal: PreparedMeal, type: PreparedMealEventInput["type"]) => {
+  const open = useCallback((meal: PreparedMeal, type: PreparedMealEventInput["type"]) => {
     const allocations = meal.allocations?.filter(row => row.status === "active") ?? [];
     setAllocationId(allocations.length === 1 ? allocations[0].id : null);
     setSelection({ meal, type }); setServings(String(Math.min(1, allocations.length === 1 ? allocations[0].remainingServings : meal.remaining_servings))); setDate(type === "reschedule" ? (allocations.length === 1 ? allocations[0].plannedDate : meal.planned_date) || toLocalDateKey() : toLocalDateKey());
-  };
+  }, []);
+  useFocusEffect(useCallback(() => {
+    if (!requestedMeal.current || loading || recovering || error) return;
+    const meal = meals.find(item => item.id === requestedMeal.current && item.remaining_servings > 0);
+    requestedMeal.current = undefined;
+    // Never replace a pending operation or submit anything from a navigation parameter.
+    if (meal && !mutationsBlocked && !selection) open(meal, "eat");
+  }, [loading, recovering, error, meals, mutationsBlocked, selection, open]));
   return <Screen className="flex-1 bg-background">
     <View className="px-5 py-4 flex-row items-center justify-between"><TouchableOpacity onPress={() => router.back()}><Text className="text-brand">返回</Text></TouchableOpacity><Text className="text-xl font-bold text-ink">待吃餐</Text><TouchableOpacity disabled={saving} onPress={load}><Text className="text-brand">刷新</Text></TouchableOpacity></View>
     <ScrollView contentContainerClassName="p-5 gap-4">
@@ -211,6 +220,7 @@ function PreparedMealsAccount({ userId, generation }: { userId?: number; generat
     </ScrollView>
     <Modal visible={Boolean(selection)} transparent animationType="fade" onRequestClose={() => setSelection(null)}><View className="flex-1 bg-black/50 justify-center px-6"><View className="rounded-3xl bg-surface p-6 gap-4">
       <Text className="text-xl font-bold text-ink">{selection?.editTime ? "纠正实际制作用时" : selection?.type === "eat" ? "记录我实际吃的份量" : selection?.type === "discard" ? "记录丢弃" : "调整计划"}</Text>
+      {selection && <Text className="text-ink">{selection.meal.food_name} · 剩余 {selection.meal.remaining_servings} 份</Text>}
       {!selection?.editTime && selection?.meal.allocations?.some(row => row.status === "active") ? <View className="gap-2">
         <Text className="text-copy-muted">选择餐次安排</Text>
         {selection.meal.remaining_servings > selection.meal.allocations.filter(row => row.status === "active" || row.status === "conflict").reduce((sum, row) => sum + row.remainingServings, 0) ? <TouchableOpacity accessibilityRole="radio" accessibilityState={{ checked: allocationId === "unallocated" }} onPress={() => { setAllocationId("unallocated"); setServings(String(Math.min(1, selection.meal.remaining_servings - selection.meal.allocations!.filter(row => row.status === "active" || row.status === "conflict").reduce((sum, row) => sum + row.remainingServings, 0)))); }}><Text className="text-brand">未安排的份量</Text></TouchableOpacity> : null}

@@ -3713,6 +3713,44 @@ describe("core business authorization", () => {
   });
 });
 
+test("cooking receipt replay preserves the previous day's intake and deducts stock once", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-13T23:58:00+08:00") });
+  const account = await register("cooking-midnight-306@example.com");
+  const stock = await api("/api/v1/inventory", { token: account.token, method: "POST", body: JSON.stringify({
+    food_name: "跨日炊饭米", category: "粮油干货", quantity: "500g", quantity_value: 500,
+    quantity_unit: "g", expiration_date: "2027-01-01", storage_location: "常温",
+  }) });
+  assert.equal(stock.response.status, 201);
+  const stockId = (stock.body as JsonObject).id;
+  const payload = {
+    idempotency_key: "cooking-midnight-306",
+    inventory_consumptions: [{ item_id: stockId, version: 1, mode: "amount", amount_value: 100, unit: "g" }],
+    production: { food_name: "跨日煲仔饭", produced_servings: 2, eaten_servings: 2,
+      eaten_at: "2026-12-13", eaten_time: "23:58", meal_type: "晚餐", nutrition_per_serving: {} },
+  };
+  const complete = () => api("/api/v1/diet-records/cooking-completions", {
+    token: account.token, method: "POST", body: JSON.stringify(payload),
+  });
+  const first = await complete();
+  assert.equal(first.response.status, 201, JSON.stringify(first.body));
+
+  t.mock.timers.setTime(new Date("2026-12-14T00:03:00+08:00").getTime());
+  const retry = await complete();
+  assert.equal(retry.response.status, 200);
+  const receipt = retry.body as JsonObject;
+  assert.equal(receipt.repeated, true);
+  assert.equal(receipt.prepared_meal.remaining_servings, 0);
+  assert.equal(receipt.diet_record.recorded_at, "2026-12-13");
+  assert.equal(receipt.diet_record.recorded_time, "23:58");
+  assert.equal(receipt.diet_record.id, (first.body as JsonObject).diet_record.id);
+  assert.equal(receipt.diet_record.calories, null);
+  const previous = await api("/api/v1/diet-records?date=2026-12-13", { token: account.token });
+  assert.deepEqual((previous.body as JsonObject[]).map(row => row.id), [receipt.diet_record.id]);
+  const today = await api("/api/v1/diet-records?date=2026-12-14", { token: account.token });
+  assert.deepEqual(today.body, []);
+  assert.equal((db.prepare("SELECT quantity_value FROM inventory_items WHERE id=?").get(stockId) as JsonObject).quantity_value, 400);
+});
+
 test("prepared meals separate production, later eating and discard atomically", async () => {
   const first = await register("prepared-190-first@example.com");
   const second = await register("prepared-190-second@example.com");

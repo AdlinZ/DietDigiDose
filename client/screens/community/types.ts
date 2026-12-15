@@ -18,6 +18,7 @@ export interface Post {
   question_status?: "open" | "resolved" | null;
   accepted_comment_id?: number | null;
   author_is_expert?: boolean;
+  author_is_followed?: boolean;
   recommendation_reason?: string;
   recommendation_score?: number;
   ip_location?: string | null;

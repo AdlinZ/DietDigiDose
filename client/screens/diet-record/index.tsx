@@ -59,6 +59,11 @@ function normalizeRecordedTime(value: string) {
   return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
 }
 
+function weekOffsetForDate(date: Date, today: Date) {
+  const daysAgo = Math.max(0, Math.round((today.getTime() - date.getTime()) / 86400000));
+  return -Math.floor(daysAgo / 7);
+}
+
 export default function DietRecordScreen() {
   const router = useSafeRouter();
   const params = useSafeSearchParams<any>();
@@ -68,8 +73,12 @@ export default function DietRecordScreen() {
   const { targetCalories: targetCal, targetLabel } = useHealthSummary();
 
   const todayStr = toLocalDateKey();
-  const [selectedDate, setSelectedDate] = useState(todayStr);
-  const [weekOffset, setWeekOffset] = useState(0);
+  const viewDate = typeof params.view_date === "string" && params.view_date <= todayStr && parseDateKey(params.view_date)
+    ? params.view_date as string : null;
+  const viewRecordId = Number.isSafeInteger(Number(params.view_record_id)) ? Number(params.view_record_id) : null;
+  const [selectedDate, setSelectedDate] = useState(viewDate ?? todayStr);
+  const [weekOffset, setWeekOffset] = useState(() => viewDate
+    ? weekOffsetForDate(parseDateKey(viewDate)!, parseDateKey(todayStr)!) : 0);
   const accountScope = useMemo(() => ({ userId: user?.id, isAuthenticated, authFetch, sessionGeneration }), [user?.id, isAuthenticated, authFetch, sessionGeneration]);
   const recordScope = useMemo(() => ({ accountScope, selectedDate }), [accountScope, selectedDate]);
   const weekScope = useMemo(() => ({ accountScope, weekOffset, todayStr }), [accountScope, weekOffset, todayStr]);
@@ -92,6 +101,7 @@ export default function DietRecordScreen() {
   const [modalVisible, setModalVisible] = useState(false);
   const [formAccountScope, setFormAccountScope] = useState(accountScope);
   const [calendarVisible, setCalendarVisible] = useState(false);
+  const [timelineExpanded, setTimelineExpanded] = useState(false);
   const [calendarMonth, setCalendarMonth] = useState(() => {
     const now = new Date();
     return new Date(now.getFullYear(), now.getMonth(), 1);
@@ -132,6 +142,13 @@ export default function DietRecordScreen() {
     setFat("");
     setImageUrl("");
   }, [accountScope]);
+
+  // Receipt links select a saved day without starting a new-entry form.
+  useEffect(() => {
+    if (!viewDate) return;
+    setSelectedDate(viewDate);
+    setWeekOffset(weekOffsetForDate(parseDateKey(viewDate)!, addLocalDays(0)));
+  }, [viewDate, viewRecordId]);
 
   // 监听路由预填参数
   useEffect(() => {
@@ -214,8 +231,7 @@ export default function DietRecordScreen() {
     const selectedStart = new Date(date.getFullYear(), date.getMonth(), date.getDate());
     if (selectedStart > todayStart) return;
 
-    const daysAgo = Math.max(0, Math.round((todayStart.getTime() - selectedStart.getTime()) / 86400000));
-    setWeekOffset(-Math.floor(daysAgo / 7));
+    setWeekOffset(weekOffsetForDate(selectedStart, todayStart));
     setSelectedDate(toLocalDateKey(selectedStart));
     setCalendarVisible(false);
   };
@@ -507,14 +523,14 @@ export default function DietRecordScreen() {
   return (
     <Screen>
       <View className="flex-1">
-        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 40 }}>
+        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 32, width: "100%", maxWidth: 780, alignSelf: "center" }}>
           {pendingSave.pending ? <View className="mx-5 mb-4 gap-3 rounded-2xl bg-warm-soft p-4"><Text className="font-bold text-ink">上次记录尚未确认保存</Text><Text className="text-copy-muted">{pendingSave.pending.recorded_at} · {pendingSave.pending.food_name} · {pendingSave.pending.amount}</Text><TouchableOpacity accessibilityRole="button" disabled={saving} onPress={() => {
             const scope = accountScope; setSaving(true);
             void pendingSave.save().then(record => { if (mounted.current && currentAccountScope.current === scope) { setSelectedDate(record.recorded_at); refreshAfterMutation(); } }).catch(reason => { if (mounted.current && currentAccountScope.current === scope) Alert.alert("保存失败", reason instanceof Error ? reason.message : "请重试"); }).finally(() => { if (mounted.current && currentAccountScope.current === scope) setSaving(false); });
           }}><Text className="font-bold text-brand">重试保存上次记录</Text></TouchableOpacity></View> : null}
           {pendingSave.error ? <Text accessibilityRole="alert" className="mx-5 mb-3 text-critical">{pendingSave.error}</Text> : null}
           {/* 顶部 Header */}
-          <View className="flex-row items-center px-5 pb-2 pt-3">
+          <View className="flex-row items-center px-5 pb-3 pt-3">
             <TouchableOpacity
               onPress={handleBack}
               accessibilityRole="button"
@@ -525,7 +541,6 @@ export default function DietRecordScreen() {
             </TouchableOpacity>
             <View className="ml-3 flex-1">
               <Text className="text-lg font-black text-ink">饮食记录</Text>
-              <TouchableOpacity onPress={() => router.push("/prepared-meals")}><Text className="text-brand text-sm">查看待吃餐</Text></TouchableOpacity>
               <Text className="mt-0.5 text-[11px] font-medium text-copy-muted">{formattedSelectedDateText()}</Text>
             </View>
             {selectedDate !== todayStr ? (
@@ -544,43 +559,9 @@ export default function DietRecordScreen() {
             </TouchableOpacity>
           </View>
 
-          {!loading && sortedRecords.length === 0 ? (
-            <View className="mx-5 mt-2 rounded-[24px] border border-line bg-surface p-4">
-              <View className="flex-row items-center">
-                <View className="mr-3.5 h-11 w-11 items-center justify-center rounded-2xl bg-brand/10">
-                  <FontAwesome6 name="utensils" size={16} colorClassName="accent-brand" />
-                </View>
-                <View className="flex-1">
-                  <Text className="text-sm font-black text-ink">还没有饮食记录</Text>
-                  <Text className="mt-1 text-[11px] leading-4 text-copy-muted">记下第一餐后，时间图会同步标记进食时刻</Text>
-                </View>
-              </View>
-              <View className="mt-4 flex-row gap-2.5">
-                <TouchableOpacity
-                  onPress={() => openAddModal()}
-                  accessibilityRole="button"
-                  accessibilityLabel="手动记录第一餐"
-                  className="flex-1 flex-row items-center justify-center gap-2 rounded-2xl bg-brand-fill py-3 active:opacity-90"
-                >
-                  <FontAwesome6 name="plus" size={11} colorClassName="accent-on-brand" />
-                  <Text className="text-xs font-bold text-white">手动记录</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={openPhotoRecord}
-                  accessibilityRole="button"
-                  accessibilityLabel="拍照识别第一餐"
-                  className="flex-1 flex-row items-center justify-center gap-2 rounded-2xl border border-brand/20 bg-brand/10 py-3 active:opacity-80"
-                >
-                  <FontAwesome6 name="camera" size={11} colorClassName="accent-brand" />
-                  <Text className="text-xs font-bold text-brand">拍照识别</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          ) : null}
-
-          {/* 日期与 24 小时饮食时间图 */}
-          <View className="mx-5 mt-2 overflow-hidden rounded-[24px] border border-line bg-surface">
-            <View className="flex-row items-center justify-between border-b border-line/70 px-3 py-2">
+          {/* 日期切换 */}
+          <View className="mx-5 overflow-hidden rounded-2xl border border-line bg-surface">
+            <View className="flex-row items-center justify-between border-b border-line/70 px-2 py-1">
               <TouchableOpacity
                 onPress={() => changeWeek(-1)}
                 accessibilityRole="button"
@@ -622,7 +603,7 @@ export default function DietRecordScreen() {
                     accessibilityRole="button"
                     accessibilityState={{ selected: isSelected }}
                     accessibilityLabel={`${item.isToday ? "今天" : `周${item.dayName}`} ${item.dayNum}日`}
-                    className={`h-13 flex-1 items-center justify-center rounded-2xl border ${isSelected ? "border-brand/20 bg-brand/10" : "border-transparent bg-surface"}`}
+                    className={`min-h-11 flex-1 items-center justify-center rounded-xl border ${isSelected ? "border-brand/20 bg-brand/10" : "border-transparent bg-surface"}`}
                   >
                     <Text
                       className={`text-[10px] ${
@@ -660,10 +641,89 @@ export default function DietRecordScreen() {
               })}
             </View>
 
+          </View>
+
+          {!loading && sortedRecords.length > 0 ? (
+            <View className="mx-5 mt-3 rounded-xl bg-brand-soft px-3.5 py-3">
+              <View className="flex-row flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                <Text className="text-xs font-bold text-brand">{isSelectedToday ? "今日营养汇总" : "当日营养汇总"}</Text>
+                <Text className="text-sm font-bold text-ink"><Text>{formatNutritionSummary(dayCalories, "")}</Text> / {targetCal} kcal</Text>
+              </View>
+              <View className="mt-1.5 flex-row flex-wrap justify-between gap-x-3 gap-y-1">
+                {[
+                  { label: "蛋白质", summary: dayProtein },
+                  { label: "碳水", summary: dayCarbs },
+                  { label: "脂肪", summary: dayFat },
+                ].map(metric => (
+                  <Text key={metric.label} className="text-xs text-copy-muted">{metric.label} <Text className="font-bold text-ink">{formatNutritionSummary(metric.summary, " g")}</Text></Text>
+                ))}
+              </View>
+              {progressPercent != null ? (
+                <View className="mt-2 h-1 overflow-hidden rounded-full bg-brand/10">
+                  <View className="h-full rounded-full bg-brand-fill" style={{ width: `${progressPercent}%` }} />
+                </View>
+              ) : null}
+              <Text className="mt-1.5 text-[10px] text-copy-muted">
+                {remainingCal == null ? "热量数据不全 · 暂不计算剩余额度" : remainingCal > 0 ? `${targetLabel} · 剩余可摄入 ${formatNutritionSummary({ total: remainingCal, incomplete: false }, " kcal")}` : `${targetLabel} · 目标已达成`}
+              </Text>
+            </View>
+          ) : null}
+
+          <View className="px-5 pt-3">
+            <View className="flex-row flex-wrap items-center justify-between gap-x-2">
+              <Text className="text-base font-black text-ink">{isSelectedToday ? "今天吃了什么" : "这天吃了什么"}{loading ? "" : ` · ${sortedRecords.length}`}</Text>
+              <View className="flex-row items-center gap-3">
+                <TouchableOpacity accessibilityRole="button" onPress={() => router.push("/prepared-meals")} className="min-h-11 justify-center">
+                  <Text className="text-xs font-bold text-brand">查看待吃餐</Text>
+                </TouchableOpacity>
+                <TouchableOpacity accessibilityRole="button" accessibilityLabel={sortedRecords.length ? "拍照记餐" : "拍照识别第一餐"} onPress={openPhotoRecord} className="min-h-11 flex-row items-center gap-1.5">
+                  <FontAwesome6 name="camera" size={11} colorClassName="accent-brand" />
+                  <Text className="text-xs font-bold text-brand">拍照记餐</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+            {loading ? (
+              <View className="items-center py-9">
+                <ActivityIndicator size="large" colorClassName="accent-brand" />
+                <Text className="mt-2 text-xs text-copy-muted">读取饮食记录中...</Text>
+              </View>
+            ) : sortedRecords.length ? (
+              <View className="overflow-hidden rounded-xl border border-line bg-surface">
+                {sortedRecords.map((record, index) => (
+                  <View key={record.id} className={`min-h-[58px] flex-row items-center border-line px-3 ${index ? "border-t" : ""} ${selectedDate === viewDate && record.id === viewRecordId ? "border-l-2 border-brand bg-brand/10" : ""}`}>
+                    <Text className="mr-2.5 w-12 text-xs font-semibold text-copy-muted">{record.recorded_time?.slice(0, 5) || "未记时间"}</Text>
+                    {record.image_url ? <Image source={{ uri: record.image_url }} className="mr-2 h-8 w-8 rounded-md" /> : null}
+                    <View className="min-w-0 flex-1 py-2">
+                      <Text className="text-[15px] font-bold text-ink" numberOfLines={1}>{record.food_name}</Text>
+                      <Text className="mt-0.5 text-xs text-copy-muted" numberOfLines={1}>{[record.meal_type, record.amount].filter(Boolean).join(" · ")}</Text>
+                    </View>
+                    {record.calories != null ? <Text className="ml-1 text-xs text-copy-muted">{record.calories} kcal</Text> : null}
+                    <TouchableOpacity onPress={() => handleDelete(record.id)} accessibilityRole="button" accessibilityLabel={`删除${record.food_name}`} className="-mr-2 h-11 w-11 items-center justify-center">
+                      <FontAwesome6 name="trash-can" size={11} colorClassName="accent-copy-muted" />
+                    </TouchableOpacity>
+                  </View>
+                ))}
+              </View>
+            ) : (
+              <View className="rounded-xl border border-line bg-surface px-4 py-3">
+                <Text className="text-sm font-bold text-ink">还没有饮食记录</Text>
+                <TouchableOpacity accessibilityRole="button" accessibilityLabel="手动记录第一餐" onPress={() => openAddModal()} className="min-h-11 self-start justify-center">
+                  <Text className="text-xs font-bold text-brand">手动记录</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
+
+          <View className="mx-5 mt-3 overflow-hidden rounded-xl border border-line bg-surface">
+            <TouchableOpacity accessibilityRole="button" accessibilityState={{ expanded: timelineExpanded }} onPress={() => setTimelineExpanded(value => !value)} className="min-h-11 flex-row items-center justify-between px-3.5">
+              <Text className="text-xs font-bold text-ink">24 小时饮食时间图</Text>
+              <FontAwesome6 name={timelineExpanded ? "chevron-up" : "chevron-down"} size={10} colorClassName="accent-copy-muted" />
+            </TouchableOpacity>
+            {timelineExpanded ? (
             <View className="border-t border-line/70 px-4 pb-4 pt-3">
               <View className="flex-row items-start justify-between">
                 <View>
-                  <Text className="text-sm font-black text-ink">24 小时饮食时间图</Text>
+                  <Text className="text-sm font-black text-ink">进食时刻</Text>
                   <Text className="mt-0.5 text-[10px] text-copy-muted">
                     {sortedRecords.length > 0 ? "餐点已按实际进食时间落位" : "记录后，餐点会出现在对应时间"}
                   </Text>
@@ -729,110 +789,8 @@ export default function DietRecordScreen() {
                 ))}
               </View>
             </View>
+            ) : null}
           </View>
-
-          {/* 按实际发生时间排列的饮食记录 */}
-          <View className={loading || sortedRecords.length > 0 ? "px-5 pb-6 pt-4" : ""}>
-          {loading ? (
-            <View className="py-12 items-center justify-center">
-              <ActivityIndicator size="large" colorClassName="accent-brand" />
-              <Text className="text-xs text-copy-muted mt-2">读取饮食记录中...</Text>
-            </View>
-          ) : sortedRecords.length > 0 ? (
-            <View>
-              <View className="mb-3 flex-row items-end justify-between px-0.5">
-                <View>
-                  <Text className="text-base font-black text-ink">{isSelectedToday ? "今天吃了什么" : "这天吃了什么"}</Text>
-                  <Text className="mt-0.5 text-[11px] text-copy-muted">
-                    {sortedRecords.length > 0 ? `${sortedRecords.length} 条记录 · 按时间排列` : "手动记录，或让 AI 从照片识别"}
-                  </Text>
-                </View>
-                {sortedRecords.length > 0 ? (
-                  <TouchableOpacity onPress={openPhotoRecord} className="flex-row items-center gap-1.5 rounded-full bg-brand/10 px-3 py-2 active:opacity-80">
-                    <FontAwesome6 name="camera" size={10} colorClassName="accent-brand" />
-                    <Text className="text-[10px] font-bold text-brand">拍照记餐</Text>
-                  </TouchableOpacity>
-                ) : null}
-              </View>
-              <View className="gap-2.5">
-                  {sortedRecords.map((record) => (
-                    <View key={record.id} className="flex-row items-center rounded-[22px] border border-line bg-surface p-3">
-                      <View className="mr-2.5 w-11 items-center rounded-xl bg-brand/10 px-1 py-2">
-                        <Text className="text-[11px] font-black text-brand">{record.recorded_time || "—"}</Text>
-                      </View>
-                      {record.image_url ? (
-                        <Image source={{ uri: record.image_url }} className="mr-2.5 h-11 w-11 rounded-xl" />
-                      ) : (
-                        <View className="mr-2.5 h-11 w-11 items-center justify-center rounded-xl bg-canvas">
-                          <FontAwesome6 name="utensils" size={13} colorClassName="accent-brand" />
-                        </View>
-                      )}
-                      <View className="min-w-0 flex-1">
-                        <View className="flex-row items-center gap-1.5">
-                          <Text className="shrink text-sm font-bold text-ink" numberOfLines={1}>{record.food_name}</Text>
-                          {record.meal_type ? (
-                            <View className="rounded-full bg-canvas px-2 py-0.5">
-                              <Text className="text-[9px] font-bold text-copy-muted">{record.meal_type}</Text>
-                            </View>
-                          ) : null}
-                        </View>
-                        <Text className="mt-1 text-[10px] text-copy-muted">{record.amount}</Text>
-                      </View>
-                      <View className="ml-2 items-end">
-                        <Text className="text-xs font-black text-brand">{record.calories == null ? "—" : record.calories}</Text>
-                        <Text className="text-[9px] text-copy-muted">kcal</Text>
-                        <TouchableOpacity
-                          onPress={() => handleDelete(record.id)}
-                          accessibilityRole="button"
-                          accessibilityLabel={`删除${record.food_name}`}
-                          className="mt-1 h-7 w-7 items-center justify-center"
-                        >
-                          <FontAwesome6 name="trash-can" size={10} colorClassName="accent-copy-muted" />
-                        </TouchableOpacity>
-                      </View>
-                    </View>
-                  ))}
-              </View>
-            </View>
-          ) : null}
-          </View>
-
-          {!loading && sortedRecords.length > 0 ? (
-            <View className="mx-5 mb-6 rounded-[28px] border border-line bg-brand-soft p-4">
-              <View className="flex-row items-start justify-between">
-                <View>
-                  <Text className="text-[11px] font-bold text-brand">{isSelectedToday ? "今日营养汇总" : "当日营养汇总"}</Text>
-                  <View className="mt-1 flex-row items-baseline gap-1.5">
-                    <Text className="text-[30px] font-black text-ink">{formatNutritionSummary(dayCalories, "")}</Text>
-                    <Text className="text-xs font-medium text-copy-muted">/ {targetCal} kcal · {targetLabel}</Text>
-                  </View>
-                </View>
-                <View className="rounded-full bg-surface px-3 py-2">
-                  <Text className="text-[10px] font-medium text-copy-muted">{remainingCal == null ? "热量数据不全" : remainingCal > 0 ? "剩余可摄入" : "今日状态"}</Text>
-                  <Text className="mt-0.5 text-xs font-black text-brand">
-                    {remainingCal == null ? "暂不计算剩余额度" : remainingCal > 0 ? formatNutritionSummary({ total: remainingCal, incomplete: false }, " kcal") : "目标已达成"}
-                  </Text>
-                </View>
-              </View>
-
-              {progressPercent != null ? <View className="mt-3 h-2 overflow-hidden rounded-full bg-brand/10">
-                <View className="h-full rounded-full bg-brand-fill" style={{ width: `${progressPercent}%` }} />
-              </View> : <Text className="mt-3 text-xs text-copy-muted">部分记录未填写热量，已知小计不代表全天总摄入。</Text>}
-
-              <View className="mt-4 flex-row border-t border-brand/10 pt-3">
-                {[
-                  { label: "蛋白质", summary: dayProtein },
-                  { label: "碳水", summary: dayCarbs },
-                  { label: "脂肪", summary: dayFat },
-                ].map((metric, index) => (
-                  <View key={metric.label} className={`flex-1 ${index > 0 ? "border-l border-brand/10 pl-4" : ""}`}>
-                    <Text className="text-[10px] text-copy-muted">{metric.label}</Text>
-                    <Text className="mt-1 text-sm font-black text-ink">{formatNutritionSummary(metric.summary, " g")}</Text>
-                  </View>
-                ))}
-              </View>
-            </View>
-          ) : null}
         </ScrollView>
 
         {/* 月历日期选择器 */}

@@ -114,6 +114,23 @@ beforeEach(() => {
 });
 afterEach(() => { jest.useRealTimers(); jest.restoreAllMocks(); });
 
+test("a cross-midnight receipt opens the saved day and row without starting a new record", async () => {
+  jest.setSystemTime(new Date(2026, 11, 14, 0, 3));
+  mockParams = { view_date: "2026-12-13", view_record_id: "42" };
+  mockList.mockImplementation((_fetch, date) => Promise.resolve(date === "2026-12-13"
+    ? [{ ...record("已存的煲仔饭", date), id: 42, amount: "2份", recorded_time: "23:58" }]
+    : []));
+  const tree = await renderScreen();
+  expect(mockList).toHaveBeenCalledWith(mockAuthFetch, "2026-12-13");
+  expect(output(tree)).toContain("这天吃了什么");
+  expect(output(tree)).toContain("已存的煲仔饭");
+  expect(tree.root.findAllByType(View).some(node => node.props.className?.includes("border-brand")
+    && node.findAllByType(Text).some(text => text.props.children === "已存的煲仔饭"))).toBe(true);
+  expect(tree.root.findAllByType(Modal).some(modal => modal.props.visible)).toBe(false);
+  expect(mockCreate).not.toHaveBeenCalled();
+  act(() => tree.unmount());
+});
+
 test("a late response for another date cannot replace current records or nutrition", async () => {
   const older = deferred<DietRecord[]>();
   mockList.mockImplementation((_fetch, date) => Promise.resolve(date === "2026-09-20" ? [record("今天餐食")] : []));

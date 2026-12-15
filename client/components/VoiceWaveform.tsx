@@ -13,7 +13,7 @@ export type VoiceState =
 interface VoiceWaveformProps {
   voiceState: VoiceState;
   onPress: () => void;
-  /** sm = 底部栏用 (40px), lg = 全屏弹窗用 (64px) */
+  /** sm = 底部栏用 (44px), lg = 全屏弹窗用 (64px) */
   size?: "sm" | "lg";
 }
 
@@ -28,9 +28,9 @@ export function VoiceWaveform({
   size = "sm",
 }: VoiceWaveformProps) {
   const isSm = size === "sm";
-  const ringSize = isSm ? 30 : 64;
-  const btnSize = isSm ? 22 : 44;
-  const iconSize = isSm ? 11 : 20;
+  const ringSize = isSm ? 40 : 64;
+  const btnSize = isSm ? 34 : 44;
+  const iconSize = isSm ? 15 : 20;
 
   // 动画值
   const [pulseAnim] = React.useState(() => new Animated.Value(1));
@@ -108,6 +108,9 @@ export function VoiceWaveform({
       className={`rounded-full items-center justify-center border-2 ${getBorderColor()}`}
     >
       <TouchableOpacity
+        accessibilityRole="button"
+        accessibilityLabel={voiceState === "listening" ? "停止录音" : voiceState === "speaking" ? "停止播放" : "语音输入"}
+        hitSlop={5}
         onPress={onPress}
         activeOpacity={0.8}
         style={{ width: btnSize, height: btnSize }}

@@ -5,12 +5,14 @@ import * as Notifications from "expo-notifications";
 import { changeTimer, parseTimer, timerValue, type CookingTimer } from "@/utils/cookingTimer";
 import { getPrivateStorageGeneration, getUserStorageKey, writeUserPrivateStorage } from "@/utils/userStorage";
 
+const initialTimer = (seconds = 0): CookingTimer => ({ mode: seconds > 0 ? "countdown" : "stopwatch", seconds, startedAt: null });
+
 const revisions = new Map<string, number>();
 const pendingWrites = new Map<string, Promise<unknown>>();
 export function useCookingTimer(userId: number | undefined, task: string, initialSeconds: number | undefined) {
   const base = `cooking-timer:${task}`;
   const key = getUserStorageKey(base, userId);
-  const [timer, setTimer] = useState<CookingTimer>({ mode: "countdown", seconds: 180, startedAt: null });
+  const [timer, setTimer] = useState<CookingTimer>(() => initialTimer(initialSeconds));
   const current = useRef(timer);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -24,7 +26,7 @@ export function useCookingTimer(userId: number | undefined, task: string, initia
     storageGeneration.current = generation;
     void (async () => {
       await pendingWrites.get(key);
-      const value = parseTimer(await AsyncStorage.getItem(key)) || { mode: "countdown" as const, seconds: initialSeconds, startedAt: null };
+      const value = parseTimer(await AsyncStorage.getItem(key)) || initialTimer(initialSeconds);
       if (sequence !== scope.current || generation !== getPrivateStorageGeneration(userId)) return;
       current.current = value; setTimer(value); setNow(Date.now()); setLoadedKey(key); setNotice("");
     })().catch(() => { if (sequence === scope.current) setNotice("计时记录读取失败，请退出后重试。"); });
@@ -53,7 +55,7 @@ export function useCookingTimer(userId: number | undefined, task: string, initia
       persisted = true;
       if (!active()) return;
       if (Platform.OS !== "web") await Notifications.cancelScheduledNotificationAsync(key);
-      let message = "切换步骤会保留当前计时；点重置可使用当前步骤时长。";
+      let message = "切换步骤会保留当前计时；点重置可清零。";
       if (value.startedAt !== null && value.mode === "countdown" && timerValue(value, Date.now()) > 0) {
         if (Platform.OS === "web") message = "网页关闭后不能响铃；重新打开会恢复实际剩余时间。";
         else {
@@ -77,7 +79,7 @@ export function useCookingTimer(userId: number | undefined, task: string, initia
     void write.finally(() => { if (pendingWrites.get(key) === write) pendingWrites.delete(key); });
   }, [base, key, loadedKey, userId]);
   const ready = Boolean(key && loadedKey === key && initialSeconds !== undefined);
-  const visible = ready ? timer : { mode: "countdown" as const, seconds: initialSeconds || 0, startedAt: null };
+  const visible = ready ? timer : initialTimer(initialSeconds);
   const seconds = timerValue(visible, now);
   return {
     ready, notice: ready ? notice : "正在恢复计时…",
@@ -86,6 +88,8 @@ export function useCookingTimer(userId: number | undefined, task: string, initia
     setTimerSeconds: (value: number | ((old: number) => number)) => update((old, time) => ({ seconds: typeof value === "function" ? value(timerValue(old, time)) : value })),
     setIsTimerRunning: (value: boolean | ((old: boolean) => boolean)) => update((old, time) => ({ startedAt: (typeof value === "function" ? value(old.startedAt !== null && (old.mode === "stopwatch" || timerValue(old,time)>0)) : value) ? time : null })),
     setTimerMode: (mode: CookingTimer["mode"]) => update({ mode, startedAt: null }),
+    configureTimer: (mode: CookingTimer["mode"], seconds: number, start = false) =>
+      update((_old, time) => ({ mode, seconds, startedAt: start ? time : null })),
     finish: () => update({ seconds: 0, startedAt: null }),
   };
 }

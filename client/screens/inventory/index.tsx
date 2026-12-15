@@ -14,12 +14,11 @@ import {
   TextInput,
   KeyboardAvoidingView,
   Alert,
-  DeviceEventEmitter,
   Platform,
   PanResponder,
-  useWindowDimensions,
 } from "react-native";
 import { useAppThemeColors } from "@/hooks/useAppThemeColors";
+import { KitchenHeader } from "@/components/KitchenHeader";
 import { Screen } from "@/components/Screen";
 import { RecipeCover } from "@/components/RecipeCover";
 import { useFocusEffect } from "expo-router";
@@ -38,13 +37,14 @@ import {
   getPrivateStorageGeneration,
 } from "@/utils/userStorage";
 import { dateKeyAfterDays } from "@/utils/date";
-import { daysUntilDateKey, getExpirationBadgeConfig, getInventoryStatus, formatInventoryQuantity } from "@/utils/inventory";
+import { daysUntilDateKey, getExpirationBadgeConfig, getExpiringItems, getInventoryStatus, formatInventoryQuantity } from "@/utils/inventory";
 import { aiApi, authApi, cookingQueueApi, foodsApi, healthApi, householdApi, insightsApi, recommendationsApi, recipesApi, shoppingListApi, type Household, type HouseholdActivityLog, type HouseholdInventoryItem, type RecipeRecommendationItem, type RecipeRecommendationPage } from "@/services/api";
 import type { DetectedFood, InventoryItem, KitchenwareCatalogItem, KitchenwareItem, Recipe, StorageLocation } from "./types";
 import { buildInventoryStorageGroups } from "./storageGroups";
 import { inferFoodCategory, MAX_AI_IMAGE_BASE64_LENGTH, mergeDetectedFoods, normalizeDetectedFoods } from "./scan";
 import { useInventoryData } from "./useInventoryData";
 import { useInventoryMutations } from "./useInventoryMutations";
+import { InventoryFilters, RecipeFilters } from "@/screens/inventory/BrowseFilters";
 import { InventorySegmentTabs, type InventorySegment } from "./InventorySegmentTabs";
 import { KitchenwareSection, type KitchenwareStarterKit } from "./KitchenwareSection";
 import { InventoryEntryForm } from "./InventoryEntryForm";
@@ -87,18 +87,16 @@ const KITCHENWARE_STARTER_KITS = [
 ] as const;
 
 export default function InventoryScreen() {
-  const { width: windowWidth } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const colors = useAppThemeColors();
   const [refreshing, setRefreshing] = useState(false);
   const refreshInFlight = useRef(false);
-  const noticeCardWidth = Math.max(windowWidth - 40, 280);
   const [inventoryGridWidth, setInventoryGridWidth] = useState(0);
   const inventoryCardWidth = inventoryGridWidth > 0
     ? Math.floor((inventoryGridWidth - 10) / 2)
     : undefined;
   const router = useSafeRouter();
-  const { action, highlightItemId } = useSafeSearchParams<{ action?: string; highlightItemId?: number }>();
+  const { action, highlightItemId, segment } = useSafeSearchParams<{ action?: string; highlightItemId?: number; segment?: InventorySegment }>();
   const { isAuthenticated, token, user } = useAuth();
   const inventoryScanJobStorageKey = getUserStorageKey(
     INVENTORY_SCAN_JOB_STORAGE_KEY,
@@ -136,16 +134,11 @@ export default function InventoryScreen() {
     void healthApi.profile<HealthProfile>(authFetch).then(setHealthProfile).catch(() => setHealthProfile(null));
   }, [authFetch, isAuthenticated]);
 
-  // Top Level Segment State
-  const [activeSegment, setActiveSegment] = useState<InventorySegment>("inventory");
-
-  useEffect(() => {
-    if (highlightItemId) setActiveSegment("inventory");
-  }, [highlightItemId]);
-
-  useEffect(() => {
-    DeviceEventEmitter.emit("inventory-segment-change", activeSegment);
-  }, [activeSegment]);
+  const activeSegment: InventorySegment = !highlightItemId && action !== "add" && (segment === "recipes" || segment === "kitchenware")
+    ? segment : "inventory";
+  const setActiveSegment = (next: InventorySegment) => router.setParams({ segment: next, action: undefined, highlightItemId: undefined });
+  const scrollRef = useRef<ScrollView>(null);
+  useEffect(() => { scrollRef.current?.scrollTo({ y: 0, animated: false }); }, [activeSegment]);
 
   // Kitchenware State
   const [activeKitchenwareCategory, setActiveKitchenwareCategory] = useState("全部");
@@ -247,11 +240,6 @@ export default function InventoryScreen() {
   const longPressedItemId = useRef<number | null>(null);
   const storageFolderRefs = useRef<Partial<Record<StorageLocation, View | null>>>({});
   const [activeInventoryCategory, setActiveInventoryCategory] = useState("全部");
-  const [activeNoticeSlide, setActiveNoticeSlide] = useState(0);
-  const noticeScrollViewRef = useRef<ScrollView>(null);
-  const activeNoticeSlideRef = useRef(activeNoticeSlide);
-  const noticeLastInteractionAtRef = useRef(0);
-  activeNoticeSlideRef.current = activeNoticeSlide;
   const [modalVisible, setModalVisible] = useState(false);
   const [editingItem, setEditingItem] = useState<InventoryItem | null>(null);
   const [entryMode, setEntryMode] = useState<"choose" | "manual">("choose");
@@ -370,31 +358,6 @@ export default function InventoryScreen() {
     if (!user?.id) return;
     void scheduleExpiringStockAlerts(items, user.id, expiringAlertsEnabled);
   }, [expiringAlertsEnabled, items, user?.id]);
-
-  // 保鲜库顶部通知卡片自动轮播 (Auto Play Notice Carousel)
-  useEffect(() => {
-    if (activeSegment !== "inventory") return;
-
-    const expiredCount = items.filter((i) => getInventoryStatus(i).freshness === "expired").length;
-    const urgentExpiringItems = items.filter((i) => getInventoryStatus(i).freshness === "expiring");
-    const count =
-      (expiredCount > 0 ? 1 : 0) +
-      (urgentExpiringItems.length > 0 ? 1 : (expiredCount > 0 ? 0 : 1)) +
-      1 +
-      (items.length > 0 ? 1 : 0);
-
-    if (count <= 1) return;
-
-    const intervalId = setInterval(() => {
-      if (Date.now() - noticeLastInteractionAtRef.current < 6000) return;
-      const nextSlide = (activeNoticeSlideRef.current + 1) % count;
-      const xOffset = nextSlide * (noticeCardWidth + 10);
-      noticeScrollViewRef.current?.scrollTo({ x: xOffset, animated: true });
-      setActiveNoticeSlide(nextSlide);
-    }, 4000);
-
-    return () => clearInterval(intervalId);
-  }, [activeSegment, items, noticeCardWidth]);
 
   const openHistoryModal = async () => {
     if (activeHousehold) {
@@ -970,7 +933,8 @@ export default function InventoryScreen() {
 
   // Recipe State
   const [activeRecipeCategory, setActiveRecipeCategory] = useState("全部");
-  const [activeRecipeLibrary, setActiveRecipeLibrary] = useState<"official" | "personal">("official");
+  const [recipeLibrary, setRecipeLibrary] = useState<"official" | "personal">("official");
+  const activeRecipeLibrary = isAuthenticated ? recipeLibrary : "official";
   const [recipeSearchQuery, setRecipeSearchQuery] = useState("");
   const [visibleRecipeCount, setVisibleRecipeCount] = useState(12);
   const [recommendationItems, setRecommendationItems] = useState<Array<RecipeRecommendationItem<Recipe>>>([]);
@@ -983,7 +947,7 @@ export default function InventoryScreen() {
 
   useEffect(() => {
     setVisibleRecipeCount(12);
-  }, [activeRecipeCategory, cookTimeLimit, matchStatusFilter, recipeSearchQuery]);
+  }, [activeRecipeCategory, activeRecipeLibrary, cookTimeLimit, matchStatusFilter, recipeSearchQuery]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -993,7 +957,7 @@ export default function InventoryScreen() {
           : activeRecipeCategory,
         search: recipeSearchQuery,
         maxCookTime: cookTimeLimit,
-        scope: isAuthenticated ? activeRecipeLibrary : "official",
+        scope: activeRecipeLibrary,
       });
     }, 300);
     return () => clearTimeout(timer);
@@ -1083,26 +1047,9 @@ export default function InventoryScreen() {
   }, [isAuthenticated, router]);
 
   useEffect(() => {
-    const sub = DeviceEventEmitter.addListener("open-add-food", () => {
-      setActiveSegment("inventory");
-      openAddModal();
-    });
-    return () => sub.remove();
-  }, [openAddModal]);
-
-  useEffect(() => {
-    const sub = DeviceEventEmitter.addListener("open-add-kitchenware", () => {
-      setActiveSegment("kitchenware");
-      openKitchenwareModal();
-    });
-    return () => sub.remove();
-  }, []);
-
-  useEffect(() => {
     if (action !== "add") return;
-    setActiveSegment("inventory");
     openAddModal();
-    router.setParams({ action: undefined });
+    router.setParams({ action: undefined, segment: "inventory" });
   }, [action, openAddModal]);
 
   const openEditModal = (item: InventoryItem) => {
@@ -1325,6 +1272,7 @@ export default function InventoryScreen() {
 
   const filteredItems = filterInventoryItems(items, activeInventoryCategory);
   const expiredItemsForCleanup = getExpiredItems();
+  const expiringFoods = getExpiringItems(items).map(item => item.food_name);
 
   const filteredRecipes = filterAndRankRecipes(recipes, items, activeRecipeCategory, recipeSearchQuery, cookTimeLimit, matchStatusFilter);
   const filteredKitchenware = filterKitchenware(kitchenware, activeKitchenwareCategory);
@@ -1338,9 +1286,11 @@ export default function InventoryScreen() {
 
   return (
     <Screen safeAreaEdges={["top", "left", "right"]}>
+      <KitchenHeader active={activeSegment === "recipes" ? "recipes" : "inventory"} onSegment={setActiveSegment} />
       <ScrollView
+        ref={scrollRef}
+        keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
-        stickyHeaderIndices={[0]}
         contentContainerStyle={{ paddingBottom: insets.bottom + 140 }}
         refreshControl={<RefreshControl
           refreshing={refreshing}
@@ -1358,11 +1308,25 @@ export default function InventoryScreen() {
         />}
         className="bg-canvas"
       >
-        {/* 三类资产是页面唯一顶栏，滚动时保持吸顶。 */}
         <InventorySegmentTabs
           active={activeSegment}
-          counts={{ inventory: items.length, recipes: recipeTotal, kitchenware: kitchenware.length }}
+          counts={{
+            inventory: items.length,
+            kitchenware: kitchenware.length,
+            official: isAuthenticated ? recipeLibrarySummary.official : recipeTotal,
+            personal: recipeLibrarySummary.personal,
+          }}
+          library={activeRecipeLibrary}
+          onLibraryChange={setRecipeLibrary}
+          signedIn={isAuthenticated}
+          onHistory={openHistoryModal}
           onChange={setActiveSegment}
+          onAdd={() => {
+            if (activeSegment === "inventory") openAddModal();
+            else if (activeSegment === "recipes") router.push("/recipe-submit");
+            else if (isAuthenticated) openKitchenwareModal();
+            else router.push("/login", { returnTo: { pathname: "/inventory", params: { segment: "kitchenware" } } });
+          }}
         />
 
         {sectionErrors[activeSegment] ? (
@@ -1397,287 +1361,50 @@ export default function InventoryScreen() {
               </View>
             ) : (
               <>
-                {/* 🎠 单行极简横向轮播通知卡片集 (Single Swipeable Smart Notice Carousel) */}
-                <View className="bg-canvas px-5 pt-4 pb-2">
-                  {(() => {
-                    const expiredCount = items.filter((i) => getInventoryStatus(i).freshness === "expired").length;
-                    const urgentExpiringItems = items.filter((i) => getInventoryStatus(i).freshness === "expiring");
-                    const firstUrgentItem = urgentExpiringItems[0];
-                    const noticeSlidesCount =
-                      (expiredCount > 0 ? 1 : 0) +
-                      (urgentExpiringItems.length > 0 ? 1 : (expiredCount > 0 ? 0 : 1)) +
-                      1 +
-                      (items.length > 0 ? 1 : 0);
+                {expiredItemsForCleanup.length > 0 && (
+                  <TouchableOpacity accessibilityRole="button" disabled={clearingExpired} onPress={handleBatchClearExpired}
+                    className="mx-4 mb-2 min-h-11 flex-row items-center gap-2 rounded-2xl bg-danger-soft px-3 py-2">
+                    <FontAwesome6 name="triangle-exclamation" size={14} colorClassName="accent-critical" />
+                    <Text className="flex-1 text-sm font-bold text-ink">{expiredItemsForCleanup.length} 样食材已过期</Text>
+                    <Text className="text-xs font-bold text-critical">{clearingExpired ? "清理中…" : "查看并清理"}</Text>
+                    <FontAwesome6 name="chevron-right" size={10} colorClassName="accent-critical" />
+                  </TouchableOpacity>
+                )}
+                {expiringFoods.length > 0 ? (
+                  <TouchableOpacity accessibilityRole="button"
+                    onPress={() => router.push({
+                      pathname: "/ai-assistant",
+                      params: {
+                        prefill_food: expiringFoods[0],
+                        prompt: `保鲜库里的${expiringFoods.join("、")}即将到期，帮我优先用这些食材搭配今晚的餐单。`,
+                      },
+                    })}
+                    className="mx-4 mb-1.5 min-h-11 flex-row items-center gap-2 rounded-2xl bg-kitchen-sand px-3 py-2">
+                    <FontAwesome6 name="bell" size={14} colorClassName="accent-warm" />
+                    <Text className="flex-1 text-sm font-semibold text-ink">{expiringFoods.length} 样食材 3 天内到期</Text>
+                    <Text className="text-xs font-bold text-ink">问食语</Text>
+                    <FontAwesome6 name="chevron-right" size={10} colorClassName="accent-ink" />
+                  </TouchableOpacity>
+                ) : items.length > expiredItemsForCleanup.length && (
+                  <TouchableOpacity accessibilityRole="button"
+                    onPress={() => router.push({ pathname: "/ai-assistant", params: { prompt: "帮我用保鲜库现有食材搭配一份晚餐食谱" } })}
+                    className="mx-4 mb-1.5 min-h-11 flex-row items-center gap-2 rounded-2xl bg-kitchen-sage px-3 py-2">
+                    <FontAwesome6 name="wand-magic-sparkles" size={14} colorClassName="accent-brand" />
+                    <Text className="flex-1 text-sm font-semibold text-brand-strong">问食语，现有食材能做什么？</Text>
+                    <FontAwesome6 name="chevron-right" size={10} colorClassName="accent-brand" />
+                  </TouchableOpacity>
+                )}
+                {(pendingScanJobId || scanningReceipt) && (
+                  <TouchableOpacity accessibilityRole="button" disabled={scanningReceipt} onPress={openPendingScanResult}
+                    className="mx-4 min-h-11 flex-row items-center gap-2 px-2">
+                    <FontAwesome6 name="receipt" size={14} colorClassName="accent-brand" />
+                    <Text className="flex-1 text-sm font-semibold text-brand">{scanningReceipt ? "正在识别…" : "查看上次识别结果"}</Text>
+                    <FontAwesome6 name="chevron-right" size={10} colorClassName="accent-brand" />
+                  </TouchableOpacity>
+                )}
+                <InventoryFilters category={activeInventoryCategory} onChange={setActiveInventoryCategory} />
 
-                    return (
-                      <View>
-                        <View>
-                        <ScrollView
-                          ref={noticeScrollViewRef}
-                          horizontal
-                          nestedScrollEnabled
-                          directionalLockEnabled
-                          snapToInterval={noticeCardWidth + 10}
-                          snapToAlignment="start"
-                          decelerationRate="fast"
-                          disableIntervalMomentum
-                          showsHorizontalScrollIndicator={false}
-                          className="flex-row"
-                          contentContainerStyle={{ gap: 10 }}
-                          onScrollBeginDrag={() => {
-                            noticeLastInteractionAtRef.current = Date.now();
-                          }}
-                          onMomentumScrollEnd={() => {
-                            noticeLastInteractionAtRef.current = Date.now();
-                          }}
-                          onScroll={(e) => {
-                            const offset = e.nativeEvent.contentOffset.x;
-                            const index = Math.round(offset / (noticeCardWidth + 10));
-                            if (index !== activeNoticeSlide && index >= 0 && index < noticeSlidesCount) {
-                              setActiveNoticeSlide(index);
-                            }
-                          }}
-                          scrollEventThrottle={16}
-                        >
-                          {/* 🚨 Slide A: 红色已过期警告 (单独一页) */}
-                          {expiredCount > 0 && (
-                            <View style={{ width: noticeCardWidth }}>
-                              <View className="flex-row items-center justify-between rounded-[20px] border border-critical/30 bg-danger-soft p-3.5 shadow-2xs">
-                                <View className="flex-row items-center gap-2.5 flex-1 mr-2">
-                                  <View className="h-10 w-10 items-center justify-center rounded-2xl bg-danger-soft">
-                                    <FontAwesome6 name="triangle-exclamation" size={13} colorClassName="accent-critical" />
-                                  </View>
-                                  <View className="flex-1">
-                                    <Text className="mb-0.5 text-[13px] font-black text-critical">
-                                      有 {expiredCount} 种食材已过期
-                                    </Text>
-                                    <Text numberOfLines={1} className="text-[11px] font-medium text-critical">
-                                      及时下架移出，保持食材库新鲜健康
-                                    </Text>
-                                  </View>
-                                </View>
-                                <TouchableOpacity
-                                  onPress={handleBatchClearExpired}
-                                  disabled={clearingExpired}
-                                  className="rounded-xl bg-critical-fill px-3 py-1.5 active:bg-critical-fill disabled:opacity-50"
-                                >
-                                  {clearingExpired ? (
-                                    <ActivityIndicator size="small" colorClassName="accent-on-brand" />
-                                  ) : (
-                                    <Text className="text-xs font-bold text-white">一键清理</Text>
-                                  )}
-                                </TouchableOpacity>
-                              </View>
-                            </View>
-                          )}
-
-                          {/* ⏰ Slide B: 黄色临期预警 (单独一页) 或 绿包保鲜周报 */}
-                          {urgentExpiringItems.length > 0 ? (
-                            <View style={{ width: noticeCardWidth }}>
-                              <TouchableOpacity
-                                activeOpacity={0.9}
-                                onPress={() =>
-                                  router.push({
-                                    pathname: "/ai-assistant",
-                                    params: {
-                                      prefill_food: firstUrgentItem?.food_name || "",
-                                      prompt: `我保鲜库里有【${urgentExpiringItems
-                                        .map((i) => i.food_name)
-                                        .join("、")}】等临期食材，请帮我生成一份今晚就能消耗它们的美味救急餐单！`,
-                                    },
-                                  })
-                                }
-                                className="flex-row items-center justify-between rounded-[20px] border border-warm bg-warm-soft p-3.5 active:opacity-90"
-                              >
-                                <View className="flex-row items-center gap-2.5 flex-1 mr-2">
-                                  <View className="h-10 w-10 items-center justify-center rounded-2xl bg-warm-soft">
-                                    <FontAwesome6 name="bell" size={12} colorClassName="accent-warm" />
-                                  </View>
-                                  <View className="flex-1">
-                                    <Text className="mb-0.5 text-[13px] font-black text-ink">
-                                      {urgentExpiringItems.length} 件需要优先处理
-                                    </Text>
-                                    <Text numberOfLines={1} className="text-[11px] font-medium text-copy-muted">
-                                      {firstUrgentItem?.food_name}{urgentExpiringItems.length > 1 ? "等食材临近到期" : "临近到期"}
-                                    </Text>
-                                  </View>
-                                </View>
-
-                                <View className="flex-row items-center gap-1">
-                                  <Text className="text-[11px] font-black text-warm">去处理</Text>
-                                  <FontAwesome6 name="chevron-right" size={9} colorClassName="accent-warm" />
-                                </View>
-                              </TouchableOpacity>
-                            </View>
-                          ) : expiredCount === 0 ? (
-                            <View style={{ width: noticeCardWidth }}>
-                              <TouchableOpacity
-                                activeOpacity={0.9}
-                                onPress={() =>
-                                  router.push({
-                                    pathname: "/ai-assistant",
-                                    params: { prompt: "帮我用冰箱库现有食材搭配一份健康营养的餐单" },
-                                  })
-                                }
-                                className="flex-row items-center justify-between rounded-[20px] border border-brand bg-brand-soft p-3.5"
-                              >
-                                <View className="flex-row items-center gap-2.5 flex-1 mr-2">
-                                  <View className="w-9 h-9 rounded-xl bg-surface/70 items-center justify-center">
-                                    <FontAwesome6 name="heart-pulse" size={14} colorClassName="accent-brand" />
-                                  </View>
-                                  <View className="flex-1">
-                                    <Text className="text-xs font-black text-ink mb-0.5">智能保鲜周报</Text>
-                                    <Text className="text-[11px] text-copy-muted font-medium">
-                                      全库 {items.length} 件食材均在最佳赏味期
-                                    </Text>
-                                  </View>
-                                </View>
-                                <View className="flex-row items-center gap-1">
-                                  <Text className="text-[11px] font-black text-brand">去配餐</Text>
-                                  <FontAwesome6 name="chevron-right" size={9} colorClassName="accent-brand" />
-                                </View>
-                              </TouchableOpacity>
-                            </View>
-                          ) : null}
-
-                          {/* Slide C: 📸 AI 拍照小票/食材一键入库 */}
-                          <View style={{ width: noticeCardWidth }}>
-                            <TouchableOpacity
-                              onPress={pendingScanJobId ? openPendingScanResult : handleScanReceiptAndBatchAdd}
-                              disabled={scanningReceipt}
-                              className="bg-background-secondary p-3.5 rounded-[20px] flex-row items-center justify-between active:opacity-90"
-                            >
-                              <View className="flex-row items-center gap-2.5 flex-1 mr-2">
-                                <View className="w-10 h-10 rounded-2xl bg-brand-soft items-center justify-center">
-                                  <FontAwesome6 name="receipt" size={14} colorClassName="accent-brand" />
-                                </View>
-                                <View className="flex-1">
-                                  <Text className="text-[13px] font-black text-ink mb-0.5">{pendingScanJobId ? "上次识别结果待确认" : "AI 拍照小票/食材一键入库"}</Text>
-                                  <Text className="text-[11px] text-copy-muted">{pendingScanJobId ? "点此继续查看并确认入库" : "自动识别食材名分量与建议保质期"}</Text>
-                                </View>
-                              </View>
-                              {scanningReceipt ? (
-                                <ActivityIndicator size="small" colorClassName="accent-ink" />
-                              ) : pendingScanJobId ? (
-                                <View className="flex-row items-center gap-1">
-                                  <Text className="text-[11px] font-black text-brand">查看</Text>
-                                  <FontAwesome6 name="chevron-right" size={9} colorClassName="accent-brand" />
-                                </View>
-                              ) : (
-                                <View className="flex-row items-center gap-1">
-                                  <Text className="text-[11px] font-black text-brand">拍照</Text>
-                                  <FontAwesome6 name="chevron-right" size={9} colorClassName="accent-brand" />
-                                </View>
-                              )}
-                            </TouchableOpacity>
-                          </View>
-
-                          {/* Slide D: 🪄 现有食材极速烹饪匹配 */}
-                          {items.length > 0 && (
-                            <View style={{ width: noticeCardWidth }}>
-                              <TouchableOpacity
-                                onPress={() =>
-                                  router.push({
-                                    pathname: "/ai-assistant",
-                                    params: { prompt: "帮我用冰箱库现有食材搭配一份减脂晚餐食谱" },
-                                  })
-                                }
-                                className="bg-brand-soft p-3.5 rounded-[20px] flex-row items-center justify-between"
-                              >
-                                <View className="flex-row items-center gap-2.5 flex-1 mr-2">
-                                  <View className="w-10 h-10 rounded-2xl bg-surface/70 items-center justify-center">
-                                    <FontAwesome6 name="wand-magic-sparkles" size={14} colorClassName="accent-brand" />
-                                  </View>
-                                  <View className="flex-1">
-                                    <Text className="text-[13px] font-black text-ink mb-0.5">现有食材极速烹饪匹配</Text>
-                                    <Text className="text-[11px] text-copy-muted">用现有 {items.length} 种食材极速匹配食谱</Text>
-                                  </View>
-                                </View>
-                                <View className="flex-row items-center gap-1">
-                                  <Text className="text-[11px] font-black text-brand">去匹配</Text>
-                                  <FontAwesome6 name="chevron-right" size={9} colorClassName="accent-brand" />
-                                </View>
-                              </TouchableOpacity>
-                            </View>
-                          )}
-                        </ScrollView>
-                        </View>
-
-                        {/* 轮播指示点 */}
-                        <View className="flex-row items-center justify-center gap-1.5 mt-2">
-                          {Array.from({ length: noticeSlidesCount }).map((_, idx) => (
-                            <View
-                              key={idx}
-                              className={`h-1 rounded-full ${
-                                activeNoticeSlide === idx ? "w-3.5 bg-brand-fill" : "w-1 bg-background-secondary"
-                              }`}
-                            />
-                          ))}
-                        </View>
-                      </View>
-                    );
-                  })()}
-                </View>
-
-                {/* Category Slider & Smart Storage Filter (Wrapped in White Bento Card Container) */}
-                <View className="px-5 pt-2 pb-3">
-                  <View className="bg-surface rounded-[24px] p-4 border border-line shadow-2xs">
-                    <View className="mb-3 flex-row items-center justify-between px-0.5">
-                      <View className="flex-row items-center gap-2">
-                        <View className="w-6 h-6 rounded-lg bg-brand/10 items-center justify-center">
-                          <FontAwesome6 name="sliders" size={10} colorClassName="accent-brand" />
-                        </View>
-                        <Text className="text-[12px] font-black text-ink">按位置或品类查看</Text>
-                      </View>
-
-                      <TouchableOpacity
-                        onPress={openHistoryModal}
-                        className="flex-row items-center gap-1.5 rounded-full border border-line bg-background-secondary px-2.5 py-1 active:bg-background-secondary"
-                      >
-                        <FontAwesome6 name="clock-rotate-left" size={10} colorClassName="accent-copy-muted" />
-                        <Text className="text-[10px] font-bold text-copy-muted">操作历史</Text>
-                      </TouchableOpacity>
-                    </View>
-
-                    <View>
-                      <ScrollView
-                        horizontal
-                        showsHorizontalScrollIndicator={false}
-                        className="flex-row"
-                        contentContainerStyle={{ gap: 8 }}
-                      >
-                      {["全部", "冷藏库", "冷冻库", "常温库", "位置待确认", "蔬菜", "肉食", "水果", "乳制品", "粮油干货"].map((cat) => {
-                        const cleanCat = cat.split(" ")[0];
-                        const isActive = activeInventoryCategory === cleanCat;
-                        return (
-                          <TouchableOpacity
-                            key={cat}
-                            onPress={() => setActiveInventoryCategory(cleanCat)}
-                            accessibilityRole="button"
-                            accessibilityState={{ selected: isActive }}
-                            className={`rounded-full border px-3 py-1.5 ${
-                              isActive
-                                ? "border-brand bg-brand-fill"
-                                : "border-line bg-background-secondary"
-                            }`}
-                          >
-                            <Text
-                              className={`text-xs ${
-                                isActive ? "font-black text-white" : "font-semibold text-copy-muted"
-                              }`}
-                            >
-                              {cat}
-                            </Text>
-                          </TouchableOpacity>
-                        );
-                      })}
-                      </ScrollView>
-                    </View>
-                  </View>
-                </View>
-
-                {/* 保鲜分区：由页面主滚动容器统一承载，避免底部导航遮挡嵌套列表 */}
-                <View className="px-4 pt-3">
+                <View className="px-4">
                   {loadingItems ? (
                     <View className="py-16 items-center">
                       <ActivityIndicator size="large" colorClassName="accent-brand" />
@@ -1686,7 +1413,7 @@ export default function InventoryScreen() {
                     <View className="py-16 items-center bg-surface/60 rounded-[28px] border border-line p-6">
                       <FontAwesome6 name="snowflake" size={36} colorClassName="accent-warm" />
                       <Text className="text-base font-bold text-ink mt-3">保鲜仓暂无此类食材</Text>
-                      <Text className="text-xs text-copy-muted mt-1">点击右上角“录入食材”添加食材到冰箱吧！</Text>
+                      <Text className="text-xs text-copy-muted mt-1">点击底部「存食材」添加食材</Text>
                     </View>
                   ) : (
                     <View>
@@ -1840,184 +1567,13 @@ export default function InventoryScreen() {
           </View>
         )}
         {activeSegment === "recipes" && (
-          <View className="flex-1 pt-3">
-            {/* Search Input & Filter (Wrapped in White Bento Card Container) */}
-            <View className="mx-5 mb-4 rounded-[24px] border border-line bg-surface p-4 shadow-2xs">
-              {/* Bento Card Header: 标题与投稿收藏按钮 */}
-              <View className="mb-3 flex-row items-center justify-between pb-3 border-b border-line">
-                <View className="flex-1 pr-2">
-                  <View className="flex-row items-center gap-2">
-                    <View className="w-6 h-6 rounded-lg bg-brand/10 items-center justify-center">
-                      <FontAwesome6 name="utensils" size={11} colorClassName="accent-brand" />
-                    </View>
-                    <Text className="text-[14px] font-black text-ink">今天想吃什么？</Text>
-                  </View>
-                  <Text className="mt-0.5 text-[10px] font-medium text-copy-muted">优先展示与你保鲜库食材更匹配的菜谱</Text>
-                </View>
-                <TouchableOpacity
-                  onPress={() => router.push("/recipe-submit")}
-                  className="flex-row items-center rounded-full border border-line bg-brand-soft px-3 py-1.5 active:opacity-80"
-                >
-                  <FontAwesome6 name="pen" size={10} colorClassName="accent-brand" />
-                  <Text className="ml-1.5 text-[10px] font-black text-brand">投稿与收藏</Text>
-                </TouchableOpacity>
-              </View>
-
-              <View className="mb-2 flex-row rounded-xl bg-background-secondary p-1">
-                {([
-                  { key: "official" as const, label: "官方库", count: isAuthenticated ? recipeLibrarySummary.official : recipeTotal },
-                  { key: "personal" as const, label: "我的食谱", count: recipeLibrarySummary.personal },
-                ]).map((library) => (
-                  <TouchableOpacity
-                    key={library.key}
-                    disabled={!isAuthenticated && library.key === "personal"}
-                    onPress={() => setActiveRecipeLibrary(library.key)}
-                    accessibilityRole="tab"
-                    accessibilityState={{ selected: activeRecipeLibrary === library.key, disabled: !isAuthenticated && library.key === "personal" }}
-                    className={`flex-1 flex-row items-center justify-center rounded-lg px-2 py-2 ${
-                      activeRecipeLibrary === library.key ? "bg-surface shadow-xs" : "bg-transparent"
-                    } ${!isAuthenticated && library.key === "personal" ? "opacity-45" : ""}`}
-                  >
-                    <Text className={`text-[11px] ${activeRecipeLibrary === library.key ? "font-black text-brand" : "font-bold text-copy-muted"}`}>
-                      {library.label} · {library.count}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-
-              <View className="mb-3 flex-row items-center justify-between rounded-xl bg-background-secondary px-3 py-2">
-                <Text className="text-[11px] font-bold text-ink">{activeRecipeLibrary === "official" ? "平台审核食谱" : "投稿与收藏"}</Text>
-                <Text className="text-[10px] text-copy-muted">
-                  已加载 {recipes.length} / 共 {recipeTotal} 道
-                </Text>
-              </View>
-
-              {/* Search Bar */}
-              <View className="flex-row items-center rounded-xl border border-line/80 bg-background-secondary px-3.5 py-2.5 mb-3">
-                <FontAwesome6 name="magnifying-glass" size={13} colorClassName="accent-copy-muted" className="mr-2" />
-                <TextInput
-                  value={recipeSearchQuery}
-                  onChangeText={setRecipeSearchQuery}
-                  placeholder="搜索菜名、食材或营养目标"
-                  placeholderTextColorClassName="accent-copy-muted"
-                  className="flex-1 text-[13px] text-ink py-0"
-                />
-                {recipeSearchQuery.length > 0 && (
-                  <TouchableOpacity onPress={() => setRecipeSearchQuery("")}>
-                    <FontAwesome6 name="xmark" size={13} colorClassName="accent-copy-muted" />
-                  </TouchableOpacity>
-                )}
-              </View>
-
-              {/* Recipe Filter Categories */}
-              <View className="gap-2.5">
-                <View>
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={{ gap: 8 }}
-                    className="flex-row"
-                  >
-                    {["全部", "冰箱全可做", "减脂低卡", "增肌高蛋白", "15分钟快手菜"].map((cat) => {
-                      const cleanCat = cat.replace(/[^a-z0-9\u4e00-\u9fa5]/gi, "");
-                      const isActive =
-                        activeRecipeCategory === cleanCat ||
-                        (cat.includes("冰箱") && activeRecipeCategory === "冰箱可做") ||
-                        (cat === "全部" && activeRecipeCategory === "全部");
-                      return (
-                        <TouchableOpacity
-                          key={cat}
-                          onPress={() => {
-                            if (cat.includes("冰箱")) setActiveRecipeCategory("冰箱可做");
-                            else if (cat.includes("减脂")) setActiveRecipeCategory("减脂");
-                            else if (cat.includes("增肌")) setActiveRecipeCategory("增肌");
-                            else if (cat.includes("快手")) setActiveRecipeCategory("快手菜");
-                            else setActiveRecipeCategory("全部");
-                          }}
-                          accessibilityRole="button"
-                          accessibilityState={{ selected: isActive }}
-                          className={`rounded-full border px-3 py-1.5 ${
-                            isActive
-                              ? "border-brand bg-brand-fill"
-                              : "border-line bg-background-secondary"
-                          }`}
-                        >
-                          <Text
-                            className={`text-xs ${
-                              isActive ? "font-black text-white" : "font-semibold text-copy-muted"
-                            }`}
-                          >
-                            {cat}
-                          </Text>
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </ScrollView>
-                </View>
-
-                {/* Quick Filter Pills */}
-                <View>
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={{ gap: 8 }}
-                    className="flex-row"
-                  >
-                    {[
-                      { label: "全部时间", limit: 0 },
-                      { label: "15分快手", limit: 15 },
-                      { label: "30分内", limit: 30 },
-                    ].map((timeOption) => (
-                      <TouchableOpacity
-                        key={timeOption.limit}
-                        onPress={() => setCookTimeLimit(timeOption.limit)}
-                        className={`rounded-full border px-3 py-1 ${
-                          cookTimeLimit === timeOption.limit
-                            ? "border-brand/40 bg-brand/10"
-                            : "border-line bg-background-secondary"
-                        }`}
-                      >
-                        <Text
-                          className={`text-[11px] ${
-                            cookTimeLimit === timeOption.limit ? "font-bold text-brand" : "text-copy-muted"
-                          }`}
-                        >
-                          {timeOption.label}
-                        </Text>
-                      </TouchableOpacity>
-                    ))}
-
-                    <View className="h-4 w-px bg-line self-center mx-0.5" />
-
-                    {[
-                      { label: "匹配全部", key: "全部" },
-                      { label: "完全可做", key: "完全可做" },
-                      { label: "缺1-2样", key: "缺1-2样" },
-                      { label: "优先临期", key: "优先临期" },
-                    ].map((statusOption) => (
-                      <TouchableOpacity
-                        key={statusOption.key}
-                        onPress={() => setMatchStatusFilter(statusOption.key)}
-                        className={`rounded-full border px-3 py-1 ${
-                          matchStatusFilter === statusOption.key
-                            ? "border-warm/30 bg-warm-soft"
-                            : "border-line bg-background-secondary"
-                        }`}
-                      >
-                        <Text
-                          className={`text-[11px] ${
-                            matchStatusFilter === statusOption.key ? "font-bold text-warm" : "text-copy-muted"
-                          }`}
-                        >
-                          {statusOption.label}
-                        </Text>
-                      </TouchableOpacity>
-                    ))}
-                  </ScrollView>
-                </View>
-              </View>
-            </View>
-
+          <View className="flex-1">
+            <RecipeFilters
+              search={recipeSearchQuery} onSearch={setRecipeSearchQuery}
+              category={activeRecipeCategory} onCategory={setActiveRecipeCategory}
+              time={cookTimeLimit} onTime={setCookTimeLimit}
+              match={matchStatusFilter} onMatch={setMatchStatusFilter}
+            />
             {/* Recipe List: 2-Column Waterfall Bento Cards */}
             <View className="px-4 pb-4 pt-1">
               {loadingRecipes ? (

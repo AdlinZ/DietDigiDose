@@ -101,14 +101,14 @@ export const AIMarkdown: React.FC<AIMarkdownProps> = ({ content }) => {
         if (block.type === "header") {
           return (
             <View key={i} className="mt-2 mb-1 pb-1 border-b border-line">
-              <Text className="text-sm font-black text-ink">{block.data}</Text>
+              <Text className="text-base font-black text-ink">{block.data}</Text>
             </View>
           );
         }
 
         if (block.type === "subheader") {
           return (
-            <Text key={i} className="text-xs font-black text-brand mt-1 mb-0.5">
+            <Text key={i} className="text-sm font-black text-brand mt-1 mb-0.5">
               {block.data}
             </Text>
           );
@@ -122,7 +122,7 @@ export const AIMarkdown: React.FC<AIMarkdownProps> = ({ content }) => {
           return (
             <View key={i} className="flex-row items-start gap-1.5 ml-1">
               <Text className="text-xs font-black text-brand mt-0.5">•</Text>
-              <View className="flex-1">{renderInlineFormattedText(block.data, "text-xs leading-5 text-ink")}</View>
+              <View className="flex-1">{renderInlineFormattedText(block.data, "text-[15px] leading-6 text-ink")}</View>
             </View>
           );
         }
@@ -163,7 +163,7 @@ export const AIMarkdown: React.FC<AIMarkdownProps> = ({ content }) => {
 
         return (
           <View key={i} className="leading-6">
-            {renderInlineFormattedText(block.data, "text-xs leading-6 text-ink")}
+            {renderInlineFormattedText(block.data, "text-[15px] leading-6 text-ink")}
           </View>
         );
       })}

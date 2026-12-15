@@ -92,8 +92,18 @@ function fakeRepository(overrides: Partial<CookingQueueRepository> = {}): Cookin
 
 describe("cooking queue module", () => {
   test("formats SQLite text JSON and PostgreSQL JSONB identically", () => {
-    assert.deepEqual(formatQueueItem(row).ingredients, ["番茄"]);
+    assert.deepEqual(formatQueueItem(row).ingredients, [{ name: "番茄", amount: "" }]);
     assert.equal(formatQueueItem({ ...row, recipe_snapshot_json: JSON.stringify({ title: "番茄炒蛋", ingredients: ["番茄"] }) }).title, "番茄炒蛋");
+  });
+
+  test("normalizes legacy use amounts, preserves structured fields and honors planned snapshots", () => {
+    const current = JSON.stringify(["全麦面包 2片", "鸡蛋 2个", "牛油果 60g", "盐适量", null, {name: " 豆腐 ", amount: " 100g ", group: "主料"}]);
+    assert.deepEqual(formatQueueItem({ ...row, current_ingredients_json: current }).ingredients, [
+      {name: "全麦面包", amount: "2片"}, {name: "鸡蛋", amount: "2个"}, {name: "牛油果", amount: "60g"},
+      {name: "盐适量", amount: ""}, {name: "豆腐", amount: "100g", group: "主料"},
+    ]);
+    assert.deepEqual(formatQueueItem({ ...row, current_ingredients_json: current, source_plan_item_id: "plan" }).ingredients,
+      [{name: "番茄", amount: ""}]);
   });
 
   test("rejects invalid state transitions before persistence", async () => {

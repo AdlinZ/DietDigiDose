@@ -13,7 +13,12 @@ import Database from "better-sqlite3";
 const require = createRequire(import.meta.url);
 type Row = Record<string, any>;
 
-test("HTTP core loop survives crashes, lost responses, duplicate submissions and account changes", { timeout: 90_000 }, async t => {
+for (const legacy of [true, false]) {
+  test(`HTTP core loop (${legacy ? "legacy" : "structured"}) survives crashes, lost responses, duplicate submissions and account changes`,
+    { timeout: 90_000 }, t => runCoreLoop(t, legacy));
+}
+
+async function runCoreLoop(t: import("node:test").TestContext, legacy: boolean) {
   const directory = mkdtempSync(path.join(tmpdir(), "dietdigidose-core-loop-"));
   const databasePath = path.join(directory, "acceptance.db");
   const env = {
@@ -74,7 +79,9 @@ test("HTTP core loop survives crashes, lost responses, duplicate submissions and
   // Synthetic content is deliberately not evidence of recipe or food safety.
   db.prepare("UPDATE recipes SET quality_status='needs_review'").run();
   const recipeId = Number(db.prepare(`INSERT INTO recipes(title,status,quality_status,nutrition_basis,ingredients_json,steps_json,serving_size,cook_time,prep_time)
-    VALUES('闭环合成蒸蛋','approved','trusted','unknown','[{"name":"闭环鸡蛋","amount":"1个"}]','["仅用于软件验收"]',1,10,0)`).run().lastInsertRowid);
+    VALUES('闭环合成蒸蛋','approved','trusted','unknown',?,'["仅用于软件验收"]',1,10,0)`).run(
+      JSON.stringify(legacy ? ["闭环鸡蛋 1个"] : [{ name: "闭环鸡蛋", amount: "1个" }]),
+    ).lastInsertRowid);
   const password = "CoreLoopTestPassword1234";
   const register = (identifier: string) => request("/auth/register", "", { identifier, username: identifier.split("@")[0], password });
   const owner = await register("core-owner@example.invalid");
@@ -100,6 +107,10 @@ test("HTTP core loop survives crashes, lost responses, duplicate submissions and
   });
   await t.test("recommendation generates two meals and activation replay preserves one plan", async () => {
     const home = await request("/ai/home-recommendations", token, { period: "晚餐", requestKey: "core-nutrition" }, 200);
+    const detail = await request(`/recipes/${recipeId}`, token);
+    assert.equal(detail.ingredients[0].name, "闭环鸡蛋");
+    assert.equal(detail.ingredients[0].amount, "1个");
+    assert.equal(home.recommendations.items[0].features.inventoryCoverage, 100);
     assert.equal(home.cards[0].calories, null);
     assert.equal(home.recommendations.items[0].recipe.protein, null);
     const draft = await request("/recommendations/cooking-plan", token, { productionDate: today, meals: [
@@ -133,6 +144,8 @@ test("HTTP core loop survives crashes, lost responses, duplicate submissions and
     assert.equal(rows.length, 1);
     queue = rows[0];
     assert.equal(queue.plannedServings, 3);
+    assert.equal(queue.ingredients[0].name, "闭环鸡蛋");
+    assert.equal(queue.ingredients[0].amount, "3个");
     const version = queue.version;
     queue = await request(`/cooking-queue/${queue.id}/start`, token, { version }, 200);
     assert.equal((await request(`/cooking-queue/${queue.id}/start`, token, { version }, 200)).version, queue.version);
@@ -161,12 +174,34 @@ test("HTTP core loop survives crashes, lost responses, duplicate submissions and
     assert(saved.items.every((item: Row) => item.status === "completed"));
     assert.equal((await request("/cooking-queue?includeHistory=true", token))[0].status, "completed");
   });
+  await t.test("a second device cannot claim another output or deduction for a completed queue", async () => {
+    const original = production();
+    for (const changes of [
+      { production: { ...original.production, produced_servings: 4 } },
+      { production: { ...original.production, eaten_servings: 0 } },
+      { inventory_consumptions: [{ ...original.inventory_consumptions[0], amount_value: 2 }] },
+      { inventory_consumptions: [] },
+    ]) {
+      const conflict = await request("/diet-records/cooking-completions", token, {
+        ...original, ...changes, idempotency_key: randomUUID(),
+      }, 409);
+      assert.equal(conflict.code, "COOKING_PRODUCTION_CONFLICT");
+    }
+    const replay = await request("/diet-records/cooking-completions", token, { ...original, idempotency_key: randomUUID() }, 200);
+    assert.equal(replay.repeated, true);
+    assert.equal(replay.prepared_meal.id, made.prepared_meal.id);
+    assert.equal((await request("/inventory", token))[0].quantity_value, 3);
+    assert.equal((await request("/diet-records/prepared-meals", token)).length, 1);
+    assert.equal((await request("/diet-records", token)).length, 1);
+  });
   await t.test("later eating, stale writes, account changes and old retries preserve current portions", async () => {
     const route = `/diet-records/prepared-meals/${made.prepared_meal.id}/events`;
     const input = { idempotency_key: randomUUID(), version: made.prepared_meal.version,
       type: "eat", servings: 0.5, recorded_at: tomorrow, meal_type: "午餐" };
     await request(route, other.token, input, 409);
-    const eaten = await request(route, token, input);
+    const [eaten, replay] = await Promise.all([1, 2].map(() => request(route, token, input, [200, 201])));
+    assert.equal(eaten.diet_record.id, replay.diet_record.id);
+    assert.deepEqual([eaten.repeated, replay.repeated].sort(), [false, true]);
     assert.equal(eaten.prepared_meal.remaining_servings, 1.5);
     await request(route, token, { ...input, idempotency_key: randomUUID() }, 409);
     await stop();
@@ -186,4 +221,36 @@ test("HTTP core loop survives crashes, lost responses, duplicate submissions and
     assert.deepEqual(await request("/diet-records", other.token), []);
     assert.deepEqual(await request("/meal-plans", other.token), []);
   });
-});
+  await t.test("different event keys competing for a single allocation only debit it once", async () => {
+    const before = (await request("/diet-records/prepared-meals", token))[0];
+    const [allocation] = before.allocations;
+    const route = `/diet-records/prepared-meals/${before.id}/events`;
+    const attempts = await Promise.all(["eat", "discard"].map(type => request(route, token, {
+      type, idempotency_key: randomUUID(), version: before.version, servings: 1, recorded_at: tomorrow,
+      allocation_id: allocation.id, allocation_version: allocation.version,
+    }, [201, 409])));
+    const saved = attempts.filter(result => result.prepared_meal);
+    assert.equal(saved.length, 1);
+    const after = (await request("/diet-records/prepared-meals", token))[0];
+    assert.equal(after.remaining_servings, 0.5);
+    assert.equal(after.allocations[0].remainingServings, 0.5);
+    assert.equal(after.version, before.version + 1);
+    assert.equal((await request("/diet-records", token)).length, saved[0].diet_record ? 3 : 2);
+    assert.equal((await request("/inventory", token))[0].quantity_value, 3);
+  });
+  await t.test("independent productions cannot both consume the same inventory version", async () => {
+    const batch = (await request("/inventory", token))[0];
+    const attempts = await Promise.all([1, 2].map(() => request("/diet-records/cooking-completions", token, {
+      idempotency_key: randomUUID(),
+      inventory_consumptions: [{ item_id: batch.id, version: batch.version, mode: "amount", amount_value: 2, unit: "piece" }],
+      production: { food_name: "独立制作", produced_servings: 1, eaten_servings: 0 },
+    }, [201, 409])));
+    assert.equal(attempts.filter(result => result.prepared_meal).length, 1);
+    const remaining = (await request("/inventory", token))[0];
+    assert.equal(remaining.quantity_value, 1);
+    assert.equal(remaining.version, batch.version + 1);
+    const meals = await request("/diet-records/prepared-meals", token);
+    assert.equal(meals.length, 2);
+    assert.equal(meals.find((row: Row) => row.food_name === "独立制作").remaining_servings, 1);
+  });
+}

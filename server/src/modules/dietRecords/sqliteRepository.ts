@@ -8,7 +8,7 @@ import { coreLoopEnvironment } from "../../services/coreLoopEnvironment.js";
 import { appendSqliteMaintenanceEvent } from "../planMaintenance/sqliteEventWriter.js";
 import { randomUUID } from "node:crypto";
 import type { PreparedMealEventInput } from "@dietdigidose/contracts";
-import { formatPreparedMeal, mealConsumptionRecord, transitionMeal, roundServings, undoMealIntake, undoHouseholdMealIntake } from "./preparedMeals.js";
+import { assertSameQueuedProduction, formatPreparedMeal, mealConsumptionRecord, transitionMeal, roundServings, undoMealIntake, undoHouseholdMealIntake } from "./preparedMeals.js";
 import type Database from "better-sqlite3";
 import { applyInventoryConsumptions, InventoryQuantityError, type InventoryConsumption } from "../../services/inventoryQuantity.js";
 import type { DietRecordsRepository } from "./repository.js";
@@ -197,6 +197,7 @@ export class SqliteDietRecordsRepository implements DietRecordsRepository {
 
   private productionBefore(userId: number, input: PreparedCookingCompletion) {
     const production = input.production!;
+    const fromQueue = Boolean(production.queue_item_id);
     if (production.queue_item_id) {
       const plans = this.productionPlans(userId, production.queue_item_id);
       const plan = production.plan_item_id ? plans.find(row => row.id === production.plan_item_id) : plans[0];
@@ -215,7 +216,11 @@ export class SqliteDietRecordsRepository implements DietRecordsRepository {
     }
     const existing = this.database.prepare("SELECT result_json FROM prepared_meals WHERE user_id=? AND (idempotency_key=? OR queue_item_id=? OR plan_item_id=?)")
       .get(userId, input.idempotency_key, production.queue_item_id ?? null, production.plan_item_id ?? null) as { result_json: string } | undefined;
-    if (existing) return { ...JSON.parse(existing.result_json), repeated: true };
+    if (existing) {
+      const receipt = JSON.parse(existing.result_json);
+      if (fromQueue) assertSameQueuedProduction(input, receipt);
+      return { ...receipt, repeated: true };
+    }
     if (production.queue_item_id) {
       const row = this.database.prepare("SELECT version,status,recipe_id,recipe_snapshot_json,source_plan_item_id FROM cooking_queue_items WHERE id=? AND user_id=? AND deleted_at IS NULL").get(production.queue_item_id, userId) as Record<string, unknown> | undefined;
       if (!row || row.version !== production.queue_version || ["completed", "cancelled"].includes(String(row.status)) || (input.recipe_id && Number(row.recipe_id) !== input.recipe_id)) throw new InventoryQuantityError("MEAL_SOURCE_CONFLICT", "制作队列已变化，请刷新后重试");

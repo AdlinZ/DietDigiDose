@@ -1,3 +1,4 @@
+import { parseLegacyRecipeIngredient } from "../../utils/legacyRecipeIngredient.js";
 import { randomUUID } from "node:crypto";
 import { CookingQueueError } from "./errors.js";
 import type { CookingQueueRepository } from "./repository.js";
@@ -13,11 +14,7 @@ function queueIngredients(value: unknown) {
   if (!Array.isArray(value)) return [];
   return value.flatMap((item) => {
     if (typeof item === "string") {
-      const line = item.trim();
-      if (!line) return [];
-      const match = line.match(/^(.+?)[：:\s]*(\d+(?:\.\d+)?\s*(?:千克|公斤|毫升|克|斤|升|kg|ml|g|l|个|枚|只|片|份|袋|盒|瓶|罐|根|勺|杯|把|颗|棵))$/i);
-      const exact = match && !/[\d./~～–—-]$/.test(match[1].trim());
-      return [exact ? { name: match[1].trim(), amount: match[2] } : { name: line, amount: "" }];
+      return item.trim() ? [parseLegacyRecipeIngredient(item)] : [];
     }
     if (!item || typeof item !== "object" || typeof item.name !== "string" || !item.name.trim()) return [];
     return [{ ...item, name: item.name.trim(), amount: typeof item.amount === "string" ? item.amount.trim() : "" }];

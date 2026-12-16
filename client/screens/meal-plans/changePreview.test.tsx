@@ -2,15 +2,17 @@ import React from "react";
 import renderer, { act } from "react-test-renderer";
 import { Text, TouchableOpacity } from "react-native";
 let mockUserId = 1;
+const mockPush = jest.fn();
+const mockAddQueue = jest.fn();
 const mockFetch = jest.fn(); const mockList = jest.fn(); const mockPreview = jest.fn(); const mockUpdate = jest.fn();
 jest.mock("expo-router", () => ({ useFocusEffect: (callback: () => void) => require("react").useEffect(callback, [callback]) }));
 jest.mock("@/contexts/AuthContext", () => ({ useAuthFetch: () => mockFetch, useAuth: () => ({ isAuthenticated: true, isLoading: false, user: { id: mockUserId } }) }));
-jest.mock("@/hooks/useSafeRouter", () => ({ useSafeRouter: () => ({ push: jest.fn(), back: jest.fn() }) }));
+jest.mock("@/hooks/useSafeRouter", () => ({ useSafeRouter: () => ({ push: mockPush, back: jest.fn() }) }));
 jest.mock("@/components/Screen", () => ({ Screen: "View" }));
 jest.mock("@/components/ThemedFontAwesome6", () => "View");
 jest.mock("@/components/MealPlanChanges", () => ({ MealPlanChanges: () => null }));
 jest.mock("@/components/MealProductionFields", () => ({ MealProductionFields: () => null }));
-jest.mock("@/services/api", () => ({ mealPlansApi: { list: (...args: unknown[]) => mockList(...args), changePreview: (...args: unknown[]) => mockPreview(...args), updateItem: (...args: unknown[]) => mockUpdate(...args) }, recipesApi: { list: async () => [{ id: 9, title: "新菜", calories: 100, cook_time: 15 }] } }));
+jest.mock("@/services/api", () => ({ mealPlansApi: { addQueue: (...args: unknown[]) => mockAddQueue(...args), list: (...args: unknown[]) => mockList(...args), changePreview: (...args: unknown[]) => mockPreview(...args), updateItem: (...args: unknown[]) => mockUpdate(...args) }, recipesApi: { list: async () => [{ id: 9, title: "新菜", calories: 100, cook_time: 15 }] } }));
 import MealPlansScreen from "./index";
 const item = { id: "item", planId: "plan", title: "旧菜", version: 2, plannedDate: "2026-10-21", mealType: "午餐", status: "planned", recipeId: 1, recipeAvailable: true, nutrition: {}, ingredients: [], steps: [] };
 const preview = { fingerprint: "proof", planVersion: 3, itemVersion: 2, canApply: true, scope: { kind: "current_plan_window", startDate: "2026-10-21", endDate: "2026-10-23" }, checks: [] };
@@ -87,4 +89,56 @@ test("late old-account mutation cannot reopen detail or close a new-account prev
   expect(JSON.stringify(tree.toJSON())).not.toContain("旧账号私密菜");
   expect(mockUpdate).toHaveBeenCalledTimes(1);
   act(() => tree.unmount());
+});
+
+test("a queued meal opens the specific queue item without a second write", async () => {
+  mockList.mockResolvedValueOnce([{ id: "plan", title: "餐单", startDate: item.plannedDate, endDate: item.plannedDate,
+    status: "active", constraints: {}, items: [{ ...item, status: "queued", queueItemId: "queue-1" }] }]);
+  let tree!: renderer.ReactTestRenderer;
+  await act(async () => { tree = renderer.create(<MealPlansScreen />); });
+  const button = tree.root.findAllByType(TouchableOpacity)
+    .filter(node => node.findAllByType(Text).some(text => text.props.children === "查看队列")).at(-1);
+  await act(async () => { button!.props.onPress(); });
+  expect(mockPush).toHaveBeenCalledWith("/cooking-queue", { highlightQueueItemId: "queue-1" });
+  expect(mockAddQueue).not.toHaveBeenCalled();
+  act(() => tree.unmount());
+});
+
+test.each([["共做 2 份", true], ["只做这一餐", false]] as const)("shared production waits for the user's choice: %s", async (label, combine) => {
+  mockList.mockResolvedValue([{ id: "plan", title: "两餐", startDate: item.plannedDate, endDate: "2026-10-22",
+    status: "active", constraints: { currentCookingDraft: { planningMode: "session" } },
+    items: [{ ...item, plannedServings: 1 }, { ...item, id: "tomorrow", plannedDate: "2026-10-22", plannedServings: 1 }] }]);
+  mockAddQueue.mockResolvedValue({ queueItemId: "queue-1" });
+  let tree!: renderer.ReactTestRenderer;
+  await act(async () => { tree = renderer.create(<MealPlansScreen />); });
+  const tap = async (text: string, twice = false) => {
+    const button = tree.root.findAllByType(TouchableOpacity).filter(node =>
+      node.findAllByType(Text).some(child => child.props.children === text)).at(-1);
+    await act(async () => {
+      button!.props.onPress();
+      if (twice) button!.props.onPress();
+    });
+  };
+  await tap("加入队列");
+  await tap("取消");
+  expect(mockAddQueue).not.toHaveBeenCalled();
+  await tap("加入队列");
+  await tap(label, true);
+  expect(mockAddQueue).toHaveBeenCalledTimes(1);
+  expect(mockAddQueue).toHaveBeenCalledWith(mockFetch, "plan", "item", expect.objectContaining({ combineSameRecipe: combine, version: 2 }));
+  act(() => tree.unmount());
+});
+
+test("an offline plan list is not an empty plan and offers retry", async () => {
+  mockList.mockRejectedValueOnce(new Error("餐单网络中断"));
+  let tree!: renderer.ReactTestRenderer;
+  await act(async () => { tree = renderer.create(<MealPlansScreen />); });
+  const text = () => tree.root.findAllByType(Text).map(node => node.props.children).join(" ");
+  try {
+    expect(text()).not.toContain("还没有餐单");
+    expect(text()).toContain("餐单网络中断");
+    await act(async () => { press(tree, "重新加载餐单"); });
+    expect(text()).toContain("旧菜");
+    expect(text()).not.toContain("餐单网络中断");
+  } finally { act(() => tree.unmount()); }
 });

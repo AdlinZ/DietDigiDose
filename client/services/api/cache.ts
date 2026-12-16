@@ -302,13 +302,23 @@ function invalidationPrefixes(path: string) {
   return [];
 }
 
+function invalidateMemory(scope: CacheScope, prefixes: string[]) {
+  scopeEpochs.set(scope, (scopeEpochs.get(scope) || 0) + 1);
+  const logicalKeys = [...memory.entries()].filter(([, entry]) => entry.scope === scope && prefixes.some((prefix) => entry.path.startsWith(prefix))).map(([key]) => key);
+  logicalKeys.forEach((key) => memory.delete(key));
+}
+
+// Day lists are memory-only. Start a new epoch so older responses cannot
+// repopulate them when the user switches dates after reconnecting.
+export function invalidateDietRecordLists(apiFetch: ApiFetch) {
+  invalidateMemory(getApiFetchScope(apiFetch), ["/api/v1/diet-records?date="]);
+}
+
 export async function invalidateApiCacheForMutation(apiFetch: ApiFetch, path: string) {
   const prefixes = invalidationPrefixes(path);
   if (!prefixes.length) return;
   const scope = getApiFetchScope(apiFetch);
-  scopeEpochs.set(scope, (scopeEpochs.get(scope) || 0) + 1);
-  const logicalKeys = [...memory.entries()].filter(([, entry]) => entry.scope === scope && prefixes.some((prefix) => entry.path.startsWith(prefix))).map(([key]) => key);
-  logicalKeys.forEach((key) => memory.delete(key));
+  invalidateMemory(scope, prefixes);
   await enqueueMaintenance(async () => {
     const keys = (await AsyncStorage.getAllKeys()).filter((key) => QUERY_CACHE_KEY.test(key));
     const rows = await AsyncStorage.multiGet(keys);

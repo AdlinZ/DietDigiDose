@@ -96,6 +96,10 @@ export async function verifyCommonProduction(plans: MealPlansRepository, diet: D
   assert.deepEqual(await query("SELECT id,queue_item_id,version,status FROM meal_plan_items WHERE plan_id=? ORDER BY planned_date", [planId]), linked);
   const results = await Promise.all([diet.completeCooking(userId, input), diet.completeCooking(userId, { ...input, idempotency_key: randomUUID() })]);
   assert.deepEqual(results.map(result => result.repeated).sort(), [false, true]);
+  await assert.rejects(diet.completeCooking(userId, { ...input, idempotency_key: randomUUID(),
+    production: { ...input.production, produced_servings: 4 } }), { code: "COOKING_PRODUCTION_CONFLICT" });
+  await assert.rejects(diet.completeCooking(userId, { ...input, idempotency_key: randomUUID(),
+    inventory_consumptions: [{ ...input.inventory_consumptions[0], amount_value: 2 }] }), { code: "COOKING_PRODUCTION_CONFLICT" });
   const made = results.find(result => !result.repeated)!.prepared_meal as PreparedMeal;
   assert.equal(made.remaining_servings, 2);
   const intake = results.find(result => !result.repeated)!.diet_record as Record<string, unknown>;

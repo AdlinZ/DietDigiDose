@@ -1,3 +1,4 @@
+import { parseLegacyRecipeIngredient } from "../../utils/legacyRecipeIngredient.js";
 import type { CookingPlanDraft, RecipeSubstitution } from "@dietdigidose/contracts";
 import { isDeepStrictEqual } from "node:util";
 import { executionRecipeKey, reviewedExecution } from "./execution.js";
@@ -7,7 +8,10 @@ import type { Row } from "./types.js";
 
 const ingredients = (row: Row): Array<{ name: string; amount: string }> => {
   const raw = row.ingredients ?? parseJson(row.ingredients_json, []);
-  return Array.isArray(raw) ? raw.map(item => ({ name: String(item?.name ?? "").trim(), amount: String(item?.amount ?? "").trim() })) : [];
+  if (!Array.isArray(raw)) return [];
+  return raw.map(item => typeof item === "string" ? parseLegacyRecipeIngredient(item) : {
+    name: String(item?.name ?? "").trim(), amount: String(item?.amount ?? "").trim(),
+  });
 };
 
 /** A substitution is a reviewed complete recipe variant, never a text-only ingredient swap. */

@@ -2,8 +2,9 @@ let mockFocused = true;
 jest.mock("@react-navigation/native", () => ({ useIsFocused: () => mockFocused }));
 import React from "react";
 import renderer, { act } from "react-test-renderer";
-import { Alert, Modal, Platform, Text, TouchableOpacity } from "react-native";
-import type { Recipe } from "@/services/api";
+import { Alert, Modal, Platform, Text, TextInput, TouchableOpacity } from "react-native";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { ApiError, type Recipe } from "@/services/api";
 
 const mockRouter = { back: jest.fn(), push: jest.fn(), replace: jest.fn(), setParams: jest.fn() };
 let mockParams: { recipeId?: string; fromQueue?: boolean; queueItemId?: string; queueVersion?: number } = { recipeId: "10" };
@@ -13,6 +14,8 @@ let mockSessionGeneration = 1;
 
 const mockRecipeDetail = jest.fn();
 const mockQueueList = jest.fn();
+const mockPreview = jest.fn();
+const mockInventory = jest.fn();
 const mockCompleteCooking = jest.fn();
 const mockVoiceCommand = jest.fn();
 const mockWaitForAgentRun = jest.fn();
@@ -23,7 +26,7 @@ jest.mock("@/services/api", () => ({
   recipesApi: { detail: (id: number) => mockRecipeDetail(id) },
   cookingQueueApi: { list: () => mockQueueList() },
   aiApi: { voiceCommand: (...args: unknown[]) => mockVoiceCommand(...args) },
-  inventoryApi: { list: async () => [] },
+  inventoryApi: { list: () => mockInventory(), consumptionPreview: (...args: unknown[]) => mockPreview(...args) },
   waitForAgentRun: (...args: unknown[]) => mockWaitForAgentRun(...args),
   ApiError: class extends Error {},
 }));
@@ -170,6 +173,142 @@ describe("CookingModeScreen", () => {
 
   const extractText = (node: renderer.ReactTestInstance) =>
     node.findAllByType(Text).map((t) => React.Children.toArray(t.props.children).join("")).join(" ");
+
+  const pressButton = async (label: string) => {
+    const button = tree!.root.findAllByType(TouchableOpacity).find(item => extractText(item) === label);
+    expect(button).toBeDefined();
+    await act(async () => { await button!.props.onPress(); });
+  };
+  const finishSteps = async () => {
+    await pressButton("完成此步，下一步");
+    await pressButton("完成此步，下一步");
+    await pressButton("完成烹饪!");
+  };
+
+  test("queue checks and scaled portions survive entering cooking, preview errors stay actionable", async () => {
+    const id = "b18ee5e0-dc96-4829-97eb-8cbc264e0b7d";
+    mockParams = { recipeId: "10", fromQueue: true, queueItemId: id };
+    mockQueueList.mockResolvedValue([{ id, recipeId: 10, version: 4, plannedServings: 2, sourcePlanItemId: "meal",
+      ingredients: [{ name: "鸡蛋", amount: "4个" }, { name: "番茄", amount: "2个" }], preparedIngredientNames: ["鸡蛋"] }]);
+    mockPreview.mockRejectedValueOnce(new Error("库存暂时无法读取")).mockResolvedValueOnce({ items: [
+      { fully_covered: true, deductions: [{ item_id: 8, version: 1, mode: "amount", amount_value: 4, unit: "piece" }] },
+    ] });
+    mockCompleteCooking.mockResolvedValueOnce({ prepared_meal: { remaining_servings: 2 }, consumed_inventory_item_ids: [8] });
+    await act(async () => { tree = renderer.create(<CookingModeScreen />); });
+    await finishSteps();
+    await pressButton("按预计扣减并保存制作");
+    expect(mockPreview).toHaveBeenCalledWith(mockAuthFetch, [{ food_name: "鸡蛋", amount_value: 4, unit: "piece" }]);
+    expect(extractText(tree!.root)).toContain("库存暂时无法读取");
+    expect(mockCompleteCooking).not.toHaveBeenCalled();
+    await pressButton("按预计扣减并保存制作");
+    expect(mockCompleteCooking.mock.calls[0][1]).toMatchObject({
+      production: { produced_servings: 2, eaten_servings: 0, queue_item_id: id, queue_version: 4 },
+      inventory_consumptions: [{ item_id: 8, amount_value: 4 }],
+    });
+  });
+
+  test("empty actual usage cannot default to a recipe amount, and whole use cannot consume a similarly named food", async () => {
+    const id = "b18ee5e0-dc96-4829-97eb-8cbc264e0b7d";
+    mockParams = { recipeId: "10", fromQueue: true, queueItemId: id };
+    mockQueueList.mockResolvedValue([{ id, recipeId: 10, version: 1, ingredients: sampleRecipe.ingredients, preparedIngredientNames: ["鸡蛋"] }]);
+    mockInventory.mockResolvedValueOnce([
+      { id: 3, food_name: "鸡蛋", version: 2, is_available: true },
+      { id: 4, food_name: "鸡蛋面", version: 3, is_available: true },
+    ]);
+    mockCompleteCooking.mockResolvedValueOnce({ prepared_meal: { remaining_servings: 1 }, consumed_inventory_item_ids: [3] });
+    await act(async () => { tree = renderer.create(<CookingModeScreen />); });
+    await finishSteps();
+    await pressButton("修改实际用量");
+    act(() => tree!.root.findAllByType(TextInput).find(input => input.props.placeholder === "如 200g")!.props.onChangeText(""));
+    await pressButton("按实际用量扣减并保存");
+    expect(extractText(tree!.root)).toContain("用量无法换算");
+    expect(mockPreview).not.toHaveBeenCalled();
+    expect(mockCompleteCooking).not.toHaveBeenCalled();
+    await pressButton("整项用完");
+    await pressButton("整项用完并保存制作");
+    expect(mockCompleteCooking.mock.calls[0][1].inventory_consumptions).toEqual([{ item_id: 3, version: 2, mode: "all" }]);
+  });
+
+  test("actual use can correct an unknown amount beyond the first five ingredients", async () => {
+    const id = "b18ee5e0-dc96-4829-97eb-8cbc264e0b7d";
+    const ingredients = ["鸡蛋", "番茄", "黄瓜", "茄子", "大米", "盐"].map(name => ({ name, amount: name === "盐" ? "适量" : "10g" }));
+    mockParams = { recipeId: "10", fromQueue: true, queueItemId: id };
+    mockQueueList.mockResolvedValue([{ id, recipeId: 10, version: 1, ingredients, preparedIngredientNames: ingredients.map(i => i.name) }]);
+    await act(async () => { tree = renderer.create(<CookingModeScreen />); });
+    await finishSteps();
+    await pressButton("修改实际用量");
+    const fields = tree!.root.findAllByType(TextInput).filter(input => input.props.placeholder === "如 200g");
+    expect(fields).toHaveLength(6);
+    act(() => fields[5].props.onChangeText("2g"));
+    mockPreview.mockRejectedValueOnce(new Error("库存离线"));
+    await pressButton("按实际用量扣减并保存");
+    expect(mockPreview.mock.calls[0][1][5]).toEqual({ food_name: "盐", amount_value: 2, unit: "g" });
+    expect(mockCompleteCooking).not.toHaveBeenCalled();
+  });
+
+  test("editing one of two uses of the same ingredient does not overwrite both", async () => {
+    const id = "b18ee5e0-dc96-4829-97eb-8cbc264e0b7d";
+    mockParams = { recipeId: "10", fromQueue: true, queueItemId: id };
+    mockQueueList.mockResolvedValue([{ id, recipeId: 10, version: 1, preparedIngredientNames: ["糖"],
+      ingredients: [{ name: "糖", amount: "10g" }, { name: "糖", amount: "5g" }] }]);
+    await act(async () => { tree = renderer.create(<CookingModeScreen />); });
+    await finishSteps();
+    await pressButton("修改实际用量");
+    const fields = tree!.root.findAllByType(TextInput).filter(input => input.props.placeholder === "如 200g");
+    act(() => fields[1].props.onChangeText("2g"));
+    mockPreview.mockRejectedValueOnce(new Error("库存离线"));
+    await pressButton("按实际用量扣减并保存");
+    expect(mockPreview.mock.calls[0][1].map((row: { amount_value: number }) => row.amount_value)).toEqual([10, 2]);
+  });
+
+  test("a checked tomato cannot select a separate cherry tomato row for inventory deduction", async () => {
+    const id = "b18ee5e0-dc96-4829-97eb-8cbc264e0b7d";
+    mockParams = { recipeId: "10", fromQueue: true, queueItemId: id };
+    mockQueueList.mockResolvedValue([{ id, recipeId: 10, version: 1, preparedIngredientNames: ["番茄"],
+      ingredients: [{ name: "番茄", amount: "100g" }, { name: "圣女果", amount: "50g" }] }]);
+    await act(async () => { tree = renderer.create(<CookingModeScreen />); });
+    await finishSteps();
+    mockPreview.mockRejectedValueOnce(new Error("库存离线"));
+    await pressButton("按预计扣减并保存制作");
+    expect(mockPreview.mock.calls[0][1]).toEqual([{ food_name: "番茄", amount_value: 100, unit: "g" }]);
+  });
+
+  test("a competing production with different amounts offers the saved meal, not another save", async () => {
+    const id = "b18ee5e0-dc96-4829-97eb-8cbc264e0b7d";
+    mockParams = { recipeId: "10", fromQueue: true, queueItemId: id };
+    mockQueueList.mockResolvedValue([{ id, recipeId: 10, version: 2, ingredients: sampleRecipe.ingredients, preparedIngredientNames: ["鸡蛋"] }]);
+    mockCompleteCooking.mockRejectedValueOnce(Object.assign(new ApiError("另一端已完成制作，本次未保存", 409),
+      { status: 409, code: "COOKING_PRODUCTION_CONFLICT" }));
+    await act(async () => { tree = renderer.create(<CookingModeScreen />); });
+    await finishSteps();
+    await pressButton("保存制作，不扣原料");
+    expect(extractText(tree!.root)).toContain("本次未保存");
+    expect(extractText(tree!.root)).not.toContain("保存制作，不扣原料");
+    await pressButton("查看待吃餐");
+    expect(mockRouter.replace).toHaveBeenCalledWith("/prepared-meals");
+    expect(mockCompleteCooking).toHaveBeenCalledTimes(1);
+  });
+
+  test("a lost completion can be recovered after the item disappears from the active queue", async () => {
+    const id = "b18ee5e0-dc96-4829-97eb-8cbc264e0b7d";
+    mockParams = { recipeId: "10", fromQueue: true, queueItemId: id };
+    const original = { idempotency_key: "original-cooking-action", recipe_id: 10,
+      production: { food_name: "番茄炒蛋", produced_servings: 1, eaten_servings: 0, queue_item_id: id, queue_version: 3 } };
+    (AsyncStorage.getItem as jest.Mock).mockImplementation(async key => key.startsWith("cooking-completion-pending:") ? JSON.stringify(original) : null);
+    try {
+      mockCompleteCooking.mockResolvedValueOnce({ repeated: true, prepared_meal: { remaining_servings: 1 }, consumed_inventory_item_ids: [8] });
+      await act(async () => { tree = renderer.create(<CookingModeScreen />); });
+      expect(mockCompleteCooking).not.toHaveBeenCalled();
+      await pressButton("重试原制作记录");
+      expect(mockCompleteCooking).toHaveBeenCalledWith(mockAuthFetch, original);
+      expect(mockPreview).not.toHaveBeenCalled();
+      expect(extractText(tree!.root)).toContain("已找回原制作记录");
+      await pressButton("查看待吃餐");
+      expect(mockRouter.replace).toHaveBeenCalledWith("/prepared-meals");
+    } finally {
+      (AsyncStorage.getItem as jest.Mock).mockResolvedValue(null);
+    }
+  });
 
   test.each([
     { remaining: 2, amount: null, queue: false, deducted: false },

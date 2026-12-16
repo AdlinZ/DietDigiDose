@@ -24,6 +24,10 @@ const STATUS_LABEL: Record<MealPlanItem["status"], string> = {
   skipped: "已跳过",
 };
 
+function hasQueueEntry(item: MealPlanItem) {
+  return Boolean(item.queueItemId) || item.status === "queued" || item.status === "cooking";
+}
+
 function dateLabel(value: string) {
   const date = parseDateKey(value);
   if (!date) return value;
@@ -58,10 +62,14 @@ function MealPlansSession() {
   const [selectedDate, setSelectedDate] = useState(toLocalDateKey());
   const [viewDays, setViewDays] = useState<3 | 7>(7);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const queueBusy = useRef(false);
   const [savingAction, setSavingAction] = useState<string | null>(null);
   const [produced, setProduced] = useState("1");
   const [eaten, setEaten] = useState("0");
   const [withoutStock, setWithoutStock] = useState(false);
+  const [queueChoice, setQueueChoice] = useState<{ item: MealPlanItem; start: boolean; meals: MealPlanItem[] } | null>(null);
+  const [queueError, setQueueError] = useState<{ itemId: string; message: string } | null>(null);
   const [detailItem, setDetailItem] = useState<MealPlanItem | null>(null);
   useEffect(() => {
     setProduced(String(detailItem?.productionServings ?? detailItem?.plannedServings ?? 1));
@@ -84,6 +92,7 @@ function MealPlansSession() {
     try {
       const next = await mealPlansApi.list(authFetch, true);
       if (!activeSession.current || request !== listRequest.current) return;
+      setLoadError("");
       setPlans(next);
       setSelectedPlanId((current) => {
         if (current && next.some((plan) => plan.id === current && !plan.archived)) return current;
@@ -94,7 +103,7 @@ function MealPlansSession() {
       });
     } catch (error) {
       if (!activeSession.current || request !== listRequest.current) return;
-      Alert.alert("餐单加载失败", error instanceof Error ? error.message : "请稍后重试");
+      setLoadError(error instanceof Error ? error.message : "餐单加载失败，请稍后重试");
     } finally {
       if (activeSession.current && request === listRequest.current) setLoading(false);
     }
@@ -178,24 +187,28 @@ function MealPlansSession() {
   };
 
   const addQueue = async (item: MealPlanItem, start = false, combineSameRecipe?: boolean) => {
-    if (!activeSession.current || !selectedPlan || savingAction) return;
+    if (!activeSession.current || !selectedPlan || savingAction || queueBusy.current) return;
+    setQueueError(null);
+    if (hasQueueEntry(item)) {
+      setDetailItem(null);
+      router.push("/cooking-queue", item.queueItemId ? { highlightQueueItemId: item.queueItemId } : { highlightRecipeId: item.recipeId });
+      return;
+    }
     if (!item.recipeId || !item.recipeAvailable) {
-      Alert.alert("菜谱不可执行", "请先为这个餐次替换一份可用菜谱");
+      setQueueError({ itemId: item.id, message: "请先为这个餐次替换一份可用菜谱" });
       return;
     }
     const savedDraft = (selectedPlan.constraints.currentCookingDraft ?? (selectedPlan.constraints.savedCookingDraft as { draft?: { planningMode?: string } } | undefined)?.draft) as { planningMode?: string } | undefined;
     const common = savedDraft && savedDraft.planningMode !== "weekly" ? selectedPlan.items.filter(other => other.recipeId === item.recipeId && other.status === "planned" && !other.queueItemId && !other.dining && (other.plannedServings ?? 0) > 0) : [];
-    if (combineSameRecipe === undefined && common.length > 1 && !item.queueItemId) {
-      Alert.alert("相同菜谱共用制作", common.map(other => `${other.plannedDate} ${other.mealType} ${other.plannedServings}份`).join("\n"), [
-        { text: "取消", style: "cancel" },
-        { text: "只做这一餐", onPress: () => void addQueue(item, start, false) },
-        { text: `共做 ${common.reduce((sum, other) => sum + (other.plannedServings ?? 0), 0)} 份`, onPress: () => void addQueue(item, start, true) },
-      ]);
+    if (combineSameRecipe === undefined && common.length > 1 && common.some(meal => meal.id === item.id)) {
+      setQueueChoice({ item, start, meals: common });
       return;
     }
+    queueBusy.current = true;
+    setQueueChoice(null);
     setSavingAction(`queue:${item.id}`);
     try {
-      await mealPlansApi.addQueue(authFetch, selectedPlan.id, item.id, {
+      const queued = await mealPlansApi.addQueue(authFetch, selectedPlan.id, item.id, {
         version: item.version,
         idempotencyKey: executionKey("queue", item),
         combineSameRecipe: combineSameRecipe ?? false,
@@ -203,16 +216,20 @@ function MealPlansSession() {
       if (!activeSession.current) return;
       await load();
       if (!activeSession.current) return;
-      if (start) router.push("/cooking-queue");
+      if (start) {
+        setDetailItem(null);
+        router.push("/cooking-queue", { highlightQueueItemId: queued.queueItemId });
+      }
       else Alert.alert("已加入烹饪队列", "可在队列中继续备料或开始烹饪", [
         { text: "知道了" },
-        { text: "查看队列", onPress: () => router.push("/cooking-queue") },
+        { text: "查看队列", onPress: () => router.push("/cooking-queue", { highlightQueueItemId: queued.queueItemId }) },
       ]);
     } catch (error) {
       if (!activeSession.current) return;
-      Alert.alert("加入失败", error instanceof Error ? error.message : "请刷新后重试");
+      setQueueError({ itemId: item.id, message: error instanceof Error ? error.message : "加入失败，请刷新后重试" });
       await load();
     } finally {
+      queueBusy.current = false;
       if (activeSession.current) setSavingAction(null);
     }
   };
@@ -293,6 +310,13 @@ function MealPlansSession() {
           </TouchableOpacity>
         </View>
 
+        {!!loadError && <View className="mx-5 gap-2 rounded-2xl bg-warm-soft p-4">
+          <Text accessibilityRole="alert" className="text-critical">{loadError}</Text>
+          {selectedPlan && <Text className="text-copy-muted">当前显示上次加载的餐单</Text>}
+          <TouchableOpacity onPress={() => void load()} className="min-h-11 justify-center">
+            <Text className="font-bold text-brand">重新加载餐单</Text>
+          </TouchableOpacity>
+        </View>}
         {plans.length ? (
           <View>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 20, gap: 8 }}>
@@ -315,7 +339,7 @@ function MealPlansSession() {
         <TouchableOpacity onPress={() => router.push("/cooking-plan")} className="mx-5 mt-4 rounded-2xl bg-brand-soft p-4"><Text className="font-black text-brand">按待吃餐和库存计算这次备餐</Text></TouchableOpacity>
         {selectedPlan ? <MealPlanChanges key={selectedPlan.id} planId={selectedPlan.id} revision={changeRevision} items={selectedPlan.items} onChanged={next => { replaceItem(next); setDetailItem(null); }} /> : null}
         {selectedPlan?.constraints.savedCookingDraft && !selectedPlan.archived ? <TouchableOpacity onPress={() => router.push({ pathname: "/cooking-plan", params: { planId: selectedPlan.id } })} className="mx-5 rounded-2xl bg-brand-soft p-4"><Text className="font-bold text-brand">恢复备餐方案草案 · 查看份量、原料与时间</Text></TouchableOpacity> : null}
-        {!selectedPlan ? (
+        {!selectedPlan && loadError ? null : !selectedPlan ? (
           <View className="mx-5 mt-10 items-center rounded-3xl border border-dashed border-line bg-surface p-8">
             <FontAwesome6 name="calendar-plus" size={34} colorClassName="accent-copy-muted" />
             <Text className="mt-4 text-base font-black text-ink">还没有餐单</Text>
@@ -375,13 +399,17 @@ function MealPlansSession() {
                             <Text className={`text-[9px] font-black ${item.status === "completed" ? "text-brand" : item.status === "skipped" ? "text-copy-muted" : "text-warm"}`}>{STATUS_LABEL[item.status]}</Text>
                           </View>
                         </View>
+                        {queueError?.itemId === item.id && <Text accessibilityRole="alert" className="mt-2 text-critical">{queueError.message}</Text>}
                         <View className="mt-3 flex-row gap-2">
                           <TouchableOpacity onPress={() => void addShopping(item)} className="flex-1 flex-row items-center justify-center rounded-xl bg-warm-soft py-2.5">
                             <FontAwesome6 name="basket-shopping" size={10} colorClassName="accent-warm" /><Text className="ml-1.5 text-[10px] font-black text-warm">补齐采购</Text>
                           </TouchableOpacity>
-                          <TouchableOpacity onPress={() => void addQueue(item)} className="flex-1 flex-row items-center justify-center rounded-xl bg-brand-soft py-2.5">
-                            <FontAwesome6 name="list-check" size={10} colorClassName="accent-brand" /><Text className="ml-1.5 text-[10px] font-black text-brand">加入队列</Text>
-                          </TouchableOpacity>
+                          {item.status !== "completed" && item.status !== "skipped" && (
+                            <TouchableOpacity disabled={!!savingAction} onPress={() => void addQueue(item)} className="min-h-11 flex-1 flex-row items-center justify-center rounded-xl bg-brand-soft py-2.5">
+                              <FontAwesome6 name="list-check" size={10} colorClassName="accent-brand" />
+                              <Text className="ml-1.5 text-xs font-black text-brand">{hasQueueEntry(item) ? "查看队列" : "加入队列"}</Text>
+                            </TouchableOpacity>
+                          )}
                         </View>
                       </TouchableOpacity>
                     ))}
@@ -400,9 +428,31 @@ function MealPlansSession() {
         await saveItem(proposal.planId, proposal.itemId, proposal.patch, fingerprint);
         if (activeSession.current) setProposal(null);
       }} /> : null}
-      <Modal visible={Boolean(detailItem) && !proposal} transparent animationType="slide" onRequestClose={() => setDetailItem(null)}>
+      <Modal visible={Boolean(detailItem || queueChoice) && !proposal} transparent animationType="slide"
+        onRequestClose={() => queueChoice ? setQueueChoice(null) : setDetailItem(null)}>
         <View className="flex-1 justify-end bg-black/40">
-          {detailItem ? (
+          {queueChoice ? (
+            <View className="max-h-[88%] gap-3 rounded-t-[32px] bg-canvas px-5 pb-8 pt-5">
+              <Text className="text-lg font-bold text-ink">这几餐要一起做吗？</Text>
+              <Text className="text-ink">{queueChoice.item.title}</Text>
+              <ScrollView style={{ flexGrow: 0 }}>
+                {queueChoice.meals.map(meal => <Text key={meal.id} className="py-1 text-copy-muted">
+                  {meal.plannedDate} · {meal.mealType} · {meal.plannedServings} 份
+                </Text>)}
+              </ScrollView>
+              <TouchableOpacity accessibilityRole="button" onPress={() => void addQueue(queueChoice.item, queueChoice.start, true)}
+                className="min-h-12 items-center justify-center rounded-xl bg-brand-fill">
+                <Text className="font-bold text-white">{`共做 ${Math.round(queueChoice.meals.reduce((sum, meal) => sum + (meal.plannedServings ?? 0), 0) * 1e6) / 1e6} 份`}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity accessibilityRole="button" onPress={() => void addQueue(queueChoice.item, queueChoice.start, false)}
+                className="min-h-12 items-center justify-center rounded-xl bg-brand-soft">
+                <Text className="font-bold text-brand">只做这一餐</Text>
+              </TouchableOpacity>
+              <TouchableOpacity accessibilityRole="button" onPress={() => setQueueChoice(null)} className="min-h-11 items-center justify-center">
+                <Text className="text-copy-muted">取消</Text>
+              </TouchableOpacity>
+            </View>
+          ) : detailItem ? (
             <View className="max-h-[88%] rounded-t-[32px] bg-canvas px-5 pb-8 pt-5">
               <View className="flex-row items-start justify-between gap-4">
                 <View className="min-w-0 flex-1"><Text className="text-xl font-black text-ink">{detailItem.title}</Text><Text className="mt-1 text-xs text-copy-muted">{dateLabel(detailItem.plannedDate)} · {detailItem.mealType} · {STATUS_LABEL[detailItem.status]}</Text></View>
@@ -439,8 +489,13 @@ function MealPlansSession() {
                 <TouchableOpacity onPress={() => void openReplacements()} className="mt-5 items-center rounded-2xl border border-brand py-3"><Text className="text-xs font-black text-brand">替换这道菜</Text></TouchableOpacity>
                 <View className="mt-3 flex-row gap-2">
                   <TouchableOpacity onPress={() => void addShopping(detailItem)} className="flex-1 items-center rounded-2xl bg-warm-soft py-3"><Text className="text-xs font-black text-warm">生成缺失采购</Text></TouchableOpacity>
-                  <TouchableOpacity onPress={() => void addQueue(detailItem, true)} className="flex-1 items-center rounded-2xl bg-brand-soft py-3"><Text className="text-xs font-black text-brand">开始烹饪</Text></TouchableOpacity>
+                  {detailItem.status !== "completed" && detailItem.status !== "skipped" && (
+                    <TouchableOpacity disabled={!!savingAction} onPress={() => void addQueue(detailItem, true)} className="flex-1 items-center rounded-2xl bg-brand-soft py-3">
+                      <Text className="text-xs font-black text-brand">{hasQueueEntry(detailItem) ? "查看队列" : "开始烹饪"}</Text>
+                    </TouchableOpacity>
+                  )}
                 </View>
+                {queueError?.itemId === detailItem.id && <Text accessibilityRole="alert" className="text-critical">{queueError.message}</Text>}
                 {detailItem.status !== "completed" ? <>
                   {(detailItem?.productionMealCount ?? 1) > 1 && <Text className="mb-3 text-copy-muted">共用一次制作 · {detailItem?.productionMealCount} 个餐次 · 共 {detailItem?.productionServings} 份；保存后分别保留各餐次安排。</Text>}
               <MealProductionFields produced={produced} eaten={eaten} onProducedChange={setProduced} onEatenChange={setEaten} />

@@ -79,6 +79,14 @@ export function requestJson<T>(
     const data = parseResponse(path, rawData, responseSchema);
     if (method !== "GET" && method !== "HEAD") await invalidateApiCacheForMutation(apiFetch, path);
     return data;
+  }, async (error: unknown) => {
+    // Another session may have committed the mutation. Drop the same cached
+    // views as a successful write before the conflict handler reloads them.
+    if (mutationKey && error instanceof ApiError && error.status === 409 &&
+        /^\/api\/v1\/(?:cooking-queue|diet-records\/(?:prepared-meals|cooking-completions))(?:\/|$)/.test(path)) {
+      await invalidateApiCacheForMutation(apiFetch, path).catch(() => undefined);
+    }
+    throw error;
   });
   if (mutationKey) {
     inFlightMutations.set(mutationKey, request);

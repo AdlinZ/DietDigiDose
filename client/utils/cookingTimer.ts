@@ -25,9 +25,9 @@ export function exactStepSeconds(value: string): number | undefined {
   if (times.length !== 1) return;
   const match = times[0];
   const before = text.slice(0, match.index);
-  const after = text.slice((match.index ?? 0) + match[0].length);
-  if (!before.trim() || /(?:[-~～–—至到]|[\d./]|约|大概|大约|不超过|至少|最多|不低于|不少于|不多于|将近)\s*$/u.test(before) ||
-      !/^(?:\s*(?:即可|为止))?\s*[。！!；;]?\s*$/u.test(after)) return;
+  const after = text.slice((match.index ?? 0) + match[0].length).trim();
+  if (!before.trim() || /(?:[-~～–—至到\d./约]|大概|不超过|至少|最多|不低于|不少于|不多于|将近)\s*$/u.test(before) ||
+      !/^(?:(?:即可|为止)\s*)?[。！!；;]?$/u.test(after)) return;
   const seconds = Number(match[1]) * (match[2] === "小时" ? 3600 : match[2] === "分钟" ? 60 : 1);
   return Number.isInteger(seconds) && seconds > 0 ? seconds : undefined;
 }

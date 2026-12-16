@@ -1,3 +1,4 @@
+import { useRefreshOnResume } from "@/hooks/useRefreshOnResume";
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import {
   View,
@@ -290,6 +291,13 @@ export default function DietRecordScreen() {
       return () => { weekRequest.current += 1; };
     }, [fetchWeeklyRecordCounts])
   );
+
+  useRefreshOnResume(useCallback(() => {
+    if (!accountScope.isAuthenticated || !accountScope.userId) return;
+    dietApi.invalidateLists(authFetch);
+    void fetchRecords();
+    void fetchWeeklyRecordCounts();
+  }, [accountScope, authFetch, fetchRecords, fetchWeeklyRecordCounts]));
 
   const currentRefresh = useRef({ selectedDate, fetchRecords, fetchWeeklyRecordCounts });
   currentRefresh.current = { selectedDate, fetchRecords, fetchWeeklyRecordCounts };

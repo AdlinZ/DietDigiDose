@@ -55,6 +55,7 @@ export function useInventoryData(authFetch: ApiFetch, isAuthenticated: boolean, 
 
   const inventoryQuery = useQuery({
     refetchOnMount: "always",
+    refetchOnReconnect: "always",
     refetchOnWindowFocus: "always",
     queryKey: personalInventoryKey,
     enabled: isAuthenticated,

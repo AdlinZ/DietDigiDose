@@ -28,3 +28,21 @@ export const ingredientNamesMatch = (left: string, right: string) => {
   if (!normalizedLeft || !normalizedRight) return false;
   return normalizedLeft.includes(normalizedRight) || normalizedRight.includes(normalizedLeft);
 };
+
+/** A saved check can refer to an old recipe name. Never expand it to several distinct rows. */
+export function resolvePreparedNames(ingredients: { name: string }[], saved: string[]) {
+  const names = new Set(ingredients.map(item => item.name));
+  const prepared = new Set<string>();
+  for (const raw of saved) {
+    const name = raw.trim();
+    if (names.has(name)) {
+      prepared.add(name);
+      continue;
+    }
+    const normalized = normalizeIngredientName(name);
+    if (!normalized) continue;
+    const matches = [...names].filter(candidate => normalizeIngredientName(candidate) === normalized);
+    if (matches.length === 1) prepared.add(matches[0]);
+  }
+  return prepared;
+}

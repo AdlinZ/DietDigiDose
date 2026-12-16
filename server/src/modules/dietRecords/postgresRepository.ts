@@ -9,7 +9,7 @@ import { coreLoopEnvironment } from "../../services/coreLoopEnvironment.js";
 import { appendPostgresMaintenanceEvent } from "../planMaintenance/postgresEventWriter.js";
 import { randomUUID } from "node:crypto";
 import type { PreparedMealEventInput } from "@dietdigidose/contracts";
-import { formatPreparedMeal, mealConsumptionRecord, transitionMeal, roundServings, undoMealIntake, undoHouseholdMealIntake } from "./preparedMeals.js";
+import { assertSameQueuedProduction, formatPreparedMeal, mealConsumptionRecord, transitionMeal, roundServings, undoMealIntake, undoHouseholdMealIntake } from "./preparedMeals.js";
 import type { Pool, PoolClient } from "pg";
 import type { InventoryConsumptionData, InventoryConsumptionResponse } from "@dietdigidose/contracts";
 import { InventoryQuantityError, type InventoryConsumption } from "../../services/inventoryQuantity.js";
@@ -224,6 +224,7 @@ export class PostgresDietRecordsRepository implements DietRecordsRepository {
 
   private async productionBefore(client: PoolClient, userId: number, input: PreparedCookingCompletion) {
     const production = input.production!;
+    const fromQueue = Boolean(production.queue_item_id);
     if (production.queue_item_id) {
       const plans = (await client.query("SELECT i.id,i.version FROM meal_plan_items i JOIN cooking_queue_items q ON q.id=i.queue_item_id AND q.user_id=i.user_id WHERE i.user_id=$1 AND i.queue_item_id=$2 ORDER BY CASE WHEN i.id=q.source_plan_item_id THEN 0 ELSE 1 END,i.id", [userId, production.queue_item_id])).rows;
       const plan = production.plan_item_id ? plans.find(row => row.id === production.plan_item_id) : plans[0];
@@ -242,7 +243,11 @@ export class PostgresDietRecordsRepository implements DietRecordsRepository {
     }
     const existing = (await client.query("SELECT result_json FROM prepared_meals WHERE user_id=$1 AND (idempotency_key=$2 OR queue_item_id=$3 OR plan_item_id=$4)",
       [userId, input.idempotency_key, production.queue_item_id ?? null, production.plan_item_id ?? null])).rows[0];
-    if (existing) return { ...existing.result_json, repeated: true };
+    if (existing) {
+      const receipt = existing.result_json;
+      if (fromQueue) assertSameQueuedProduction(input, receipt);
+      return { ...receipt, repeated: true };
+    }
     if (production.queue_item_id) {
       const row = (await client.query("SELECT version,status,recipe_id,recipe_snapshot_json,source_plan_item_id FROM cooking_queue_items WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR UPDATE", [production.queue_item_id, userId])).rows[0];
       if (!row || Number(row.version) !== production.queue_version || ["completed", "cancelled"].includes(row.status) || (input.recipe_id && Number(row.recipe_id) !== input.recipe_id)) throw new InventoryQuantityError("MEAL_SOURCE_CONFLICT", "制作队列已变化，请刷新后重试");

@@ -1,6 +1,6 @@
 import React from "react";
 import renderer, { act } from "react-test-renderer";
-import { Alert, Modal, Text, TextInput, TouchableOpacity } from "react-native";
+import { AppState, Alert, Modal, Text, TextInput, TouchableOpacity } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { PreparedMeal, PreparedMealEventInput } from "@dietdigidose/contracts";
 
@@ -27,6 +27,7 @@ jest.mock("@react-native-async-storage/async-storage", () => ({ __esModule: true
 } }));
 jest.mock("expo-crypto",() => ({ randomUUID: () => mockRandomUUID() }));
 import { activatePrivateStorage, invalidatePrivateStorage, purgeUserPrivateStorage } from "@/utils/userStorage";
+import { ApiError } from "@/services/api";
 import PreparedMealsScreen from "./index";
 const meal = (version: number, remaining: number) => ({ id: "meal", food_name: "饭", version, remaining_servings: remaining, produced_servings: 3, nutrition_per_serving: {} }) as PreparedMeal;
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (reason: Error) => void; const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; }); return { promise, resolve, reject }; }
@@ -117,10 +118,12 @@ test("finished production history permits clearing time without changing its dat
 });
 
 test("multiple meal allocations require explicit selection and send its version", async () => {
-  const batch = { ...meal(1, 2), allocations: ["one", "two"].map((id, index) => ({ id, planId: "plan", targetMealId: id, preparedMealId: "meal", plannedDate: `2099-09-${10+index}`, mealType: "dinner", servings: 1, remainingServings: 1, status: "active" as const, version: 3 })) };
+  const batch = { ...meal(1, 2), planned_date: "2099-09-09", meal_type: "加餐", allocations: ["one", "two"].map((id, index) => ({ id, planId: "plan", targetMealId: id, preparedMealId: "meal", plannedDate: `2099-09-${10+index}`, mealType: "dinner", servings: 1, remainingServings: 1, status: "active" as const, version: 3 })) };
   mockList.mockResolvedValue([batch]); mockEvent.mockResolvedValue({ prepared_meal: { ...batch, version: 2, remaining_servings: 1 } });
   let tree!: renderer.ReactTestRenderer;
   await act(async () => { tree = renderer.create(<PreparedMealsScreen />); });
+  expect(output(tree)).not.toContain("计划 2099-09-09 加餐");
+  expect(output(tree)).toContain("2099-09-11");
   await act(async () => { press(tree, "我吃了"); });
   await act(async () => { press(tree, "确认保存"); });
   expect(mockEvent).not.toHaveBeenCalled();
@@ -427,4 +430,140 @@ test.each(["pending", "finished"])("kitchen does not reopen an unavailable porti
   expect(tree.root.findByType(Modal).props.visible).toBe(false);
   expect(mockEvent).not.toHaveBeenCalled();
   act(() => tree.unmount());
+});
+
+test("an oversized portion keeps the editor open and sends no mutation", async () => {
+  mockList.mockResolvedValue([meal(1, 1)]);
+  const tree = await renderScreen();
+  await act(async () => { press(tree, "我吃了"); });
+  act(() => tree.root.findByProps({ accessibilityLabel: "食用或丢弃份量" }).props.onChangeText("2"));
+  await act(async () => { press(tree, "确认保存"); });
+  expect(output(tree)).toContain("不超过 1 份");
+  expect(mockEvent).not.toHaveBeenCalled();
+  expect(mockStore.has(storageKey)).toBe(false);
+  expect(button(tree, "确认保存").props.disabled).toBe(false);
+  act(() => tree.unmount());
+});
+
+test("a lost eating response dismisses the editor and exposes a single replay and the saved record", async () => {
+  mockList.mockResolvedValue([meal(1, 1)]);
+  mockEvent.mockRejectedValueOnce(new Error("网络连接不可用")).mockResolvedValueOnce({
+    repeated: true, prepared_meal: meal(2, 0), diet_record: { id: 81, recorded_at: "2026-12-16", food_name: "饭", amount: "1份" },
+  });
+  const tree = await renderScreen();
+  await act(async () => { press(tree, "我吃了"); });
+  await act(async () => { press(tree, "确认保存"); });
+  expect(tree.root.findByType(Modal).props.visible).toBe(false);
+  expect(output(tree)).toContain("网络连接不可用");
+  expect(mockStore.has(storageKey)).toBe(true);
+  await act(async () => { press(tree, "重试原提交"); });
+  expect(mockEvent.mock.calls[1]).toEqual(mockEvent.mock.calls[0]);
+  expect(mockRandomUUID).toHaveBeenCalledTimes(1);
+  expect(mockStore.has(storageKey)).toBe(false);
+  expect(output(tree)).toContain("查看饮食记录");
+  act(() => tree.unmount());
+});
+
+test("a stale second screen cannot overwrite a lost eating response or replace its key", async () => {
+  const first = await renderScreen();
+  const second = await renderScreen();
+  try {
+    mockRandomUUID.mockReturnValueOnce("original-eating-key");
+    mockEvent.mockRejectedValueOnce(new Error("断网"));
+    await act(async () => { press(first, "我吃了"); press(second, "丢弃"); });
+    await act(async () => { press(first, "确认保存"); });
+    const original = mockStore.get(storageKey);
+    expect(original).toContain("original-eating-key");
+    await act(async () => { press(second, "确认保存"); });
+    expect(mockEvent).toHaveBeenCalledTimes(1);
+    expect(mockStore.get(storageKey)).toBe(original);
+    expect(second.root.findByType(Modal).props.visible).toBe(false);
+    await act(async () => { press(second, "重试原提交"); });
+    expect(mockEvent.mock.calls[1]).toEqual(mockEvent.mock.calls[0]);
+    expect(mockStore.has(storageKey)).toBe(false);
+    await act(async () => { press(first, "重试原提交"); });
+    expect(mockEvent).toHaveBeenCalledTimes(2);
+  } finally { act(() => { first.unmount(); second.unmount(); }); }
+});
+
+test("unallocated servings exclude reserved portions and keep exact decimal precision", async () => {
+  mockList.mockResolvedValue([{ ...meal(1, 0.3), allocations: [
+    { id: "one", status: "active", remainingServings: 0.1, plannedDate: "2099-09-10", mealType: "dinner", version: 1 },
+  ] }]);
+  const tree = await renderScreen();
+  try {
+    await act(async () => { press(tree, "我吃了"); });
+    await act(async () => { press(tree, "未安排的份量"); });
+    const field = tree.root.findByProps({ accessibilityLabel: "食用或丢弃份量" });
+    expect(field.props.value).toBe("0.2");
+    act(() => field.props.onChangeText("0.3"));
+    await act(async () => { press(tree, "确认保存"); });
+    expect(mockEvent).not.toHaveBeenCalled();
+    expect(output(tree)).toContain("不超过 0.2 份");
+    act(() => field.props.onChangeText("0.2"));
+    await act(async () => { press(tree, "确认保存"); });
+    expect(mockEvent.mock.calls[0][2]).toMatchObject({ allocation_id: null, servings: 0.2 });
+  } finally { act(() => tree.unmount()); }
+});
+
+test("a late eating receipt cannot clear a newer pending operation", async () => {
+  const event = deferred<unknown>();
+  mockEvent.mockReturnValueOnce(event.promise);
+  const tree = await renderScreen();
+  try {
+    await act(async () => { press(tree, "我吃了"); });
+    await act(async () => { press(tree, "确认保存"); });
+    const newer = JSON.stringify(pendingRequest("newer-unconfirmed-event"));
+    mockStore.set(storageKey, newer);
+    await act(async () => { event.resolve({ prepared_meal: meal(4, 0), repeated: true }); });
+    expect(mockStore.get(storageKey)).toBe(newer);
+    expect(output(tree)).toContain("重试原提交");
+  } finally { act(() => tree.unmount()); }
+});
+
+test("a confirmed replay supersedes known older portions even if refreshing then fails", async () => {
+  mockList.mockResolvedValueOnce([meal(1, 1)]).mockRejectedValue(new Error("断网"));
+  mockStore.set(storageKey, JSON.stringify(pendingRequest()));
+  mockEvent.mockResolvedValue({ prepared_meal: meal(2, 0), repeated: true });
+  const tree = await renderScreen();
+  try {
+    await act(async () => { press(tree, "重试原提交"); });
+    expect(output(tree)).toContain("断网");
+    expect(output(tree)).not.toContain("我吃了");
+  } finally { act(() => tree.unmount()); }
+});
+
+test("a version conflict reloads the other device's portions without retrying a rejected meal event", async () => {
+  mockList.mockResolvedValueOnce([meal(1, 2)]).mockResolvedValue([meal(2, 1.5)]);
+  mockEvent.mockRejectedValueOnce(Object.assign(new ApiError("待吃餐已变化，请刷新后重试", 409),
+    { status: 409, code: "PREPARED_MEAL_VERSION_CONFLICT" }));
+  const tree = await renderScreen();
+  try {
+    await act(async () => { press(tree, "我吃了"); });
+    await act(async () => { press(tree, "确认保存"); });
+    expect(output(tree)).toContain("本次操作未保存");
+    expect(output(tree)).toContain("1.5");
+    expect(mockStore.has(storageKey)).toBe(false);
+    await act(async () => { press(tree, "刷新"); });
+    expect(mockList).toHaveBeenLastCalledWith(mockAuthFetch, { cache: "no-store" });
+    expect(output(tree)).not.toContain("本次操作未保存");
+    expect(mockEvent).toHaveBeenCalledTimes(1);
+  } finally { act(() => tree.unmount()); }
+});
+
+test("resuming supersedes a slow list response and preserves an unconfirmed event without replay", async () => {
+  const listener = jest.spyOn(AppState, "addEventListener");
+  const stale = deferred<PreparedMeal[]>();
+  const request = JSON.stringify(pendingRequest());
+  mockStore.set(storageKey, request);
+  mockList.mockReturnValueOnce(stale.promise).mockResolvedValue([meal(4, 0.625)]);
+  const tree = await renderScreen();
+  try {
+    await act(async () => { for (const [event, handler] of listener.mock.calls) if (event === "change") handler("active"); });
+    await act(async () => { stale.resolve([meal(3, 1)]); });
+    expect(output(tree)).toContain("0.625");
+    expect(output(tree)).toContain("重试原提交");
+    expect(mockStore.get(storageKey)).toBe(request);
+    expect(mockEvent).not.toHaveBeenCalled();
+  } finally { act(() => tree.unmount()); }
 });

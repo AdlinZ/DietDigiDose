@@ -1,3 +1,4 @@
+import { useRefreshOnResume } from "@/hooks/useRefreshOnResume";
 import { ingredientConsumptionRequests, inventoryPreviewWarnings } from "@/utils/inventoryConsumptions";
 import FontAwesome6 from "@/components/ThemedFontAwesome6";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -31,7 +32,7 @@ import {
   replaceCookingReminder,
 } from "@/utils/cookingReminders";
 import { inferCategoryByName, inferIngredientDefaults } from "@/utils/ingredientRules";
-import { ingredientNamesMatch, normalizeIngredientName } from "@/utils/ingredients";
+import { ingredientNamesMatch, normalizeIngredientName, resolvePreparedNames } from "@/utils/ingredients";
 import { normalizeShoppingItems } from "@/utils/shoppingList";
 
 type CookingQueueItem = ServerCookingQueueItem & {
@@ -93,8 +94,18 @@ export default function CookingQueueScreen() {
   const answerStockCheck = (confirmed: boolean) => {
     stockConfirmation.current?.(confirmed); stockConfirmation.current = null; setStockWarning("");
   };
-  const [items, setItems] = useState<CookingQueueItem[]>([]);
+  const [items, renderItems] = useState<CookingQueueItem[]>([]);
+  // Async updates for different dishes may finish before React renders either one.
+  const latestItems = useRef(items);
+  const setItems = useCallback((next: CookingQueueItem[]) => {
+    latestItems.current = next;
+    renderItems(next);
+  }, []);
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
+  const [loadError, setLoadError] = useState("");
+  const [updateError, setUpdateError] = useState<string | Error>("");
+  const [startError, setStartError] = useState("");
+  const [inventoryUnavailable, setInventoryUnavailable] = useState(false);
   const [loading, setLoading] = useState(true);
   const [shoppingSavingId, setShoppingSavingId] = useState<number | null>(null);
   const [reminderItem, setReminderItem] = useState<CookingQueueItem | null>(null);
@@ -103,24 +114,28 @@ export default function CookingQueueScreen() {
   const dueAlertedQueueIds = useRef(new Set<string>());
   const initializedExpansion = useRef(false);
   useEffect(() => {
+    setLoadError(""); setStartError(""); setUpdateError(""); setInventoryUnavailable(false);
     setStockWarning(""); setReminderItem(null); setItems([]); setInventory([]);
     setExpandedQueueIds(new Set()); initializedExpansion.current = false; dueAlertedQueueIds.current.clear();
     return () => { stockConfirmation.current?.(false); stockConfirmation.current = null; };
-  }, [sessionGeneration]);
+  }, [sessionGeneration, setItems]);
 
-  const loadQueue = useCallback(async () => {
+  const loadRevision = useRef(0);
+  const loadQueue = useCallback(async (fresh = false) => {
+    const revision = ++loadRevision.current;
     if (!userId) {
       setItems([]);
       setInventory([]);
       setLoading(false);
       return;
     }
-    const current = () => mounted.current && isSessionCurrent(userId, sessionGeneration);
+    const current = () => revision === loadRevision.current && mounted.current && isSessionCurrent(userId, sessionGeneration);
     setLoading(true);
+    setLoadError("");
     try {
       const [localItems, inventoryItems] = await Promise.all([
         getCookingQueue(userId),
-        inventoryApi.list(authFetch).catch(() => []),
+        inventoryApi.list(authFetch, fresh).catch(() => null),
       ]);
       if (!current()) return;
       if (await needsCookingQueueServerMigration(userId)) {
@@ -136,7 +151,8 @@ export default function CookingQueueScreen() {
         if (!current()) return;
         await markCookingQueueServerMigrated(userId);
       }
-      const serverItems = await cookingQueueApi.list(authFetch);
+      if (!current()) return;
+      const serverItems = await cookingQueueApi.list(authFetch, false, fresh ? { cache: "no-store" } : {});
       if (!current()) return;
       const hydratedItems = mergeCookingQueueRuntime(serverItems, localItems);
       const retainedReminders = new Set(hydratedItems.map(item => item.reminderNotificationId).filter(Boolean));
@@ -145,27 +161,33 @@ export default function CookingQueueScreen() {
       await saveCookingQueue(userId, hydratedItems.map(localShadow));
       if (!current()) return;
       setItems(hydratedItems);
-      setInventory(inventoryItems);
+      if (fresh) setUpdateError(previous => previous instanceof Error ? "" : previous);
+      setInventoryUnavailable(inventoryItems === null);
+      setInventory(inventoryItems ?? []);
       if (!initializedExpansion.current && hydratedItems.length) {
         initializedExpansion.current = true;
         setExpandedQueueIds(new Set([(hydratedItems.find(item => item.id === highlightQueueItemId) ?? hydratedItems.find(item => item.recipeId === Number(highlightRecipeId)) ?? hydratedItems[0]).id]));
       }
     } catch (error) {
       if (!current()) return;
-      Alert.alert("队列同步失败", error instanceof Error ? error.message : "请检查网络后重试");
+      setLoadError(error instanceof Error ? error.message : "请检查网络后重试");
     } finally {
       if (current()) setLoading(false);
     }
-  }, [authFetch, highlightRecipeId, highlightQueueItemId, userId, sessionGeneration, isSessionCurrent]);
+  }, [authFetch, highlightRecipeId, highlightQueueItemId, userId, sessionGeneration, isSessionCurrent, setItems]);
 
-  useFocusEffect(useCallback(() => { void loadQueue(); }, [loadQueue]));
+  useRefreshOnResume(useCallback(() => { void loadQueue(true); }, [loadQueue]));
+  useFocusEffect(useCallback(() => {
+    void loadQueue();
+    return () => { loadRevision.current += 1; };
+  }, [loadQueue]));
 
   const removeItem = async (item: CookingQueueItem) => {
     if (!userId) return;
     try {
       await cookingQueueApi.remove(authFetch, item.id);
       await cancelCookingReminder(item.reminderNotificationId);
-      const next = items.filter((candidate) => candidate.id !== item.id);
+      const next = latestItems.current.filter((candidate) => candidate.id !== item.id);
       setItems(next);
       await saveCookingQueue(userId, next.map(localShadow));
     } catch (error) {
@@ -200,6 +222,7 @@ export default function CookingQueueScreen() {
   ) => {
     if (!userId || !mounted.current || !isSessionCurrent(userId, sessionGeneration)) return null;
     try {
+      setUpdateError("");
       const updated = await cookingQueueApi.update(authFetch, item.id, { ...updates, version: item.version });
       if (!mounted.current || !isSessionCurrent(userId, sessionGeneration)) return null;
       const merged: CookingQueueItem = {
@@ -208,13 +231,17 @@ export default function CookingQueueScreen() {
         reminderNotificationId: item.reminderNotificationId,
         ...localUpdates,
       };
-      const next = items.map((candidate) => candidate.id === item.id ? merged : candidate);
+      const next = latestItems.current.map(candidate =>
+        candidate.id === item.id && candidate.version <= merged.version ? merged : candidate);
       setItems(next);
       await saveCookingQueue(userId, next.map(localShadow));
       return merged;
     } catch (error) {
       if (!mounted.current || !isSessionCurrent(userId, sessionGeneration)) return null;
-      Alert.alert("队列已变化", error instanceof Error ? error.message : "正在重新同步队列");
+      setUpdateError(error && typeof error === "object" && "code" in error && error.code === "COOKING_QUEUE_VERSION_CONFLICT"
+        ? "其他设备已更新队列，本次修改未保存。请核对最新进度后重新操作。"
+        : error instanceof Error && error.name === "ApiTransportError" ? error
+        : error instanceof Error ? error.message : "队列更新失败，请核对最新进度。");
       await loadQueue();
       return null;
     }
@@ -222,16 +249,13 @@ export default function CookingQueueScreen() {
 
   const toggleIngredientPrepared = async (item: CookingQueueItem, ingredientName: string) => {
     if (!userId) return;
-    const normalizedTarget = normalizeIngredientName(ingredientName);
-    const alreadyPrepared = item.preparedIngredientNames.some((name) => (
-      normalizeIngredientName(name) === normalizedTarget
-    ));
-    const preparedIngredientNames = alreadyPrepared
-      ? item.preparedIngredientNames.filter((name) => normalizeIngredientName(name) !== normalizedTarget)
-      : [...item.preparedIngredientNames, ingredientName];
-    const status = preparedIngredientNames.length === item.ingredients.length && item.ingredients.length
+    const prepared = resolvePreparedNames(item.ingredients, item.preparedIngredientNames);
+    if (prepared.has(ingredientName)) prepared.delete(ingredientName);
+    else prepared.add(ingredientName);
+    const preparedIngredientNames = [...prepared];
+    const status = item.ingredients.length && item.ingredients.every(ingredient => prepared.has(ingredient.name))
       ? "ready"
-      : preparedIngredientNames.length ? "preparing" : "waiting";
+      : prepared.size ? "preparing" : "waiting";
     await updateItem(item, { version: item.version, preparedIngredientNames, status });
   };
 
@@ -248,6 +272,7 @@ export default function CookingQueueScreen() {
     if (!userId || starting.current) return;
     const current = () => mounted.current && isSessionCurrent(userId, sessionGeneration);
     starting.current = true;
+    setStartError("");
     try {
       if (item.status !== "cooking") {
         const { requests, unknown } = ingredientConsumptionRequests(item.ingredients);
@@ -266,7 +291,7 @@ export default function CookingQueueScreen() {
       if (!current()) return;
       await cancelCookingReminder(item.reminderNotificationId);
       if (!current()) return;
-      const next = items.map((candidate) => candidate.id === item.id
+      const next = latestItems.current.map((candidate) => candidate.id === item.id
         ? { ...started, reminderAt: undefined, reminderNotificationId: undefined }
         : candidate);
       setItems(next);
@@ -280,7 +305,7 @@ export default function CookingQueueScreen() {
       });
     } catch (error) {
       if (!current()) return;
-      Alert.alert("无法开始烹饪", error instanceof Error ? error.message : "请刷新队列后重试");
+      setStartError(error instanceof Error ? error.message : "请刷新队列后重试");
       await loadQueue();
     } finally { starting.current = false; }
   };
@@ -298,7 +323,7 @@ export default function CookingQueueScreen() {
 
   const addMissingToShoppingList = async (item: CookingQueueItem) => {
     if (!userId || shoppingSavingId) return;
-    const missing = getMissingIngredients(item, inventory);
+    const missing = inventoryUnavailable ? [] : getMissingIngredients(item, inventory);
     if (!missing.length) return;
     setShoppingSavingId(item.recipeId);
     try {
@@ -403,11 +428,19 @@ export default function CookingQueueScreen() {
           <Text className="text-lg font-black text-ink">烹饪队列</Text>
           <Text className="mt-0.5 text-[11px] text-copy-muted">备料、提醒、开火，在这里一次安排好</Text>
         </View>
-        {items.length ? <TouchableOpacity onPress={confirmClear} className="px-2 py-2"><Text className="text-xs font-bold text-critical">清空</Text></TouchableOpacity> : null}
+        {!loading && !loadError && items.length ? <TouchableOpacity onPress={confirmClear} className="px-2 py-2"><Text className="text-xs font-bold text-critical">清空</Text></TouchableOpacity> : null}
       </View>
 
       {loading ? (
         <View className="flex-1 items-center justify-center"><ActivityIndicator colorClassName="accent-brand" /></View>
+      ) : loadError ? (
+        <View className="flex-1 items-center justify-center gap-3 px-8">
+          <Text className="text-lg font-bold text-ink">队列同步失败</Text>
+          <Text accessibilityRole="alert" className="text-copy-muted">{loadError}</Text>
+          <TouchableOpacity onPress={() => void loadQueue()} className="min-h-11 justify-center rounded-xl bg-brand-fill px-5">
+            <Text className="font-bold text-white">重新加载队列</Text>
+          </TouchableOpacity>
+        </View>
       ) : items.length === 0 ? (
         <View className="flex-1 items-center justify-center px-8">
           <View className="h-16 w-16 items-center justify-center rounded-[24px] bg-brand-soft"><FontAwesome6 name="list-check" size={24} colorClassName="accent-brand" /></View>
@@ -417,22 +450,28 @@ export default function CookingQueueScreen() {
         </View>
       ) : (
         <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: 16, paddingBottom: 44 }}>
+          {!!updateError && <Text accessibilityRole="alert" className="mb-3 text-critical">{updateError instanceof Error ? updateError.message : updateError}</Text>}
+          {!!startError && <Text accessibilityRole="alert" className="mb-3 text-critical">无法开始烹饪，{startError}</Text>}
+          {inventoryUnavailable && (
+            <TouchableOpacity onPress={() => void loadQueue()} className="mb-3 min-h-11 justify-center">
+              <Text accessibilityRole="alert" className="text-brand">库存未能加载，点击重新核对</Text>
+            </TouchableOpacity>
+          )}
           <View className="mb-4 w-full max-w-[760px] self-center flex-row rounded-[22px] bg-brand-fill p-4">
             <QueueSummary value={items.length} label="待烹饪" />
             <QueueSummary value={totalCookTime ?? "待核对"} label="菜谱分钟合计" />
-            <QueueSummary value={readyCount} label="名称匹配" />
+            <QueueSummary value={inventoryUnavailable ? "—" : readyCount} label="名称匹配" />
             <QueueSummary value={reminderCount} label="已设提醒" />
           </View>
           <View className="w-full max-w-[760px] self-center gap-3">
             {items.map((item, index) => {
-              const missing = getMissingIngredients(item, inventory);
+              const missing = inventoryUnavailable ? [] : getMissingIngredients(item, inventory);
               const ingredientDataReady = item.ingredients.length > 0;
               const highlighted = highlightQueueItemId ? highlightQueueItemId === item.id : Number(highlightRecipeId) === item.recipeId;
               const reminderDue = Boolean(item.reminderAt && item.reminderAt <= Date.now());
               const expanded = expandedQueueIds.has(item.id);
-              const preparedCount = item.ingredients.filter((ingredient) => item.preparedIngredientNames.some((name) => (
-                normalizeIngredientName(name) === normalizeIngredientName(ingredient.name)
-              ))).length;
+              const preparedNames = resolvePreparedNames(item.ingredients, item.preparedIngredientNames);
+              const preparedCount = item.ingredients.filter(ingredient => preparedNames.has(ingredient.name)).length;
               const preparedPercent = ingredientDataReady ? Math.round((preparedCount / item.ingredients.length) * 100) : 0;
               return (
                 <View key={item.id} className={`overflow-hidden rounded-[22px] border bg-surface ${highlighted ? "border-warm" : "border-line"}`}>
@@ -462,7 +501,7 @@ export default function CookingQueueScreen() {
                         {(item.productionMeals?.length ?? 0) > 1 && <Text className="text-[10px] font-bold text-copy-muted">{item.productionMeals?.length} 餐共用 · {item.plannedServings} 份</Text>}
                         <Text className="text-[10px] font-bold text-critical">{item.calories} kcal</Text>
                         <Text className={`text-[10px] font-black ${!ingredientDataReady || missing.length ? "text-critical" : "text-brand"}`}>
-                          {!ingredientDataReady ? "食材待同步" : missing.length ? `缺 ${missing.length} 种食材` : "名称匹配，开火前核量"}
+                          {inventoryUnavailable ? "库存待核对" : !ingredientDataReady ? "食材待同步" : missing.length ? `缺 ${missing.length} 种食材` : "名称匹配，开火前核量"}
                         </Text>
                       </View>
                       {item.reminderAt ? (
@@ -504,7 +543,7 @@ export default function CookingQueueScreen() {
                       <View className="flex-row items-center gap-1.5">
                         <View className={`rounded-full px-2 py-1 ${missing.length ? "bg-danger-soft" : "bg-brand-soft"}`}>
                           <Text className={`text-[9px] font-black ${missing.length ? "text-critical" : "text-brand"}`}>
-                            {missing.length ? `采购 ${missing.length} 项` : "名称匹配"}
+                            {inventoryUnavailable ? "库存待核对" : missing.length ? `采购 ${missing.length} 项` : "名称匹配"}
                           </Text>
                         </View>
                         <Text className="text-[10px] font-black text-brand">{preparedPercent}%</Text>
@@ -525,9 +564,7 @@ export default function CookingQueueScreen() {
                     {expanded ? (
                       <View className="mt-2 overflow-hidden rounded-2xl border border-line bg-surface">
                         {ingredientDataReady ? item.ingredients.map((ingredient, ingredientIndex) => {
-                          const prepared = item.preparedIngredientNames.some((name) => (
-                            normalizeIngredientName(name) === normalizeIngredientName(ingredient.name)
-                          ));
+                          const prepared = preparedNames.has(ingredient.name);
                           const inInventory = inventory.some((stock) => (
                             stock.is_available && ingredientNamesMatch(ingredient.name, stock.food_name)
                           ));
@@ -537,6 +574,7 @@ export default function CookingQueueScreen() {
                               onPress={() => void toggleIngredientPrepared(item, ingredient.name)}
                               className={`flex-row items-center px-3 py-3 ${ingredientIndex < item.ingredients.length - 1 ? "border-b border-line" : ""}`}
                               accessibilityRole="checkbox"
+                              aria-checked={prepared}
                               accessibilityState={{ checked: prepared }}
                               accessibilityLabel={`${ingredient.name} ${ingredient.amount}`}
                             >
@@ -549,7 +587,7 @@ export default function CookingQueueScreen() {
                               </View>
                               <View className={`rounded-full px-2 py-1 ${inInventory ? "bg-brand-soft" : "bg-danger-soft"}`}>
                                 <Text className={`text-[9px] font-black ${inInventory ? "text-brand" : "text-critical"}`}>
-                                  {inInventory ? "库存已有" : "仍需采购"}
+                                  {inventoryUnavailable ? "库存待核对" : inInventory ? "库存已有" : "仍需采购"}
                                 </Text>
                               </View>
                             </TouchableOpacity>

@@ -1,3 +1,4 @@
+import { parseLegacyRecipeIngredient } from "../../utils/legacyRecipeIngredient.js";
 import { unexpiredInventory } from "./inventoryAvailability.js";
 import { reviewedExecution } from "../recipes/execution.js";
 import { scheduleCooking } from "./schedule.js";
@@ -47,7 +48,7 @@ function nameMatches(left: string, right: string) {
 }
 function ingredientList(row: Row) {
   return parseArray(row.ingredients_json).flatMap((raw) => {
-    if (typeof raw === "string") return raw.trim() ? [{ name: raw.trim(), amount: "" }] : [];
+    if (typeof raw === "string") return raw.trim() ? [parseLegacyRecipeIngredient(raw)] : [];
     if (!raw || typeof raw !== "object") return [];
     const item = raw as Row; const name = String(item.name || "").trim();
     return name ? [{ name, amount: String(item.amount || "").trim() }] : [];

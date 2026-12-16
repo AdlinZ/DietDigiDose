@@ -1,9 +1,10 @@
 import React from "react";
 import renderer, { act } from "react-test-renderer";
-import { ActivityIndicator, Alert, Modal, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { ActivityIndicator, AppState, Alert, Modal, Text, TextInput, TouchableOpacity, View } from "react-native";
 import type { DietRecord } from "@/services/api";
 
 const mockList = jest.fn();
+const mockInvalidateLists = jest.fn();
 const mockCreate = jest.fn();
 const mockRemove = jest.fn();
 const mockVision = jest.fn();
@@ -16,7 +17,7 @@ let mockSessionGeneration = 1;
 let mockParams: Record<string, string> = {};
 
 jest.mock("@/services/api", () => ({
-  dietApi: { list: (...args: unknown[]) => mockList(...args), create: (...args: unknown[]) => mockCreate(...args), remove: (...args: unknown[]) => mockRemove(...args) },
+  dietApi: { invalidateLists: (...args: unknown[]) => mockInvalidateLists(...args), list: (...args: unknown[]) => mockList(...args), create: (...args: unknown[]) => mockCreate(...args), remove: (...args: unknown[]) => mockRemove(...args) },
   aiApi: { visionFood: (...args: unknown[]) => mockVision(...args) },
   waitForAgentRun: (...args: unknown[]) => mockWait(...args),
   ApiError: class extends Error {},
@@ -316,4 +317,17 @@ test("photo nutrition replaces a preset with actual zero, decimals and unknown v
     food_name: "识别饮品", calories: 0, protein: null, carbs: 0.04, fat: null,
   });
   act(() => tree.unmount());
+});
+
+test("returning to the journal gets fresh records and weekly counts from another device", async () => {
+  const listener = jest.spyOn(AppState, "addEventListener");
+  const tree = await renderScreen();
+  try {
+    mockList.mockClear().mockResolvedValue([record("另一端吃的双茄")]);
+    await act(async () => { for (const [event, handler] of listener.mock.calls) if (event === "change") handler("active"); });
+    expect(output(tree)).toContain("另一端吃的双茄");
+    expect(new Set(mockList.mock.calls.map(call => call[1])).size).toBe(7);
+    expect(mockInvalidateLists).toHaveBeenCalledWith(mockAuthFetch);
+    expect(mockInvalidateLists.mock.invocationCallOrder[0]).toBeLessThan(mockList.mock.invocationCallOrder[0]);
+  } finally { act(() => tree.unmount()); }
 });

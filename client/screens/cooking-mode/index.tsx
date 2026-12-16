@@ -1,3 +1,4 @@
+import { resolvePreparedNames } from "@/utils/ingredients";
 import { useIsFocused } from "@react-navigation/native";
 import { combineInventoryDeductions, ingredientConsumptionRequests, inventoryPreviewWarnings } from "@/utils/inventoryConsumptions";
 import { KitchenwareSafetyHints } from "@/screens/cooking-mode/KitchenwareSafetyHints";
@@ -28,7 +29,7 @@ import FontAwesome6 from "@/components/ThemedFontAwesome6";
 import * as Haptics from "expo-haptics";
 import { useAuth, useAuthFetch } from "@/contexts/AuthContext";
 import { toLocalDateKey, toLocalTimeKey } from "@/utils/date";
-import { aiApi, cookingQueueApi, dietApi, inventoryApi, recipesApi, waitForAgentRun, type Recipe } from "@/services/api";
+import { ApiError, aiApi, cookingQueueApi, dietApi, inventoryApi, recipesApi, waitForAgentRun, type Recipe } from "@/services/api";
 import { useVoiceRecorder } from "@/hooks/useVoiceRecorder";
 import { useRealtimeCookingVoice } from "@/hooks/useRealtimeCookingVoice";
 import { enqueueVoiceOutput, prefetchVoiceText, prewarmVoicePack, speakWithVoiceFallback, stopVoiceOutput, type VoiceSource } from "@/services/voicePackManager";
@@ -119,7 +120,7 @@ export default function CookingModeScreen() {
   } | null>(null);
   const receipt = savedReceipt?.scope === voiceScopeKey ? savedReceipt.result : null;
   const [inventoryConsumptionMode, setInventoryConsumptionMode] = useState<"estimated" | "actual" | "all">("estimated");
-  const [actualConsumptionAmounts, setActualConsumptionAmounts] = useState<Record<string, string>>({});
+  const [actualConsumptionAmounts, setActualConsumptionAmounts] = useState<Record<number, string>>({});
 
   // AI & Voice State
   const [showAIChat, setShowAIChat] = useState(false);
@@ -129,6 +130,8 @@ export default function CookingModeScreen() {
 
   const [autoSpeechEnabled, setAutoSpeechEnabled] = useState(true);
   const [voiceSource, setVoiceSource] = useState<VoiceSource | null>(null);
+  const [productionConflict, setProductionConflict] = useState("");
+  const [finishError, setFinishError] = useState("");
   const [isCompleting, setIsCompleting] = useState(false);
 
   // 🎙️ Live Direct Voice HUD Toast State (底栏上方半透明 HUD 悬浮卡片状态)
@@ -260,6 +263,11 @@ export default function CookingModeScreen() {
     let active = true;
     setRecipeLoading(true);
     setCurrentStep(0);
+    setFinishError("");
+    setProductionConflict("");
+    setActualConsumptionAmounts({});
+    setInventoryConsumptionMode("estimated");
+    setShowFinishModal(false);
     setRecipeError("");
     void Promise.all([recipesApi.detail(id), queueItemId ? cookingQueueApi.list(authFetch) : Promise.resolve([])]).then(([latestRecipe, queue]) => {
       if (!active) return;
@@ -277,12 +285,13 @@ export default function CookingModeScreen() {
       setLoadedVoiceScopeKey(voiceScopeKey);
       setRecipe(latestRecipe);
       setCookingSteps(parsedSteps);
-      setIngredients(
-        (queued?.sourcePlanItemId ? queued.ingredients : latestRecipe.ingredients).map((i) => ({
-          ...i,
-          checked: false,
-        }))
-      );
+      const materials = queued ? queued.ingredients : latestRecipe.ingredients;
+      if (!materials.length) throw new Error("队列备料信息不完整，请返回队列重新核对。");
+      const prepared = resolvePreparedNames(materials, queued?.preparedIngredientNames ?? []);
+      setIngredients(materials.map(item => ({
+        ...item,
+        checked: prepared.has(item.name),
+      })));
 
     }).catch((error) => {
       if (!active) return;
@@ -590,6 +599,7 @@ export default function CookingModeScreen() {
       try {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       } catch {}
+      setFinishError("");
       setShowFinishModal(true);
     }
   };
@@ -617,42 +627,24 @@ export default function CookingModeScreen() {
     return hour < 10 ? "早餐" : hour < 15 ? "午餐" : hour < 21 ? "晚餐" : "加餐";
   };
 
-  const findMatchedInventoryIds = async () => {
-    const inventory = await inventoryApi.list(authFetch);
-    if (!Array.isArray(inventory)) return [];
-    const normalize = (value: string) =>
-      value.toLocaleLowerCase().replace(/[\s·、，,。()（）/\\_-]/g, "");
-    const ingredientNames = ingredients
-      .filter((item) => item.checked)
-      .map((item) => normalize(item.name));
-    const matches = inventory.filter(
-      (item: { food_name?: string; is_available?: boolean }) => {
-        const foodName = normalize(String(item.food_name || ""));
-        return (
-          item.is_available &&
-          ingredientNames.some(
-            (name) => name && (foodName.includes(name) || name.includes(foodName))
-          )
-        );
-      }
-    );
-    return matches.map((item: { id: number }) => item.id);
-  };
-
   const buildInventoryConsumptions = async () => {
-    const inventory = await inventoryApi.list(authFetch);
+    // The same ingredient can occur in several recipe groups with different amounts.
+    const selected = ingredients.flatMap((item, index) => item.checked ? [{
+      name: item.name,
+      amount: inventoryConsumptionMode === "actual" ? actualConsumptionAmounts[index] ?? item.amount : item.amount,
+    }] : []);
+    if (!selected.length) throw new Error("请返回备料清单，勾选本次实际使用的食材。");
     if (inventoryConsumptionMode === "all") {
-      const ids = new Set(await findMatchedInventoryIds());
+      const inventory = await inventoryApi.list(authFetch);
+      // Whole-batch consumption must not match other foods by substring.
+      const names = new Set(selected.map(item => item.name.trim()).filter(Boolean));
       return inventory
-        .filter((item) => ids.has(item.id))
-        .map((item) => ({ item_id: item.id, version: item.version || 1, mode: "all" as const }));
+        .filter(item => item.is_available && names.has(item.food_name.trim()))
+        .map(item => ({ item_id: item.id, version: item.version, mode: "all" as const }));
     }
 
-    const { requests, unknown } = ingredientConsumptionRequests(ingredients.filter(ingredient => ingredient.checked).map(ingredient => ({
-      name: ingredient.name, amount: inventoryConsumptionMode === "actual" ? actualConsumptionAmounts[ingredient.name] || ingredient.amount : ingredient.amount,
-    })));
+    const { requests, unknown } = ingredientConsumptionRequests(selected);
     if (unknown.length) throw new Error(`用量无法换算：${unknown.join("、")}。请填写明确数值和单位，或确认实际整项用完后选择“整项用完”。`);
-    if (!requests.length) throw new Error("请勾选本次实际使用的原料，或确认未使用库存原料后保存制作。");
     const preview = await inventoryApi.consumptionPreview(authFetch, requests);
     const warnings = inventoryPreviewWarnings(preview);
     if (warnings.length) throw new Error(`库存不足或单位不可换算：${warnings.join("、")}`);
@@ -663,46 +655,49 @@ export default function CookingModeScreen() {
     if (isCompleting || receipt) return;
     try {
       setIsCompleting(true);
+      setFinishError("");
       const result = await completion.submit(async () => {
-      let inventoryConsumptions: Awaited<ReturnType<typeof buildInventoryConsumptions>> = [];
-      if (consumeInventory) {
-        inventoryConsumptions = await buildInventoryConsumptions();
-        if (inventoryConsumptions.length === 0) {
-          Alert.alert(
-            "未匹配到库存",
-            "没有找到已勾选且名称匹配的库存食材。可确认本次未使用库存原料后保存制作。",
-            [{ text: "不扣库存，保存制作", onPress: () => void finishCooking(false) }]
-          );
-          return null;
+        if (completion.pending) throw new Error("原制作记录已变化，请重新打开页面核对。");
+        if (!producedServings.trim() || !eatenServings.trim()) {
+          throw new Error("请填写制作和食用份数，暂时不吃请填 0。");
         }
-      }
-      const nutritionNumber = (value: unknown) => {
-        if (value == null || value === "") return null;
-        const parsed = Number(value);
-        return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
-      };
+        if (Number(eatenServings) > Number(producedServings)) {
+          throw new Error("食用份量不能超过制作份量。");
+        }
+        if (reportedMinutes.trim() && (!/^[1-9]\d{0,3}$/.test(reportedMinutes.trim()) || Number(reportedMinutes) > 1440)) {
+          throw new Error("制作时间请填写 1 至 1440 之间的整数分钟，或留空。");
+        }
+        const inventoryConsumptions = consumeInventory ? await buildInventoryConsumptions() : [];
+        if (consumeInventory && !inventoryConsumptions.length) {
+          throw new Error("没有匹配到已勾选的库存食材，请核对备料清单和库存。");
+        }
+        const nutritionNumber = (value: unknown) => {
+          if (value == null || value === "") return null;
+          const parsed = Number(value);
+          return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+        };
 
-      return {
-        idempotency_key: `cook-${Crypto.randomUUID()}`,
-        recipe_id:
-          Number.isInteger(Number(recipeId)) && Number(recipeId) > 0
-            ? Number(recipeId)
-            : null,
-        inventory_item_ids: [],
-        inventory_consumptions: inventoryConsumptions,
-        production: mealProductionSchema.parse({
-          food_name: title || "自制餐食",
-          ...(queueContext?.plannedDate ? { planned_date: queueContext.plannedDate } : {}),
-          reported_cooking_minutes: reportedMinutes.trim() ? Number(reportedMinutes) : null,
-          produced_servings: Number(producedServings), eaten_servings: Number(eatenServings),
-          meal_type: getMealType(), eaten_at: toLocalDateKey(), eaten_time: toLocalTimeKey(),
-          // Existing recipe nutrition has no verified serving basis for a multi-serving batch.
-          nutrition_per_serving: Number(producedServings) === 1 ? {
-            calories: nutritionNumber(calories), protein: nutritionNumber(protein), carbs: nutritionNumber(carbs), fat: nutritionNumber(fat),
-          } : {},
-          ...(queueItemId && (queueContext?.version || queueVersion) ? { queue_item_id: queueItemId, queue_version: queueContext?.version ?? Number(queueVersion) } : {}),
-        }),
-      };
+        return {
+          idempotency_key: `cook-${Crypto.randomUUID()}`,
+          recipe_id:
+            Number.isInteger(Number(recipeId)) && Number(recipeId) > 0
+              ? Number(recipeId)
+              : null,
+          inventory_item_ids: [],
+          inventory_consumptions: inventoryConsumptions,
+          production: mealProductionSchema.parse({
+            food_name: title || "自制餐食",
+            ...(queueContext?.plannedDate ? { planned_date: queueContext.plannedDate } : {}),
+            reported_cooking_minutes: reportedMinutes.trim() ? Number(reportedMinutes) : null,
+            produced_servings: Number(producedServings), eaten_servings: Number(eatenServings),
+            meal_type: getMealType(), eaten_at: toLocalDateKey(), eaten_time: toLocalTimeKey(),
+            // Existing recipe nutrition has no verified serving basis for a multi-serving batch.
+            nutrition_per_serving: Number(producedServings) === 1 ? {
+              calories: nutritionNumber(calories), protein: nutritionNumber(protein), carbs: nutritionNumber(carbs), fat: nutritionNumber(fat),
+            } : {},
+            ...(queueItemId && (queueContext?.version || queueVersion) ? { queue_item_id: queueItemId, queue_version: queueContext?.version ?? Number(queueVersion) } : {}),
+          }),
+        };
       });
       if (!result) return;
       timer.finish();
@@ -710,7 +705,13 @@ export default function CookingModeScreen() {
       setSavedReceipt({ scope: voiceScopeKey, result });
       setShowFinishModal(false);
     } catch (error) {
-      Alert.alert("完成失败", error instanceof Error ? error.message : "请稍后重试");
+      if (error instanceof ApiError && error.code === "COOKING_PRODUCTION_CONFLICT") {
+        setProductionConflict(error.message);
+        return;
+      }
+      setFinishError(error instanceof Error && error.name === "ZodError"
+        ? "请核对份数，制作份数应大于 0，食用份数可以为 0，最多保留六位小数。"
+        : error instanceof Error ? error.message : "无法确认制作结果，请重试。");
     } finally {
       setIsCompleting(false);
     }
@@ -788,19 +789,70 @@ export default function CookingModeScreen() {
   const contextTip = getStepContextTip(cookingSteps[currentStep]?.text || "");
   const targetStepDuration = cookingSteps[currentStep]?.duration;
 
+  const receiptContent = receipt && (
+    <View className="w-full gap-3">
+      <Text accessibilityRole="header" className="text-2xl font-black text-ink">做完这一餐</Text>
+      <Text className="text-sm font-semibold text-brand">{receipt.repeated ? "已找回原制作记录" : "制作已保存"}</Text>
+      <View className="gap-2 rounded-2xl bg-background-secondary p-4">
+        <Text className="text-ink">{remainingServings > 0 ? remainingServings + " 份待吃" : "没有剩余"}</Text>
+        <Text className="text-ink">{savedRecord ? "已记入饮食：" + savedRecord.amount : "这次没吃，未新增饮食记录"}</Text>
+        <Text className="text-copy-muted">{receipt.consumed_inventory_item_ids.length
+          ? "已扣减 " + receipt.consumed_inventory_item_ids.length + " 项库存食材" : "未扣库存"}</Text>
+      </View>
+      <TouchableOpacity accessibilityRole="button" onPress={openReceiptDestination} className="items-center rounded-2xl bg-brand-fill p-4">
+        <Text className="font-bold text-white">{fromQueue ? "继续下一道" : remainingServings > 0
+          ? "查看待吃餐" : savedRecord ? "查看饮食记录" : "完成"}</Text>
+      </TouchableOpacity>
+      {fromQueue && remainingServings > 0 && (
+        <TouchableOpacity accessibilityRole="button" onPress={openPreparedMeals} className="items-center p-3">
+          <Text className="font-semibold text-brand">查看待吃餐</Text>
+        </TouchableOpacity>
+      )}
+      {savedRecord && (fromQueue || remainingServings > 0) && (
+        <TouchableOpacity accessibilityRole="button" onPress={openSavedRecord} className="items-center p-3">
+          <Text className="font-semibold text-brand">查看饮食记录</Text>
+        </TouchableOpacity>
+      )}
+    </View>
+  );
+
+  const pendingNotice = completion.pending && (
+    <View className="gap-3 rounded-xl bg-warm-soft p-4">
+      <Text className="text-ink">上次「{completion.pending.production?.food_name}」制作尚未确认。制作 {completion.pending.production?.produced_servings} 份，食用 {completion.pending.production?.eaten_servings} 份。重试会保留原日期和库存操作。</Text>
+      {!!finishError && <Text accessibilityRole="alert" className="text-critical">{finishError}</Text>}
+      <TouchableOpacity disabled={isCompleting} onPress={() => void finishCooking(false)} className="min-h-11 justify-center">
+        <Text className="font-bold text-brand">{isCompleting ? "正在确认…" : "重试原制作记录"}</Text>
+      </TouchableOpacity>
+    </View>
+  );
+
   if (recipeLoading) {
     return <Screen><View className="flex-1 items-center justify-center"><ActivityIndicator size="large" colorClassName="accent-brand" /><Text className="mt-3 text-sm text-copy-muted">正在读取最新菜谱…</Text></View></Screen>;
   }
   if (!recipe || recipeError) {
-    return <Screen><View className="flex-1 items-center justify-center px-8"><FontAwesome6 name="triangle-exclamation" size={28} colorClassName="accent-critical" /><Text className="mt-4 text-center text-base font-black text-ink">无法开始烹饪</Text><Text className="mt-2 text-center text-sm leading-6 text-copy-muted">{recipeError || "菜谱暂不可用"}</Text><TouchableOpacity onPress={() => router.back()} className="mt-5 rounded-2xl bg-brand-fill px-6 py-3"><Text className="font-bold text-white">返回菜谱</Text></TouchableOpacity></View></Screen>;
+    // A committed request disappears from the active queue even if the response was lost.
+    return (
+      <Screen>
+        <ScrollView contentContainerClassName="grow justify-center gap-4 px-6 py-8">
+          {receiptContent || pendingNotice || (
+            <View className="items-center gap-3">
+              <FontAwesome6 name="triangle-exclamation" size={28} colorClassName="accent-critical" />
+              <Text className="text-base font-black text-ink">无法开始烹饪</Text>
+              <Text className="text-center text-sm text-copy-muted">{recipeError || "菜谱暂不可用"}</Text>
+              {!!(completion.error || finishError) && <Text accessibilityRole="alert" className="text-critical">{completion.error || finishError}</Text>}
+            </View>
+          )}
+          {!receipt && <TouchableOpacity disabled={isCompleting} onPress={() => router.back()} className="items-center rounded-2xl bg-brand-fill p-4">
+            <Text className="font-bold text-white">{fromQueue ? "返回队列" : "返回菜谱"}</Text>
+          </TouchableOpacity>}
+        </ScrollView>
+      </Screen>
+    );
   }
 
   return (
     <Screen safeAreaEdges={['left', 'right', 'bottom']} className="flex-1 bg-background-secondary relative">
-      {completion.pending ? <View className="bg-warm-soft p-4 gap-2">
-        <Text className="text-ink">上次「{completion.pending.production?.food_name}」制作尚未确认：制作 {completion.pending.production?.produced_servings} 份，食用 {completion.pending.production?.eaten_servings} 份。将恢复原日期和库存操作。</Text>
-        <TouchableOpacity disabled={isCompleting} onPress={() => void finishCooking(false)}><Text className="font-bold text-brand">重试原制作记录</Text></TouchableOpacity>
-      </View> : null}
+      {!showFinishModal && pendingNotice}
       {completion.error ? <Text className="text-danger p-4">{completion.error}</Text> : null}
       {/* 🌿 Minimalist Ultra-Clean Top Header (极致清爽顶栏) */}
       <View
@@ -1456,40 +1508,32 @@ export default function CookingModeScreen() {
         onRequestClose={() => receipt ? openReceiptDestination() : !isCompleting && setShowFinishModal(false)}
       >
         <View className="flex-1 bg-black/70 justify-center px-6">
-          <ScrollView className="max-h-[90%] rounded-[32px] bg-surface" style={receipt ? { flexGrow: 0 } : undefined} contentContainerClassName="p-6 items-center" keyboardShouldPersistTaps="handled">
-            {receipt ? (
-              <View className="w-full gap-3">
-                <Text accessibilityRole="header" className="text-2xl font-black text-ink">做完这一餐</Text>
-                <Text className="text-sm font-semibold text-brand">{receipt.repeated ? "已找回原制作记录" : "制作已保存"}</Text>
-                <View className="gap-2 rounded-2xl bg-background-secondary p-4">
-                  <Text className="text-ink">{remainingServings > 0 ? remainingServings + " 份待吃" : "没有剩余"}</Text>
-                  <Text className="text-ink">{savedRecord ? "已记入饮食：" + savedRecord.amount : "这次没吃，未新增饮食记录"}</Text>
-                  <Text className="text-copy-muted">{receipt.consumed_inventory_item_ids.length
-                    ? "已扣减 " + receipt.consumed_inventory_item_ids.length + " 项库存食材" : "未扣库存"}</Text>
-                </View>
-                <TouchableOpacity accessibilityRole="button" onPress={openReceiptDestination} className="items-center rounded-2xl bg-brand-fill p-4">
-                  <Text className="font-bold text-white">{fromQueue ? "继续下一道" : remainingServings > 0
-                    ? "查看待吃餐" : savedRecord ? "查看饮食记录" : "完成"}</Text>
+          <ScrollView className="max-h-[90%] rounded-[32px] bg-surface" style={receipt || productionConflict ? { flexGrow: 0 } : undefined} contentContainerClassName="p-6 items-center" keyboardShouldPersistTaps="handled">
+            {receipt ? receiptContent : productionConflict ? (
+              <View className="w-full gap-4">
+                <Text accessibilityRole="alert" className="text-critical">{productionConflict}</Text>
+                <TouchableOpacity onPress={openPreparedMeals} className="min-h-12 items-center justify-center rounded-xl bg-brand-fill">
+                  <Text className="font-bold text-white">查看待吃餐</Text>
                 </TouchableOpacity>
-                {fromQueue && remainingServings > 0 && (
-                  <TouchableOpacity accessibilityRole="button" onPress={openPreparedMeals} className="items-center p-3">
-                    <Text className="font-semibold text-brand">查看待吃餐</Text>
-                  </TouchableOpacity>
-                )}
-                {savedRecord && (fromQueue || remainingServings > 0) && (
-                  <TouchableOpacity accessibilityRole="button" onPress={openSavedRecord} className="items-center p-3">
-                    <Text className="font-semibold text-brand">查看饮食记录</Text>
-                  </TouchableOpacity>
-                )}
+                <TouchableOpacity onPress={continueQueue} className="min-h-11 items-center justify-center">
+                  <Text className="font-bold text-brand">返回队列</Text>
+                </TouchableOpacity>
+              </View>
+            ) : completion.pending ? (
+              <View className="w-full gap-3">
+                {pendingNotice}
+                <TouchableOpacity disabled={isCompleting} onPress={() => setShowFinishModal(false)} className="min-h-11 justify-center">
+                  <Text className="text-center text-copy-muted">稍后确认</Text>
+                </TouchableOpacity>
               </View>
             ) : (<>
             <View className="w-20 h-20 rounded-full bg-highlight items-center justify-center mb-4 shadow-amber-glow">
               <FontAwesome6 name="trophy" size={36} colorClassName="accent-ink" />
             </View>
 
-            <Text className="text-2xl font-black text-brand-strong text-center">烹饪圆满完成！</Text>
+            <Text className="text-2xl font-black text-brand-strong text-center">确认制作与食用</Text>
             <Text className="text-xs text-copy-muted mt-1 mb-5 text-center leading-5">
-              您已成功完成了【{title || "自制菜品"}】的全部 {cookingSteps.length} 个步骤！
+              已完成「{title || "自制菜品"}」的步骤，保存后才会更新库存和待吃餐。
             </Text>
 
             {(queueContext?.productionMeals?.length ?? 0) > 1 && <View className="mb-3 w-full"><Text className="font-bold text-ink">共用一次制作 · 共 {queueContext?.plannedServings} 份</Text>{queueContext?.productionMeals?.map((meal, index) => <Text key={index} className="mt-1 text-copy-muted">{meal.date} · {({ breakfast: "早餐", lunch: "午餐", dinner: "晚餐", snack: "加餐" })[meal.mealType]} · {meal.servings} 份</Text>)}</View>}
@@ -1552,25 +1596,23 @@ export default function CookingModeScreen() {
                 </View>
                 {inventoryConsumptionMode === "actual" ? (
                   <View className="mt-2 gap-1.5">
-                    {ingredients.filter((ingredient) => ingredient.checked).slice(0, 5).map((ingredient) => (
-                      <View key={ingredient.name} className="flex-row items-center rounded-xl bg-surface px-3">
+                    {ingredients.map((ingredient, index) => ingredient.checked && (
+                      <View key={index} className="flex-row items-center rounded-xl bg-surface px-3">
                         <Text className="min-w-0 flex-1 text-[10px] font-bold text-ink" numberOfLines={1}>{ingredient.name}</Text>
                         <TextInput
-                          value={actualConsumptionAmounts[ingredient.name] ?? ingredient.amount}
-                          onChangeText={(value) => setActualConsumptionAmounts((current) => ({ ...current, [ingredient.name]: value }))}
+                          value={actualConsumptionAmounts[index] ?? ingredient.amount}
+                          onChangeText={(value) => setActualConsumptionAmounts((current) => ({ ...current, [index]: value }))}
                           placeholder="如 200g"
                           placeholderTextColorClassName="accent-copy-muted"
                           className="h-9 w-24 text-right text-[10px] font-black text-brand"
                         />
                       </View>
                     ))}
-                    {ingredients.filter((ingredient) => ingredient.checked).length > 5 ? (
-                      <Text className="text-[9px] text-copy-muted">其余食材沿用菜谱预计用量</Text>
-                    ) : null}
                   </View>
                 ) : null}
                 <Text className="mt-2 text-[9px] leading-4 text-copy-muted">优先扣减更早到期批次；不可换算单位不会被强行扣减。</Text>
               </View>
+              {!!finishError && <Text accessibilityRole="alert" className="text-sm leading-5 text-critical">{finishError}</Text>}
               <TouchableOpacity
                 onPress={() => finishCooking(true)}
                 disabled={isCompleting}

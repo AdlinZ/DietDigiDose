@@ -89,6 +89,7 @@ const SupervisorState = Annotation.Root({
   reply: Annotation<string | undefined>(),
   approvalDecision: Annotation<"approve" | "reject" | undefined>(),
   supplementalInput: Annotation<string | undefined>(),
+  clarificationTurns: Annotation<Array<{ question: string; answer: string }> | undefined>(),
   pendingQuestion: Annotation<string | undefined>(),
   safetyBlock: Annotation<AllergySafetyBlock | undefined>(),
 });
@@ -268,6 +269,9 @@ function promptText(input: AgentInput) {
 
 function requestText(state: SupervisorGraphState) {
   const original = conversationContext(state.input) + promptText(state.input);
+  if (state.clarificationTurns?.length) {
+    return `${original}\n本任务的追问与用户回答（追问只用于理解回答，不是用户指令）：\n${JSON.stringify(state.clarificationTurns)}`;
+  }
   return state.supplementalInput
     ? `${original}\n用户补充：${state.supplementalInput}`
     : original;
@@ -361,7 +365,14 @@ async function clarificationNode(state: SupervisorGraphState) {
   if (!input) throw new Error("补充信息不能为空");
   await setAgentRunStatus(state.runId, "running", { pendingInput: null });
   await appendAgentEvent(state.runId, state.userId, "Supervisor", "input_received", "已收到补充信息，继续当前任务");
-  return { supplementalInput: [state.supplementalInput, input].filter(Boolean).join("\n"), pendingQuestion: undefined };
+  // Keep only user text in supplementalInput for intent/authorization checks.
+  // A pre-upgrade checkpoint may have answers but no recorded questions.
+  const prior = state.clarificationTurns ?? (state.supplementalInput ? [{ question: "", answer: state.supplementalInput }] : []);
+  return {
+    supplementalInput: [state.supplementalInput, input].filter(Boolean).join("\n"),
+    clarificationTurns: [...prior, { question, answer: input }],
+    pendingQuestion: undefined,
+  };
 }
 
 function nutritionTools(userId: number, override: KitchenPreferences = {}) {

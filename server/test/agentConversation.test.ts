@@ -104,6 +104,71 @@ test("unset or disabled main assistant uses the compatibility route without dire
   }
 });
 
+test("issue 227: real chat and resume endpoints keep five turns, task identity and chat isolation", async () => {
+  calls = [];
+  const root = `http://127.0.0.1:${(appServer.address() as AddressInfo).port}/api/v1/ai`;
+  async function post(route: string, input: unknown) {
+    const response = await fetch(root + route, {
+      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${userToken}` },
+      body: JSON.stringify(input), signal: AbortSignal.timeout(15_000),
+    });
+    return { status: response.status, body: await response.json() as { run: { id: string; sessionId: string }; code?: string } };
+  }
+  let messages: Array<{ role: "user" | "assistant"; content: string }> = [];
+  const sessionId = "issue-227-five-turns";
+  const turns = [
+    ["帮我排两顿饭，只给建议不用保存", "参考 plan-227：第一顿番茄炖豆腐，第二顿辣椒炒蛋。"],
+    ["第二顿别放辣", "参考 plan-227：第一顿番茄炖豆腐，第二顿葱花炒蛋。"],
+    ["第一顿加菌菇，别改第二顿", "参考 plan-227：第一顿番茄菌菇豆腐，第二顿葱花炒蛋。"],
+    ["第二顿改成蒸蛋，保持不辣", "参考 plan-227：第一顿番茄菌菇豆腐，第二顿清蒸蛋。"],
+    ["都按家里的库存算，但不要改任何记录", "为几个人？"],
+  ];
+  const runIds = new Set<string>();
+  for (const [index, [prompt, reply]] of turns.entries()) {
+    const previousReply = messages.at(-1)?.content;
+    messages = [...messages, { role: "user", content: prompt }];
+    answers = [index === 4 ? { goal: "核对人数", specialists: [], needsInput: reply } : { goal: "备餐建议", specialists: [], reply }];
+    const { status, body } = await post("/chat", { sessionId, messages });
+    assert.equal(status, 202);
+    const run = await runtime.waitForSupervisorRunCompletion(body.run.id);
+    assert.equal(run.sessionId, sessionId);
+    assert.ok(!runIds.has(run.id), "a new turn should have its own run");
+    runIds.add(run.id);
+    assert.equal(run.status, index === 4 ? "awaiting_input" : "completed", JSON.stringify(run.error));
+    const sent = calls.at(-1)!.messages.map(message => message.content).join("\n");
+    assert.ok(sent.includes(prompt));
+    if (previousReply) assert.ok(sent.includes(previousReply));
+    if (index === 4) assert.equal(run.pendingInput?.question, reply); else assert.ok(run.reply?.startsWith(reply));
+    messages.push({ role: "assistant", content: reply });
+    if (index === 4) {
+      const fixture = { goal: "两人备餐", specialists: [], reply: "按两个人考虑，保持两顿菜不变。" };
+      answers = [fixture];
+      const resumed = await post(`/agent-runs/${run.id}/resume`, { input: "两个人" });
+      assert.equal(resumed.status, 200);
+      assert.equal(resumed.body.run.id, run.id);
+      const continued = await runtime.waitForSupervisorRunCompletion(run.id);
+      assert.equal(continued.status, "completed", JSON.stringify(continued.error));
+      const downstream = calls.at(-1)!.messages.map(message => message.content).join("\n");
+      for (const expected of ["为几个人？", "两个人", prompt, "plan-227", "番茄菌菇豆腐", "清蒸蛋"]) assert.ok(downstream.includes(expected), expected);
+      const duplicate = await post(`/agent-runs/${run.id}/resume`, { input: "两个人" });
+      assert.equal(duplicate.status, 409);
+    }
+  }
+  assert.equal(calls.length, 6);
+  answers = [{ goal: "新会话", specialists: [], reply: "新的对话。" }];
+  const fresh = await post("/chat", { sessionId: "issue-227-new-chat", messages: [{ role: "user", content: "你好，重新开始" }] });
+  assert.equal(fresh.status, 202);
+  const freshRun = await runtime.waitForSupervisorRunCompletion(fresh.body.run.id);
+  assert.equal(freshRun.status, "completed", JSON.stringify(freshRun.error));
+  assert.equal(freshRun.sessionId, "issue-227-new-chat");
+  const freshPrompt = calls.at(-1)!.messages.map(message => message.content).join("\n");
+  for (const old of ["plan-227", "第二顿别放辣", "按家里的库存算"]) assert.ok(!freshPrompt.includes(old), old);
+  for (const id of [...runIds, freshRun.id]) {
+    const row = db.prepare("SELECT COUNT(*) AS count FROM agent_actions WHERE run_id = ?").get(id) as { count: number };
+    assert.equal(row.count, 0);
+  }
+});
+
 test("ordinary chat consumes history and completes with one provider call", async () => {
   calls = [];
   answers = [{ goal: "替换第二份", specialists: [], reply: "第二份改成不辣的版本，第一份保持不变。", candidates: [] }];

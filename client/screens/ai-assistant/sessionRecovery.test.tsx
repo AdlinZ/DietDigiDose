@@ -10,6 +10,7 @@ jest.setTimeout(15_000);
 const mockStorage = new Map<string, string>();
 const mockChat = jest.fn();
 const mockRun = jest.fn();
+const mockResume = jest.fn();
 const mockDelete = jest.fn();
 const mockWait = jest.fn();
 const mockSpeak = jest.fn();
@@ -34,7 +35,7 @@ jest.mock("@react-native-async-storage/async-storage", () => ({ __esModule: true
   setItem: jest.fn(async (key: string, value: string) => { mockStorage.set(key, value); }),
 } }));
 jest.mock("@/services/api", () => ({
-  aiApi: { chat: (...args: unknown[]) => mockChat(...args), agentRun: (...args: unknown[]) => mockRun(...args), deleteConversation: (...args: unknown[]) => mockDelete(...args) },
+  aiApi: { resumeAgentRun: (...args: unknown[]) => mockResume(...args), chat: (...args: unknown[]) => mockChat(...args), agentRun: (...args: unknown[]) => mockRun(...args), deleteConversation: (...args: unknown[]) => mockDelete(...args) },
   healthApi: { profile: () => mockHealthProfile() }, waitForAgentRun: (...args: unknown[]) => mockWait(...args), ApiError: class extends Error {},
 }));
 jest.mock("@/contexts/ThemeContext", () => ({ useThemePreference: () => ({ resolvedTheme: "light" }) }));
@@ -100,6 +101,7 @@ beforeEach(() => {
   mockCheck = (id, generation) => mockOwner.active && mockOwner.userId === id && mockOwner.generation === generation;
   mockStorage.set(key(), JSON.stringify([session("A"), session("B")]));
   mockStorage.set("@ai_data_consent_v1:user:1", "accepted");
+  mockResume.mockReset();
   mockDelete.mockReset().mockResolvedValue({});
   mockRun.mockReset().mockImplementation((_fetch, id) => Promise.resolve({ ...response(id.slice(4)), run: { ...response(id.slice(4)).run, status: "completed", reply: `完成${id}`, updatedAt: "2026-09-20T00:00:01Z" } }));
   (AsyncStorage.setItem as jest.Mock).mockImplementation(async (storageKey: string, value: string) => { mockStorage.set(storageKey, value); });
@@ -414,4 +416,34 @@ test("voice tools close on start and expose stop while preserving the draft", as
   act(() => tree.update(<AIAssistantScreen />));
   expect(control("问食语").props.value).toBe("稍后再问");
   expect(control("发送").props.disabled).toBe(false);
+});
+
+test("issue 227: the composer resumes the waiting task and a new chat starts without its history", async () => {
+  const waiting = { ...response("A").run, status: "awaiting_input" as const, pendingInput: { question: "为几个人？" } };
+  const completed = { ...response("A").run, status: "completed" as const, reply: "按两个人安排。", updatedAt: "2026-09-20T00:00:01Z" };
+  mockChat.mockReset().mockResolvedValueOnce({ mode: "agent", run: waiting }).mockResolvedValueOnce({ reply: "新会话。" });
+  mockRun.mockResolvedValue({ run: waiting, events: [] });
+  mockResume.mockImplementationOnce(async () => {
+    mockRun.mockResolvedValue({ run: completed, events: [] });
+    return { mode: "agent", run: completed, events: [] };
+  });
+  await mount();
+  await send(tree, "帮我排两顿饭，第二顿别放辣");
+  expect(visibleMessages(tree).some(message => message.agentRun?.run.status === "awaiting_input")).toBe(true);
+  await send(tree, "两个人");
+  expect(mockResume).toHaveBeenCalledTimes(1);
+  expect(mockResume).toHaveBeenCalledWith(mockFetch, "run-A", { input: "两个人" });
+  expect(mockChat).toHaveBeenCalledTimes(1);
+  expect(visibleMessages(tree).filter(message => message.agentRun?.run.id === "run-A")).toHaveLength(1);
+  expect(visibleMessages(tree).some(message => message.text.includes("按两个人安排"))).toBe(true);
+
+  await act(async () => { tree.root.findByProps({ accessibilityLabel: "新建对话" }).props.onPress(); });
+  const field = tree.root.findByProps({ accessibilityLabel: "问食语" });
+  act(() => field.props.onChangeText("给我推荐早餐"));
+  await act(async () => { tree.root.findByProps({ accessibilityLabel: "发送" }).props.onPress(); });
+  expect(mockChat).toHaveBeenCalledTimes(2);
+  const fresh = mockChat.mock.calls[1][1];
+  expect(fresh.sessionId).not.toBe("A");
+  expect(fresh.messages).toEqual([{ role: "user", content: "给我推荐早餐" }]);
+  expect(mockResume).toHaveBeenCalledTimes(1);
 });

@@ -300,10 +300,31 @@ test("business proposals wait for approval and edits execute once", async () => 
   const body = JSON.stringify({ decision: "edit", actions: [{ ...action, payload: { ...action.payload, waterMl: 500 } }] });
   const countRecords = () => (db.prepare("SELECT COUNT(*) AS count FROM health_logs WHERE user_id=? AND water_ml=500").get(userId) as { count: number }).count;
   const before = countRecords();
-  const submitted = await fetch(endpoint + "/resume", { method: "POST", headers, body, signal: AbortSignal.timeout(15_000) });
-  assert.equal(submitted.status, 200);
-  // Forget the write receipt and recover using the same public read endpoint as a reconnecting client.
-  await submitted.arrayBuffer();
+  // The proxy forwards the confirm, waits for the API to commit, then drops
+  // the connection before the client receives any HTTP response.
+  let upstreamStatus: number | undefined;
+  let upstreamError: unknown;
+  const dropReceipt = createServer(async (request, response) => {
+    try {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk as Buffer);
+      const committed = await fetch(endpoint + "/resume", {
+        method: "POST", headers, body: Buffer.concat(chunks).toString(), signal: AbortSignal.timeout(10_000),
+      });
+      await committed.arrayBuffer();
+      upstreamStatus = committed.status;
+    } catch (error) { upstreamError = error; }
+    finally { response.destroy(); }
+  });
+  await new Promise<void>((resolve) => dropReceipt.listen(0, "127.0.0.1", resolve));
+  try {
+    await assert.rejects(fetch(`http://127.0.0.1:${(dropReceipt.address() as AddressInfo).port}/resume`, {
+      method: "POST", headers, body, signal: AbortSignal.timeout(15_000),
+    }), (error: unknown) => error instanceof TypeError && error.cause instanceof Error
+      && (error.cause as NodeJS.ErrnoException).code === "UND_ERR_SOCKET");
+    assert.ifError(upstreamError);
+    assert.equal(upstreamStatus, 200);
+  } finally { await new Promise<void>((resolve) => dropReceipt.close(() => resolve())); }
   const observed = await fetch(endpoint, { headers, signal: AbortSignal.timeout(10_000) });
   assert.equal(observed.status, 200);
   const receipt = await observed.json() as { run: { id: string; status: string }; actions: Array<{ id: string; status: string }>; events: Array<{ sequence: number }> };

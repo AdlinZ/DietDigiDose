@@ -85,9 +85,12 @@ const mockSetTimerMode = jest.fn();
 const mockConfigureTimer = jest.fn();
 const mockSetIsTimerRunning = jest.fn();
 const mockFinishTimer = jest.fn();
+let mockUseRealTimer = false;
 
 jest.mock("@/hooks/useCookingTimer", () => ({
-  useCookingTimer: () => ({
+  useCookingTimer: (...args: unknown[]) => mockUseRealTimer
+    ? jest.requireActual("@/hooks/useCookingTimer").useCookingTimer(...args)
+    : ({
     ready: true,
     notice: "切换步骤保留当前计时",
     timerSeconds: 180,
@@ -152,6 +155,7 @@ describe("CookingModeScreen", () => {
 
   beforeEach(() => {
     mockFocused = true;
+    mockUseRealTimer = false;
     jest.clearAllMocks();
     mockParams = { recipeId: "10" };
     mockUser = { id: 1, username: "测试大厨" };
@@ -184,6 +188,67 @@ describe("CookingModeScreen", () => {
     await pressButton("完成此步，下一步");
     await pressButton("完成烹饪!");
   };
+
+  test("resumes the exact step and running timer after leaving and reopening the same recipe", async () => {
+    const stored = new Map<string, string>();
+    jest.mocked(AsyncStorage.getItem).mockImplementation(async key => stored.get(key) ?? null);
+    jest.mocked(AsyncStorage.setItem).mockImplementation(async (key, value) => { stored.set(key, value); });
+    jest.mocked(AsyncStorage.removeItem).mockImplementation(async key => { stored.delete(key); });
+    mockUseRealTimer = true;
+    const timedRecipe = { ...sampleRecipe, steps: [sampleRecipe.steps[0], "加盖煮 1 分钟。", sampleRecipe.steps[2]] };
+    mockRecipeDetail.mockResolvedValue(timedRecipe);
+    Platform.OS = "web";
+    jest.useFakeTimers();
+    jest.setSystemTime(100000);
+    const reopen = async () => {
+      if (tree) act(() => tree!.unmount());
+      await act(async () => { tree = renderer.create(<CookingModeScreen />); });
+    };
+    try {
+      await reopen();
+      await pressButton("完成此步，下一步");
+      await pressButton("按原方倒计时 1分钟");
+      jest.setSystemTime(115000);
+      await reopen();
+      expect(extractText(tree!.root)).toContain("已恢复到第 2 步");
+      expect(extractText(tree!.root)).toContain("00:45");
+      expect(mockCompleteCooking).not.toHaveBeenCalled();
+      // Same recipe, another queue item must not inherit ad-hoc progress or its timer.
+      mockParams = { recipeId: "10", fromQueue: true, queueItemId: "other-task" };
+      mockQueueList.mockResolvedValue([{ id: "other-task", recipeId: 10, version: 1, ingredients: sampleRecipe.ingredients }]);
+      await reopen();
+      expect(extractText(tree!.root)).toContain("1/3 步");
+      expect(extractText(tree!.root)).not.toContain("00:45");
+      // Reordering a recipe invalidates saved step indices.
+      mockParams = { recipeId: "10" };
+      mockRecipeDetail.mockResolvedValue({ ...timedRecipe, steps: [...timedRecipe.steps].reverse() });
+      await reopen();
+      expect(extractText(tree!.root)).toContain("1/3 步");
+      expect(extractText(tree!.root)).not.toContain("已恢复到第 2 步");
+      mockRecipeDetail.mockResolvedValue(timedRecipe);
+      jest.setSystemTime(161000);
+      await reopen();
+      expect(extractText(tree!.root)).toContain("已恢复到第 2 步");
+      expect(extractText(tree!.root)).toContain("倒计时已结束");
+      expect(mockCompleteCooking).not.toHaveBeenCalled();
+
+      mockCompleteCooking.mockResolvedValueOnce({ prepared_meal: { remaining_servings: 1 }, consumed_inventory_item_ids: [] });
+      await pressButton("完成此步，下一步");
+      await pressButton("完成烹饪!");
+      await pressButton("保存制作，不扣原料");
+      expect(mockCompleteCooking).toHaveBeenCalledTimes(1);
+      await reopen();
+      expect(extractText(tree!.root)).toContain("1/3 步");
+      expect(extractText(tree!.root)).not.toContain("已恢复到第");
+    } finally {
+      if (tree) act(() => tree!.unmount());
+      tree = null;
+      jest.useRealTimers();
+      jest.mocked(AsyncStorage.getItem).mockResolvedValue(null);
+      jest.mocked(AsyncStorage.setItem).mockResolvedValue(undefined);
+      jest.mocked(AsyncStorage.removeItem).mockResolvedValue(undefined);
+    }
+  });
 
   test("queue checks and scaled portions survive entering cooking, preview errors stay actionable", async () => {
     const id = "b18ee5e0-dc96-4829-97eb-8cbc264e0b7d";

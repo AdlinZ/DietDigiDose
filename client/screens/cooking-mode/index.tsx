@@ -3,6 +3,8 @@ import { useIsFocused } from "@react-navigation/native";
 import { combineInventoryDeductions, ingredientConsumptionRequests, inventoryPreviewWarnings } from "@/utils/inventoryConsumptions";
 import { KitchenwareSafetyHints } from "@/screens/cooking-mode/KitchenwareSafetyHints";
 import { useCookingTimer } from "@/hooks/useCookingTimer";
+import { emptyCookingProgress, persistCookingProgress, readCookingProgress, type CookingProgress } from "@/utils/cookingProgress";
+import { getPrivateStorageGeneration } from "@/utils/userStorage";
 import { exactStepSeconds } from "@/utils/cookingTimer";
 import type { CookingQueueItem } from "@/services/api/cookingQueue";
 
@@ -37,7 +39,6 @@ import { enqueueVoiceOutput, prefetchVoiceText, prewarmVoicePack, speakWithVoice
 interface CookingStep {
   text: string;
   duration?: number; // in seconds
-  completed: boolean;
 }
 
 interface ChatMessage {
@@ -95,14 +96,20 @@ export default function CookingModeScreen() {
   const fat = recipe?.fat;
 
   // Primary State
-  const [currentStep, setCurrentStep] = useState(0);
+  const taskKey = queueItemId ? `queue:${queueItemId}` : `recipe:${Number(recipeId)}`;
+  const [progress, setProgress] = useState(emptyCookingProgress);
+  const progressRef = useRef(progress);
+  const [resumedStep, setResumedStep] = useState<number | null>(null);
+  const [progressNotice, setProgressNotice] = useState("");
+  const [progressStorage, setProgressStorage] = useState<{ generation: number; steps: string[] } | null>(null);
+  const currentStep = progress.step;
   const [cookingSteps, setCookingSteps] = useState<CookingStep[]>([]);
   const [ingredients, setIngredients] = useState<
     { name: string; amount: string; checked: boolean }[]
   >([]);
 
   // Timer State
-  const timer = useCookingTimer(user?.id, queueItemId ? `queue:${queueItemId}` : `recipe:${recipeId}`, recipeLoading ? undefined : 0);
+  const timer = useCookingTimer(user?.id, taskKey, recipeLoading ? undefined : 0);
   const { timerSeconds, timerMode, isTimerRunning, setTimerSeconds, configureTimer, setIsTimerRunning } = timer;
   const [showTimerModal, setShowTimerModal] = useState(false);
 
@@ -262,14 +269,20 @@ export default function CookingModeScreen() {
     }
     let active = true;
     setRecipeLoading(true);
-    setCurrentStep(0);
+    progressRef.current = emptyCookingProgress();
+    setProgress(progressRef.current);
+    setProgressStorage(null);
+    setProgressNotice("");
+    setResumedStep(null);
+    setViewMode("hero");
     setFinishError("");
     setProductionConflict("");
     setActualConsumptionAmounts({});
     setInventoryConsumptionMode("estimated");
     setShowFinishModal(false);
     setRecipeError("");
-    void Promise.all([recipesApi.detail(id), queueItemId ? cookingQueueApi.list(authFetch) : Promise.resolve([])]).then(([latestRecipe, queue]) => {
+    const generation = user?.id ? getPrivateStorageGeneration(user.id) : 0;
+    void Promise.all([recipesApi.detail(id), queueItemId ? cookingQueueApi.list(authFetch) : Promise.resolve([])]).then(async ([latestRecipe, queue]) => {
       if (!active) return;
       const queued = queueItemId ? queue.find(item => item.id === queueItemId && item.recipeId === id) : null;
       if (queueItemId && !queued) throw new Error("队列项目已变化，请返回队列重新开始");
@@ -279,14 +292,26 @@ export default function CookingModeScreen() {
       const parsedSteps: CookingStep[] = (latestRecipe.steps || []).map((s: string) => ({
         text: s,
         duration: exactStepSeconds(s),
-        completed: false,
       }));
       if (!parsedSteps.length || !latestRecipe.ingredients?.length) throw new Error("菜谱步骤或食材不完整");
+      const materials = queued ? queued.ingredients : latestRecipe.ingredients;
+      if (!materials.length) throw new Error("队列备料信息不完整，请返回队列重新核对。");
+      const steps = parsedSteps.map(step => step.text);
+      let restored = emptyCookingProgress();
+      let storageReadFailed = false;
+      if (user?.id) {
+        try { restored = await readCookingProgress(taskKey, user.id, generation, steps); }
+        catch { storageReadFailed = true; }
+      }
+      if (!active) return;
+      progressRef.current = restored;
+      setProgress(restored);
+      setProgressStorage(storageReadFailed ? null : { generation, steps });
+      if (storageReadFailed) setProgressNotice("上次进度暂时读不到，本次只保留在当前页面。");
+      if (restored.step > 0 || restored.completed.length) setResumedStep(restored.step + 1);
       setLoadedVoiceScopeKey(voiceScopeKey);
       setRecipe(latestRecipe);
       setCookingSteps(parsedSteps);
-      const materials = queued ? queued.ingredients : latestRecipe.ingredients;
-      if (!materials.length) throw new Error("队列备料信息不完整，请返回队列重新核对。");
       const prepared = resolvePreparedNames(materials, queued?.preparedIngredientNames ?? []);
       setIngredients(materials.map(item => ({
         ...item,
@@ -301,7 +326,7 @@ export default function CookingModeScreen() {
       setRecipeError(error instanceof Error ? error.message : "菜谱读取失败");
     }).finally(() => { if (active) setRecipeLoading(false); });
     return () => { active = false; };
-  }, [recipeId, queueItemId, authFetch, voiceScopeKey]);
+  }, [recipeId, queueItemId, authFetch, voiceScopeKey, taskKey, user?.id]);
 
   // Speech preferences never mutate the task timer.
   useEffect(() => {
@@ -457,11 +482,10 @@ export default function CookingModeScreen() {
     onControl: (action, seconds) => {
       let message = "已完成语音控制";
       if (action === "NEXT_STEP") {
-        setCookingSteps((steps) => steps.map((step, index) => index === currentStep ? { ...step, completed: true } : step));
-        setCurrentStep((step) => Math.min(step + 1, Math.max(0, cookingSteps.length - 1)));
+        moveToStep(Math.min(currentStep + 1, cookingSteps.length - 1), true);
         message = currentStep < cookingSteps.length - 1 ? "已切换至下一步" : "已经是最后一步";
       } else if (action === "PREV_STEP") {
-        setCurrentStep((step) => Math.max(0, step - 1));
+        moveToStep(Math.max(0, currentStep - 1));
         message = currentStep > 0 ? "已返回上一步" : "已经是第一步";
       } else if (action === "PAUSE_TIMER") {
         setIsTimerRunning(false);
@@ -572,12 +596,25 @@ export default function CookingModeScreen() {
     configureTimer(nextMode, 0);
   };
 
+  const moveToStep = (step: number, completeCurrent = false) => {
+    if (recipeLoading || loadedVoiceScopeKey !== voiceScopeKey || !cookingSteps[step]) return;
+    const old = progressRef.current;
+    const next = { step, completed: completeCurrent && !old.completed.includes(old.step) ? [...old.completed, old.step] : old.completed };
+    progressRef.current = next;
+    setProgress(next);
+    setResumedStep(null);
+    if (!user?.id || !progressStorage) return;
+    void persistCookingProgress(taskKey, user.id, progressStorage.generation, progressStorage.steps, next)
+      .then(saved => { if (saved && isVoiceScopeCurrent()) setProgressNotice(""); })
+      .catch(() => { if (isVoiceScopeCurrent()) setProgressNotice("进度保存失败。请切换步骤后重试，或记下当前步骤。"); });
+  };
+
   const handlePrevStep = () => {
     if (currentStep > 0) {
       try {
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
       } catch {}
-      setCurrentStep((prev) => prev - 1);
+      moveToStep(currentStep - 1);
     }
   };
 
@@ -586,15 +623,8 @@ export default function CookingModeScreen() {
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     } catch {}
 
-    const newSteps = [...cookingSteps];
-    if (newSteps[currentStep]) {
-      newSteps[currentStep].completed = true;
-      setCookingSteps(newSteps);
-    }
-
-    if (currentStep < cookingSteps.length - 1) {
-      setCurrentStep((prev) => prev + 1);
-    } else {
+    moveToStep(Math.min(currentStep + 1, cookingSteps.length - 1), true);
+    if (currentStep === cookingSteps.length - 1) {
       // Last step completed! Open Finish Modal
       try {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -653,6 +683,9 @@ export default function CookingModeScreen() {
 
   const finishCooking = async (consumeInventory: boolean) => {
     if (isCompleting || receipt) return;
+    const pending = completion.pending;
+    const matchingTask = !pending || (pending.recipe_id === Number(recipeId) && (pending.production?.queue_item_id ?? null) === (queueItemId ?? null));
+    const generation = user?.id ? getPrivateStorageGeneration(user.id) : 0;
     try {
       setIsCompleting(true);
       setFinishError("");
@@ -700,7 +733,14 @@ export default function CookingModeScreen() {
         };
       });
       if (!result) return;
-      timer.finish();
+      if (matchingTask) {
+        timer.finish();
+        if (user?.id) {
+          void persistCookingProgress(taskKey, user.id, generation, [], null).catch(() => {
+            if (isVoiceScopeCurrent()) setProgressNotice("料理已保存，但本机进度清理失败。");
+          });
+        }
+      }
 
       setSavedReceipt({ scope: voiceScopeKey, result });
       setShowFinishModal(false);
@@ -781,7 +821,7 @@ export default function CookingModeScreen() {
     }
   };
 
-  const completedCount = cookingSteps.filter((s) => s.completed).length;
+  const completedCount = progress.completed.length;
   const progressPercent =
     cookingSteps.length > 0 ? (completedCount / cookingSteps.length) * 100 : 0;
   const checkedIngredientsCount = ingredients.filter((i) => i.checked).length;
@@ -853,6 +893,7 @@ export default function CookingModeScreen() {
   return (
     <Screen safeAreaEdges={['left', 'right', 'bottom']} className="flex-1 bg-background-secondary relative">
       {!showFinishModal && pendingNotice}
+      {progressNotice ? <Text className="px-5 py-2 text-sm text-critical">{progressNotice}</Text> : null}
       {completion.error ? <Text className="text-danger p-4">{completion.error}</Text> : null}
       {/* 🌿 Minimalist Ultra-Clean Top Header (极致清爽顶栏) */}
       <View
@@ -874,13 +915,13 @@ export default function CookingModeScreen() {
             };
 
             if (Platform.OS === "web") {
-              if (typeof window !== "undefined" && window.confirm("确定要退出当前的烹饪流程吗？")) {
+              if (typeof window !== "undefined" && window.confirm("离开做饭模式？重新打开这道菜可继续，已启动的计时不会暂停。")) {
                 doExit();
               }
             } else {
-              Alert.alert("退出做饭模式", "确定要退出当前的烹饪流程吗？", [
+              Alert.alert("退出做饭模式", "离开做饭模式？重新打开这道菜可继续，已启动的计时不会暂停。", [
                 { text: "取消", style: "cancel" },
-                { text: "退出", style: "destructive", onPress: doExit },
+                { text: "离开", onPress: doExit },
               ]);
             }
           }}
@@ -894,6 +935,7 @@ export default function CookingModeScreen() {
           <Text className="text-brand-strong text-base font-black tracking-wide" numberOfLines={1}>
             {title || "做饭模式"}
           </Text>
+          {resumedStep !== null ? <Text className="text-xs text-brand">已恢复到第 {resumedStep} 步</Text> : null}
           <Text className="text-brand text-[11px] font-bold mt-0.5">
             第 {currentStep + 1}/{cookingSteps.length || 1} 步 ({Math.round(progressPercent)}%)
           </Text>
@@ -1055,7 +1097,7 @@ export default function CookingModeScreen() {
                     </View>
                     <View>
                       <Text className="text-[10px] font-bold text-copy-muted">
-                        {timerMode === "countdown" ? "倒计时" : "正计时"}
+                        {!timer.ready ? "正在恢复计时…" : timerMode === "countdown" && timerSeconds === 0 ? "倒计时已结束" : timerMode === "countdown" ? "倒计时" : "正计时"}
                       </Text>
                       <Text className="text-xl font-black text-brand-strong tracking-wider">
                         {formatTime(timerSeconds)}
@@ -1107,31 +1149,32 @@ export default function CookingModeScreen() {
               <View className="gap-3">
                 {cookingSteps.map((step, idx) => {
                   const isCurrent = idx === currentStep;
+                  const isCompleted = progress.completed.includes(idx);
                   return (
                     <TouchableOpacity
                       key={idx}
                       onPress={() => {
-                        setCurrentStep(idx);
+                        moveToStep(idx);
                         setViewMode("hero");
                       }}
                       className={`flex-row items-start p-4 rounded-2xl border ${
                         isCurrent
                           ? "bg-brand-soft border-brand"
-                          : step.completed
+                          : isCompleted
                           ? "bg-background-secondary border-transparent opacity-60"
                           : "bg-surface border-line"
                       }`}
                     >
                       <View
                         className={`w-7 h-7 rounded-full items-center justify-center mr-3 mt-0.5 ${
-                          step.completed
+                          isCompleted
                             ? "bg-brand-fill"
                             : isCurrent
                             ? "bg-highlight"
                             : "bg-background-secondary"
                         }`}
                       >
-                        {step.completed ? (
+                        {isCompleted ? (
                           <FontAwesome6 name="check" size={12} colorClassName="accent-on-brand" />
                         ) : (
                           <Text
@@ -1146,7 +1189,7 @@ export default function CookingModeScreen() {
                       <View className="flex-1">
                         <Text
                           className={`text-sm leading-6 font-bold ${
-                            step.completed
+                            isCompleted
                               ? "text-copy-muted line-through"
                               : isCurrent
                               ? "text-brand-strong"

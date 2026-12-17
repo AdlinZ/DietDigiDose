@@ -1144,6 +1144,48 @@ try {
     WHERE source_run_id=$1`, [operationsRunId])).rows[0]?.deleted, true);
   assert.deepEqual(await operationsService.undoActions(user.id, operationsRunId), { undone: 0 });
 
+  // A later receipt must not refresh the whole batch. A conflict on the older
+  // item must also roll back the newer item's already attempted undo.
+  for (const scenario of ["expired", "edited", "fresh"] as const) {
+    const runId = `postgres-batch-undo-${scenario}-${user.id}`;
+    await pool.query(`INSERT INTO agent_runs(id,user_id,session_id,modality,source,status,input_json,checkpoint_thread_id)
+      VALUES($1,$2,$1,'text','assistant','running','{}'::jsonb,$1)`, [runId, user.id]);
+    const proposals = [];
+    for (const [index, age] of [scenario === "expired" ? 11 : 2, 1].entries()) {
+      const id = `${runId}-${index}`;
+      const payload = { items: [{ name: `PG batch undo ${scenario} ${index}` }] };
+      await pool.query(`INSERT INTO agent_actions(id,run_id,user_id,action_type,risk_level,status,payload_json,idempotency_key,created_at)
+        VALUES($1,$2,$3,'add_shopping_items','low','proposed',$4,$1,NOW()-$5::integer*INTERVAL '1 minute')`,
+      [id, runId, user.id, payload, age]);
+      proposals.push({ id, actionType: "add_shopping_items" as const, riskLevel: "low" as const, summary: "分组撤销", payload });
+    }
+    await operationsService.executeActions(user.id, runId, proposals);
+    await pool.query("UPDATE agent_actions SET executed_at=created_at WHERE run_id=$1", [runId]);
+    const rows = async () => (await pool.query(`SELECT a.status, a.undone_at IS NOT NULL AS undone,
+        i.deleted_at IS NOT NULL AS deleted, i.version
+      FROM agent_actions a JOIN shopping_list_items i ON i.id=(a.result_json->'itemIds'->>0)
+      WHERE a.run_id=$1 ORDER BY a.created_at,a.id`, [runId])).rows;
+    if (scenario === "edited") {
+      await pool.query(`UPDATE shopping_list_items SET version=2
+        WHERE id=(SELECT result_json->'itemIds'->>0 FROM agent_actions WHERE id=$1)`, [proposals[0].id]);
+    }
+    const beforeUndo = await rows();
+    assert.deepEqual(beforeUndo, [scenario === "edited" ? 2 : 1, 1].map(version =>
+      ({ status: "executed", undone: false, deleted: false, version })));
+    if (scenario !== "fresh") {
+      await assert.rejects(operationsService.undoActions(user.id, runId), scenario === "expired" ? /过期/ : /发生变化/);
+      assert.deepEqual(await rows(), beforeUndo);
+    } else {
+      const results = await Promise.all([
+        operationsService.undoActions(user.id, runId),
+        operationsService.undoActions(user.id, runId),
+      ]);
+      assert.deepEqual(results.map(result => result.undone).sort(), [0, 2]);
+      assert.deepEqual(await rows(), [0, 1].map(() =>
+        ({ status: "undone", undone: true, deleted: true, version: 2 })));
+    }
+  }
+
   const groupedUndoRun = `postgres-grouped-undo-${user.id}`;
   await pool.query(`INSERT INTO agent_runs(id,user_id,session_id,modality,source,status,input_json,checkpoint_thread_id)
     VALUES($1,$2,$1,'text','assistant','running','{}'::jsonb,$1)`, [groupedUndoRun, user.id]);

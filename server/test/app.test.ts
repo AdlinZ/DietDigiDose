@@ -4747,6 +4747,26 @@ for (const intakeSource of ["manual", "image", "receipt", "shopping"] as const) 
     const recordId = (made.body as JsonObject).diet_record.id;
     assert.equal((await api(`/api/v1/diet-records/${recordId}?mode=undo_eating`,{ method: "DELETE",token: account.token })).response.status,200);
     assert.equal(((await adminGet("/api/v1/admin/core-loops")).body as JsonObject).verifiedLoops,0);
+    if (intakeSource === "manual") {
+      const post = (url: string, body: unknown) => api(`/api/v1${url}`, { method: "POST", token: account.token, body: JSON.stringify(body) });
+      const directPage = await post("/recommendations/recipes", { surface: "home", category: "闭环验收", pageSize: 10 });
+      const suggestion = directPage.body as JsonObject;
+      const started = await post("/recommendations/events", { surface: "home", requestId: suggestion.requestId, recipeId,
+        scoringVersion: suggestion.scoringVersion, eventType: "start", idempotencyKey: "direct-home-start-fixture-186" });
+      assert.equal(started.response.status,201);
+      const remaining = ((await api("/api/v1/inventory",{token: account.token})).body as JsonObject[]).find(row=>row.id===item.id);
+      assert(remaining);
+      const direct = { idempotency_key: "direct-home-production-fixture-186", recipe_id: recipeId,
+        recommendation_start_event_id: (started.body as JsonObject).eventId,
+        inventory_consumptions: [{ item_id: item.id, version: remaining.version, mode: "amount", amount_value: 1, unit: "piece" }],
+        production: { food_name: "直达验收成品", produced_servings: 1, eaten_servings: 1 } };
+      const saved = await post("/diet-records/cooking-completions", direct);
+      assert.equal(saved.response.status,201,JSON.stringify(saved.body));
+      assert.equal((await post("/diet-records/cooking-completions", direct)).response.status,200);
+      const after = (await adminGet("/api/v1/admin/core-loops?details=1")).body as JsonObject;
+      assert.equal(after.verifiedLoops,1);
+      assert.equal(after.evaluations.find((row: JsonObject) => row.productionId === (saved.body as JsonObject).prepared_meal.id).reason,"included");
+    }
     assert.equal((await adminGet("/api/v1/admin/core-loops?date=bad")).response.status,400);
   } finally {
     if (previousEnvironment === undefined) delete process.env.CORE_LOOP_ENVIRONMENT; else process.env.CORE_LOOP_ENVIRONMENT = previousEnvironment;

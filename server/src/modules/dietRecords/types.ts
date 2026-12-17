@@ -24,6 +24,7 @@ export type PreparedDietRecord = DietRecordInput & {
 export type CookingCompletionInput = {
   idempotency_key: string;
   recipe_id?: number | null;
+  recommendation_start_event_id?: string;
   inventory_item_ids: number[];
   inventory_consumptions: InventoryConsumption[];
   diet_record?: DietRecordInput;

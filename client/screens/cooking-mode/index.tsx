@@ -3,7 +3,7 @@ import { useIsFocused } from "@react-navigation/native";
 import { combineInventoryDeductions, ingredientConsumptionRequests, inventoryPreviewWarnings } from "@/utils/inventoryConsumptions";
 import { KitchenwareSafetyHints } from "@/screens/cooking-mode/KitchenwareSafetyHints";
 import { useCookingTimer } from "@/hooks/useCookingTimer";
-import { emptyCookingProgress, persistCookingProgress, readCookingProgress, type CookingProgress } from "@/utils/cookingProgress";
+import { emptyCookingProgress, persistCookingProgress, readCookingProgress, readCookingRecommendationStart, type CookingProgress, type CookingRecommendationStart } from "@/utils/cookingProgress";
 import { getPrivateStorageGeneration } from "@/utils/userStorage";
 import { exactStepSeconds } from "@/utils/cookingTimer";
 import { getStepActionTag } from "@/utils/cookingStepPresentation";
@@ -32,7 +32,7 @@ import FontAwesome6 from "@/components/ThemedFontAwesome6";
 import * as Haptics from "expo-haptics";
 import { useAuth, useAuthFetch } from "@/contexts/AuthContext";
 import { toLocalDateKey, toLocalTimeKey } from "@/utils/date";
-import { ApiError, aiApi, cookingQueueApi, dietApi, inventoryApi, recipesApi, waitForAgentRun, type Recipe } from "@/services/api";
+import { ApiError, aiApi, cookingQueueApi, dietApi, inventoryApi, recipesApi, recommendationsApi, waitForAgentRun, type Recipe } from "@/services/api";
 import { useVoiceRecorder } from "@/hooks/useVoiceRecorder";
 import { useRealtimeCookingVoice } from "@/hooks/useRealtimeCookingVoice";
 import { enqueueVoiceOutput, prefetchVoiceText, prewarmVoicePack, speakWithVoiceFallback, stopVoiceOutput, type VoiceSource } from "@/services/voicePackManager";
@@ -66,12 +66,16 @@ type CookingAgentRun = {
 export default function CookingModeScreen() {
   const focused = useIsFocused();
   const insets = useSafeAreaInsets();
-  const { recipeId, fromQueue, queueItemId, queueVersion } = useSafeSearchParams<{
+  const { recipeId, fromQueue, queueItemId, queueVersion, recommendationStart } = useSafeSearchParams<{
     recipeId: number;
     fromQueue?: boolean;
     queueItemId?: string;
     queueVersion?: number;
+    recommendationStart?: CookingRecommendationStart;
   }>();
+  const sourceRequest = recommendationStart?.requestId;
+  const sourceVersion = recommendationStart?.scoringVersion;
+  const sourceKey = recommendationStart?.key;
 
   const router = useSafeRouter();
   const authFetch = useAuthFetch();
@@ -100,6 +104,12 @@ export default function CookingModeScreen() {
   const taskKey = queueItemId ? `queue:${queueItemId}` : `recipe:${Number(recipeId)}`;
   const [progress, setProgress] = useState(emptyCookingProgress);
   const progressRef = useRef(progress);
+  const startedRecommendation = useRef<Promise<string | undefined> | null>(null);
+  const sendRecommendationStart = useCallback((id: number, source: CookingRecommendationStart) =>
+    recommendationsApi.event(authFetch, {
+      requestId: source.requestId, recipeId: id, scoringVersion: source.scoringVersion,
+      surface: "home", eventType: "start", idempotencyKey: source.key,
+    }).then(result => result.eventId).catch(() => undefined), [authFetch]);
   const [resumedStep, setResumedStep] = useState<number | null>(null);
   const [progressNotice, setProgressNotice] = useState("");
   const [progressStorage, setProgressStorage] = useState<{ generation: number; steps: string[] } | null>(null);
@@ -200,6 +210,7 @@ export default function CookingModeScreen() {
     let active = true;
     setRecipeLoading(true);
     progressRef.current = emptyCookingProgress();
+    startedRecommendation.current = null;
     setProgress(progressRef.current);
     setProgressStorage(null);
     setProgressNotice("");
@@ -234,6 +245,13 @@ export default function CookingModeScreen() {
         catch { storageReadFailed = true; }
       }
       if (!active) return;
+      if (user?.id && !queueItemId) {
+        const source = restored.recommendationStart ?? readCookingRecommendationStart({ requestId: sourceRequest, scoringVersion: sourceVersion, key: sourceKey });
+        if (source) {
+          restored = { ...restored, recommendationStart: source };
+          startedRecommendation.current = sendRecommendationStart(id, source);
+        }
+      }
       progressRef.current = restored;
       setProgress(restored);
       setProgressStorage(storageReadFailed ? null : { generation, steps });
@@ -261,7 +279,7 @@ export default function CookingModeScreen() {
       setRecipeError(error instanceof Error ? error.message : "菜谱读取失败");
     }).finally(() => { if (active) setRecipeLoading(false); });
     return () => { active = false; };
-  }, [recipeId, queueItemId, authFetch, voiceScopeKey, taskKey, user?.id]);
+  }, [recipeId, queueItemId, authFetch, voiceScopeKey, taskKey, user?.id, sourceRequest, sourceVersion, sourceKey, sendRecommendationStart]);
 
   // Speech preferences never mutate the task timer.
   useEffect(() => {
@@ -534,7 +552,7 @@ export default function CookingModeScreen() {
   const moveToStep = (step: number, completeCurrent = false) => {
     if (recipeLoading || loadedVoiceScopeKey !== voiceScopeKey || !cookingSteps[step]) return;
     const old = progressRef.current;
-    const next = { step, completed: completeCurrent && !old.completed.includes(old.step) ? [...old.completed, old.step] : old.completed };
+    const next = { ...old, step, completed: completeCurrent && !old.completed.includes(old.step) ? [...old.completed, old.step] : old.completed };
     progressRef.current = next;
     setProgress(next);
     setResumedStep(null);
@@ -645,8 +663,24 @@ export default function CookingModeScreen() {
           return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
         };
 
+        const source = progressRef.current.recommendationStart;
+        // Attribution is optional; telemetry latency must not block recording a meal.
+        let eventId: string | undefined;
+        if (!queueItemId && source) {
+          let deadline: ReturnType<typeof setTimeout> | undefined;
+          try {
+            eventId = await Promise.race([
+              (startedRecommendation.current ?? Promise.resolve(undefined))
+                .then(event => event ?? sendRecommendationStart(Number(recipeId), source)),
+              new Promise<undefined>(resolve => { deadline = setTimeout(resolve, 900); }),
+            ]);
+          } finally {
+            if (deadline !== undefined) clearTimeout(deadline);
+          }
+        }
         return {
           idempotency_key: `cook-${Crypto.randomUUID()}`,
+          ...(eventId ? { recommendation_start_event_id: eventId } : {}),
           recipe_id:
             Number.isInteger(Number(recipeId)) && Number(recipeId) > 0
               ? Number(recipeId)

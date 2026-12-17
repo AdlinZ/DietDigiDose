@@ -131,6 +131,7 @@ export const dietRecordCreateSchema = z.object({
 export const cookingCompletionSchema = z.object({
   idempotency_key: z.string().trim().min(16, "幂等键格式无效").max(200, "幂等键过长"),
   recipe_id: z.number().int().positive().nullable().optional(),
+  recommendation_start_event_id: z.string().uuid().optional(),
   inventory_item_ids: z.array(z.number().int().positive()).max(100).default([]),
   inventory_consumptions: z.array(inventoryConsumptionItemSchema).max(100).default([]),
   diet_record: dietRecordCreateSchema.optional(),

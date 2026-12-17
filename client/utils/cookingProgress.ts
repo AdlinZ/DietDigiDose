@@ -1,7 +1,16 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { getUserStorageKey, isPrivateStorageCurrent, removeUserPrivateStorage, writeUserPrivateStorage } from "@/utils/userStorage";
 
-export type CookingProgress = { step: number; completed: number[] };
+export type CookingRecommendationStart = { requestId: string; scoringVersion: string; key: string };
+export type CookingProgress = { step: number; completed: number[]; recommendationStart?: CookingRecommendationStart };
+
+export function readCookingRecommendationStart(value: unknown): CookingRecommendationStart | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { requestId, scoringVersion, key } = value as Partial<CookingRecommendationStart>;
+  return typeof requestId === "string" && requestId.length > 0 && requestId.length <= 100 &&
+    typeof scoringVersion === "string" && scoringVersion.length > 0 && scoringVersion.length <= 100 &&
+    typeof key === "string" && key.length >= 16 && key.length <= 100 ? { requestId, scoringVersion, key } : undefined;
+}
 export type DirectCookingResume = { recipeId: number; title: string; step: number; total: number };
 export const emptyCookingProgress = (): CookingProgress => ({ step: 0, completed: [] });
 
@@ -20,7 +29,8 @@ export async function readCookingProgress(task: string, userId: number, generati
     const validIndex = (index: unknown): index is number =>
       typeof index === "number" && Number.isInteger(index) && index >= 0 && index < steps.length;
     if (record?.version !== 1 || record.signature !== JSON.stringify(steps) || !validIndex(record.step)) return emptyCookingProgress();
-    return { step: record.step as number, completed: Array.isArray(record.completed) ? [...new Set<number>(record.completed.filter(validIndex))] : [] };
+    return { step: record.step as number, completed: Array.isArray(record.completed) ? [...new Set<number>(record.completed.filter(validIndex))] : [],
+      recommendationStart: readCookingRecommendationStart(record.recommendationStart) };
   } catch {
     return emptyCookingProgress();
   }
@@ -77,7 +87,8 @@ export function persistCookingProgress(task: string, userId: number, generation:
           const saved = JSON.parse(raw);
           if (saved?.version !== 1 || saved.signature !== signature) return false;
           if (Number.isInteger(saved.step) && saved.step >= 0 && saved.step < steps.length && Array.isArray(saved.completed)) {
-            next = { step: saved.step, completed: saved.completed };
+            next = { step: saved.step, completed: saved.completed,
+              recommendationStart: readCookingRecommendationStart(saved.recommendationStart) ?? progress.recommendationStart };
           }
         } catch { return false; }
       }

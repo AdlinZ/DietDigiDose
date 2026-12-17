@@ -7,6 +7,7 @@ import { mealEventIdentity, replayMealEvent } from "./mealEventIdentity.js";
 import { coreLoopEnvironment } from "../../services/coreLoopEnvironment.js";
 import { appendSqliteMaintenanceEvent } from "../planMaintenance/sqliteEventWriter.js";
 import { randomUUID } from "node:crypto";
+import { directRecommendationSelection } from "./directRecommendationSelection.js";
 import type { PreparedMealEventInput } from "@dietdigidose/contracts";
 import { assertSameQueuedProduction, formatPreparedMeal, mealConsumptionRecord, transitionMeal, roundServings, undoMealIntake, undoHouseholdMealIntake } from "./preparedMeals.js";
 import type Database from "better-sqlite3";
@@ -259,7 +260,15 @@ export class SqliteDietRecordsRepository implements DietRecordsRepository {
       allocations.reserve(userId, targets[0].planId, productionReservations(targets, production, id));
       meal.allocations = allocations.list(userId, id);
     }
-    const selectionEvidence = queueSnapshot ? (JSON.parse(queueSnapshot) as Record<string, unknown>).selectionEvidence ?? null : null;
+    const start = !production.queue_item_id && !production.plan_item_id && input.recommendation_start_event_id && input.recipe_id
+      ? this.database.prepare(`SELECT e.id,e.request_id,e.recipe_id,e.created_at,e.scoring_version,e.metadata_json
+        FROM recipe_recommendation_events e JOIN recipe_recommendation_requests r
+          ON r.id=e.request_id AND r.user_id=e.user_id AND r.surface='home' AND r.scoring_version=e.scoring_version
+        WHERE e.id=? AND e.user_id=? AND e.recipe_id=? AND e.event_type='start' AND e.surface='home'
+          AND NOT EXISTS (SELECT 1 FROM prepared_meals p WHERE p.user_id=e.user_id
+            AND json_extract(p.result_json,'$.selection_evidence.startEventId')=e.id)`)
+        .get(input.recommendation_start_event_id,userId,input.recipe_id) as Record<string, unknown> | undefined : undefined;
+    const selectionEvidence = queueSnapshot ? (JSON.parse(queueSnapshot) as Record<string, unknown>).selectionEvidence ?? null : directRecommendationSelection(start);
     const response = { metric_environment: coreLoopEnvironment(), selection_evidence: selectionEvidence, prepared_meal: meal, diet_record: record, consumed_inventory_item_ids: consumedIds, inventory_consumption_changes: changes, repeated: false };
     this.database.prepare("UPDATE prepared_meals SET result_json=? WHERE id=?").run(JSON.stringify(response), id);
     if (record) this.database.prepare("INSERT INTO prepared_meal_events(id,user_id,prepared_meal_id,idempotency_key,event_type,servings,recorded_at,diet_record_id,result_json) VALUES(?,?,?,?,'eat',?,?,?,?)")

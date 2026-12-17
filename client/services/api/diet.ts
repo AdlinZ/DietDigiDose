@@ -14,6 +14,7 @@ export const dietApi = {
   completeCooking: (apiFetch: ApiFetch, input: {
     idempotency_key: string;
     recipe_id?: number | null;
+    recommendation_start_event_id?: string;
     inventory_item_ids?: number[];
     inventory_consumptions?: Array<{
       item_id: number;

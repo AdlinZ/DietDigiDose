@@ -7,7 +7,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { ApiError, type Recipe } from "@/services/api";
 
 const mockRouter = { back: jest.fn(), push: jest.fn(), replace: jest.fn(), setParams: jest.fn() };
-let mockParams: { recipeId?: string; fromQueue?: boolean; queueItemId?: string; queueVersion?: number } = { recipeId: "10" };
+let mockParams: { recipeId?: string; fromQueue?: boolean; queueItemId?: string; queueVersion?: number; recommendationStart?: { requestId: string; scoringVersion: string; key: string } } = { recipeId: "10" };
 let mockUser: { id: number; username: string } | null = { id: 1, username: "测试大厨" };
 
 let mockSessionGeneration = 1;
@@ -17,11 +17,13 @@ const mockQueueList = jest.fn();
 const mockPreview = jest.fn();
 const mockInventory = jest.fn();
 const mockCompleteCooking = jest.fn();
+const mockRecommendationEvent = jest.fn();
 const mockVoiceCommand = jest.fn();
 const mockWaitForAgentRun = jest.fn();
 const mockVoiceRecorder = jest.fn();
 
 jest.mock("@/services/api", () => ({
+  recommendationsApi: { event: (...args: unknown[]) => mockRecommendationEvent(...args) },
   dietApi: { completeCooking: (...args: unknown[]) => mockCompleteCooking(...args) },
   recipesApi: { detail: (id: number) => mockRecipeDetail(id) },
   cookingQueueApi: { list: () => mockQueueList() },
@@ -218,6 +220,9 @@ describe("CookingModeScreen", () => {
     Platform.OS = "web";
     jest.useFakeTimers();
     jest.setSystemTime(100000);
+    const source = { requestId: "request-186", scoringVersion: "rules-fixture", key: "direct-home-test-event-key" };
+    mockParams = { recipeId: "10", recommendationStart: source };
+    mockRecommendationEvent.mockResolvedValue({ eventId: "19d62ef2-4030-44de-8261-af02142a5e09" });
     const reopen = async () => {
       if (tree) act(() => tree!.unmount());
       await act(async () => { tree = renderer.create(<CookingModeScreen />); });
@@ -227,7 +232,11 @@ describe("CookingModeScreen", () => {
       await pressButton("完成此步，下一步");
       await pressButton("按原方倒计时 1分钟");
       jest.setSystemTime(115000);
+      mockParams = { recipeId: "10" };
       await reopen();
+      expect(mockRecommendationEvent).toHaveBeenLastCalledWith(mockAuthFetch, {
+        requestId: source.requestId, recipeId: 10, scoringVersion: source.scoringVersion, idempotencyKey: source.key, eventType: "start", surface: "home",
+      });
       expect(extractText(tree!.root)).toContain("已恢复到第 2 步");
       expect(extractText(tree!.root)).toContain("00:45");
       expect(mockCompleteCooking).not.toHaveBeenCalled();
@@ -255,6 +264,9 @@ describe("CookingModeScreen", () => {
       await pressButton("完成烹饪!");
       await pressButton("保存制作，不扣原料");
       expect(mockCompleteCooking).toHaveBeenCalledTimes(1);
+      expect(mockCompleteCooking).toHaveBeenCalledWith(mockAuthFetch, expect.objectContaining({
+        recommendation_start_event_id: "19d62ef2-4030-44de-8261-af02142a5e09",
+      }));
       await reopen();
       expect(extractText(tree!.root)).toContain("1/3 步");
       expect(extractText(tree!.root)).not.toContain("已恢复到第");

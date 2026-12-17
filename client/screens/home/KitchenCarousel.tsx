@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { randomUUID } from "expo-crypto";
 import { Image, ScrollView, Text, TouchableOpacity, View, useWindowDimensions } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { songti } from "@/utils/typography";
@@ -100,7 +101,12 @@ export function KitchenCarousel({ recipes, recommendations, queue, directResume,
             } else {
               if (suggestion && recommendations) logInteraction(suggestion, recommendations, "view", authFetch);
               if (start && queued) router.push("/cooking-queue", { highlightRecipeId: recipe.id });
-              else if (start && ready) router.push("/cooking-mode", { recipeId: recipe.id });
+              else if (start && ready) router.push("/cooking-mode", {
+                recipeId: recipe.id,
+                ...(suggestion && recommendations?.scoringVersion ? { recommendationStart: {
+                  requestId: recommendations.requestId, scoringVersion: recommendations.scoringVersion, key: `home-direct-${randomUUID()}`,
+                } } : {}),
+              });
               else router.push("/recipe-detail", { id: recipe.id, recommendationRequestId: recommendations?.requestId });
             }
           };

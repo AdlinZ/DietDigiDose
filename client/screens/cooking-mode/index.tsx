@@ -307,6 +307,11 @@ export default function CookingModeScreen() {
       progressRef.current = restored;
       setProgress(restored);
       setProgressStorage(storageReadFailed ? null : { generation, steps });
+      if (user?.id && !queueItemId && !storageReadFailed) {
+        void persistCookingProgress(taskKey, user.id, generation, steps, restored, latestRecipe.title, true).catch(() => {
+          if (active) setProgressNotice("本机进度保存失败，可在此页继续做饭。");
+        });
+      }
       if (storageReadFailed) setProgressNotice("上次进度暂时读不到，本次只保留在当前页面。");
       if (restored.step > 0 || restored.completed.length) setResumedStep(restored.step + 1);
       setLoadedVoiceScopeKey(voiceScopeKey);
@@ -604,7 +609,7 @@ export default function CookingModeScreen() {
     setProgress(next);
     setResumedStep(null);
     if (!user?.id || !progressStorage) return;
-    void persistCookingProgress(taskKey, user.id, progressStorage.generation, progressStorage.steps, next)
+    void persistCookingProgress(taskKey, user.id, progressStorage.generation, progressStorage.steps, next, title)
       .then(saved => { if (saved && isVoiceScopeCurrent()) setProgressNotice(""); })
       .catch(() => { if (isVoiceScopeCurrent()) setProgressNotice("进度保存失败。请切换步骤后重试，或记下当前步骤。"); });
   };

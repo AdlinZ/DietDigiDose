@@ -39,6 +39,12 @@ export class PostgresRecommendationsRepository implements RecommendationsReposit
   async favoriteRecipeIds(userId: number) { return (await this.pool.query("SELECT recipe_id FROM recipe_favorites WHERE user_id = $1", [userId])).rows.map((row) => Number(row.recipe_id)); }
   async recentRecipeIds(userId: number) { return (await this.pool.query(`SELECT DISTINCT recipe_id FROM cooking_queue_items
     WHERE user_id = $1 AND status = 'completed' AND updated_at >= CURRENT_TIMESTAMP - INTERVAL '30 days'`, [userId])).rows.map((row) => Number(row.recipe_id)); }
+  async consumedRecipeIdsOn(userId: number, date: string) {
+    return (await this.pool.query(`SELECT DISTINCT m.recipe_id FROM diet_records d
+      JOIN prepared_meal_events e ON e.diet_record_id = d.id AND e.user_id = d.user_id AND e.event_type = 'eat'
+      JOIN prepared_meals m ON m.id = e.prepared_meal_id AND m.user_id = d.user_id
+      WHERE d.user_id = $1 AND d.recorded_at = $2 AND m.recipe_id IS NOT NULL`, [userId, date])).rows.map(row => Number(row.recipe_id));
+  }
   async preferenceOutcomes(userId: number) {
     const [production,events] = await Promise.all([
       this.pool.query("SELECT id,recipe_id,food_name,produced_servings,remaining_servings,updated_at,produced_at,reported_cooking_minutes FROM prepared_meals WHERE user_id=$1 AND produced_at>=CURRENT_TIMESTAMP-INTERVAL '30 days'",[userId]),

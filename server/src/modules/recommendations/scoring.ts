@@ -7,7 +7,7 @@ import { recipeDemands } from "./quantities.js";
 import { buildFefoConsumptionPreviewFromCandidates } from "../../services/inventoryQuantity.js";
 import type { RecommendationDataset, RecommendationInput, Row } from "./types.js";
 
-export const RECIPE_SCORING_VERSION = "rules-2026-10-01.4";
+export const RECIPE_SCORING_VERSION = "rules-2026-12-17.1";
 export const RECIPE_CANDIDATE_VERSION = "sql-public-v1";
 export const RECOMMENDATION_WEIGHTS = Object.freeze({
   inventoryCoverage: 35, expiringUse: 20, missingPenalty: 20, timeFit: 15, nutritionFit: 10,
@@ -129,6 +129,7 @@ function hardConflict(recipe: Row, ingredients: Array<{ name: string }>, dataset
 export function scoreRecipeRecommendations(dataset: RecommendationDataset,
   input: Omit<RecommendationInput, "cursor" | "pageSize">, timeBudget: number | null, today: string) {
   dataset = { ...dataset, inventory: unexpiredInventory(dataset.inventory, today) };
+  const eatenToday = new Set(input.surface === "home" && !input.search ? dataset.eatenTodayIds ?? [] : []);
   const favorites = new Set(dataset.favoriteIds); const recent = new Set(dataset.recentIds); const skipped = new Set(dataset.skippedIds.filter(id => !favorites.has(id) || dataset.explicitDislikedIds?.includes(id)));
   const ownedTools = dataset.kitchenware.map((item) => String(item.name));
   const targetCalories = Number(dataset.profile.nutrition.calories_kcal || dataset.dailyCaloriesTarget || 2000);
@@ -186,6 +187,7 @@ export function scoreRecipeRecommendations(dataset: RecommendationDataset,
       + (favorites.has(Number(recipe.id)) ? RECOMMENDATION_WEIGHTS.favorite : 0) - (recent.has(Number(recipe.id)) ? RECOMMENDATION_WEIGHTS.recentRepeatPenalty : 0)
       - (skipped.has(Number(recipe.id)) ? RECOMMENDATION_WEIGHTS.skipPenalty : 0) - dislikedPenalty) * 100) / 100;
     const reasons: string[] = [];
+    if (eatenToday.has(Number(recipe.id))) reasons.push("今天已记录食用，优先推荐其他菜");
     if (skipped.has(Number(recipe.id))) reasons.push(dataset.explicitDislikedIds?.includes(Number(recipe.id)) ? "按你明确设置的不喜欢降低排序" : "近30天多次明确表示长期不喜欢，暂时降低排序；不会排除菜谱");
     if (expiring.length) reasons.push(`可优先使用 ${expiring.slice(0, 2).map((item) => item.name).join("、")} 等临期食材`);
     if (coverage > 0) reasons.push(`已知用量覆盖 ${Math.round(coverage * 100)}%，${matched.length} 项原料数量足够`);
@@ -211,8 +213,9 @@ export function scoreRecipeRecommendations(dataset: RecommendationDataset,
         itemId: Number(deduction.item_id), itemVersion: Number(deduction.version), amount: Number(deduction.amount_value), unit: String(deduction.unit),
       }))) }, inventoryCoverage: Math.round(coverage * 100), matchedIngredients: matched, expiringIngredients: expiring,
         missingIngredients: missing, uncertainIngredients: uncertain, nameMatchedIngredients: nameMatched, timeBudgetMinutes: timeBudget, estimatedTimeMinutes: knownTime, cookingSchedule: schedule, nutritionFit: Math.round(nutritionFit * 100),
-        favorite: favorites.has(Number(recipe.id)), recentRepeat: recent.has(Number(recipe.id)), skippedRecently: skipped.has(Number(recipe.id)) },
+        favorite: favorites.has(Number(recipe.id)), recentRepeat: recent.has(Number(recipe.id)) || eatenToday.has(Number(recipe.id)), skippedRecently: skipped.has(Number(recipe.id)) },
       reasons: reasons.slice(0, 3), dataUpdatedAt, degraded }];
-  }).sort((a, b) => b.score - a.score || a.recipeId - b.recipeId);
+  }).sort((a, b) => Number(eatenToday.has(a.recipeId)) - Number(eatenToday.has(b.recipeId)) ||
+    b.score - a.score || a.recipeId - b.recipeId);
   return { results, dataUpdatedAt, timeBudget, profile: dataset.profile };
 }

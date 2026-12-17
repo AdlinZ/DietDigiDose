@@ -38,6 +38,13 @@ export class SqliteRecommendationsRepository implements RecommendationsRepositor
     .all(userId) as Array<{ recipe_id: number }>).map((row) => row.recipe_id); }
   async recentRecipeIds(userId: number) { return (this.database.prepare(`SELECT DISTINCT recipe_id FROM cooking_queue_items
     WHERE user_id = ? AND status = 'completed' AND updated_at >= datetime('now', '-30 day')`).all(userId) as Array<{ recipe_id: number }>).map((row) => row.recipe_id); }
+  async consumedRecipeIdsOn(userId: number, date: string) {
+    const rows = this.database.prepare(`SELECT DISTINCT m.recipe_id FROM diet_records d
+      JOIN prepared_meal_events e ON e.diet_record_id = d.id AND e.user_id = d.user_id AND e.event_type = 'eat'
+      JOIN prepared_meals m ON m.id = e.prepared_meal_id AND m.user_id = d.user_id
+      WHERE d.user_id = ? AND d.recorded_at = ? AND m.recipe_id IS NOT NULL`).all(userId, date) as Array<{ recipe_id: number }>;
+    return rows.map(row => row.recipe_id);
+  }
   async preferenceOutcomes(userId: number) {
     const production = this.database.prepare("SELECT id,recipe_id,food_name,produced_servings,remaining_servings,updated_at,produced_at,reported_cooking_minutes FROM prepared_meals WHERE user_id=? AND produced_at>=datetime('now','-30 day')").all(userId) as Row[];
     const events = this.database.prepare(`SELECT e.id,e.event_type,e.servings,e.created_at,e.diet_record_id,m.recipe_id,m.food_name,c.id AS correction_id,c.mode AS correction_mode,c.created_at AS corrected_at

@@ -12,6 +12,8 @@ import { useHealthSummary } from "@/hooks/useHealthSummary";
 import { useSafeRouter } from "@/hooks/useSafeRouter";
 import { useAppThemeColors } from "@/hooks/useAppThemeColors";
 import { toLocalDateKey } from "@/utils/date";
+import { readLatestDirectCooking, type DirectCookingResume } from "@/utils/cookingProgress";
+import { getPrivateStorageGeneration } from "@/utils/userStorage";
 import { InventorySummary } from "./InventorySummary";
 import { useHomeData } from "./useHomeData";
 import { KitchenShortcuts } from "./KitchenShortcuts";
@@ -25,7 +27,18 @@ export default function HomeScreen() {
 
 function KitchenToday() {
   const router = useSafeRouter();
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, user } = useAuth();
+  const userId = user?.id;
+  const [directResume, setDirectResume] = useState<DirectCookingResume | null>(null);
+  useFocusEffect(useCallback(() => {
+    let active = true;
+    if (isAuthenticated && userId) {
+      void readLatestDirectCooking(userId, getPrivateStorageGeneration(userId))
+        .then(value => { if (active) setDirectResume(value); })
+        .catch(() => { if (active) setDirectResume(null); });
+    }
+    return () => { active = false; };
+  }, [isAuthenticated, userId]));
   const authFetch = useAuthFetch();
   const health = useHealthSummary();
   const { bottom } = useSafeAreaInsets();
@@ -61,7 +74,7 @@ function KitchenToday() {
               <Text className="text-sm text-ink">{error} · 点击重试</Text>
             </TouchableOpacity>
           )}
-          <KitchenCarousel recipes={recipes} recommendations={recommendations} queue={queue} servings={health.profile?.kitchen_constraints?.servings}
+          <KitchenCarousel recipes={recipes} recommendations={recommendations} queue={queue} directResume={isAuthenticated ? directResume : null} servings={health.profile?.kitchen_constraints?.servings}
             loading={loading} failed={failures.includes("菜谱")} retry={refresh} />
           <View className={fontScale > 1.3 ? "mt-4 gap-3" : "mt-4 flex-row gap-3"}>
             <KitchenNote

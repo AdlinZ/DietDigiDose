@@ -35,6 +35,7 @@ export type RecommendationDataset = {
   recipes: Row[];
   favoriteIds: number[];
   recentIds: number[];
+  eatenTodayIds?: number[];
   skippedIds: number[];
   explicitDislikedIds?: number[];
   diet: { calories: number; protein: number };

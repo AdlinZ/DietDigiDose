@@ -25,7 +25,12 @@ jest.mock("@/hooks/useSafeRouter", () => ({ useSafeRouter: () => ({ push: mockPu
 jest.mock("@/hooks/useHealthSummary", () => ({ useHealthSummary: () => ({ targetCalories: 2000, targetLabel: "参考目标" }) }));
 jest.mock("expo-router", () => ({ useFocusEffect: (callback: () => void) => require("react").useEffect(callback, [callback]) }));
 jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) }));
-jest.mock("@react-native-async-storage/async-storage", () => ({ getItem: async () => null }));
+const mockLocalRows: Array<[string, string]> = [];
+jest.mock("@react-native-async-storage/async-storage", () => ({
+  getItem: async () => null,
+  getAllKeys: async () => mockLocalRows.map(([key]) => key),
+  multiGet: async (keys: string[]) => mockLocalRows.filter(([key]) => keys.includes(key)),
+}));
 jest.mock("@/components/Screen", () => ({ Screen: ({ children }: { children: React.ReactNode }) => children }));
 jest.mock("@expo/vector-icons", () => ({ Ionicons: "Icon" }));
 jest.mock("@/hooks/useAppThemeColors", () => ({ useAppThemeColors: () => ({}) }));
@@ -203,5 +208,29 @@ test("kitchen starts with five section tabs and no second title row", async () =
     expect(mockNavigate).toHaveBeenLastCalledWith("/inventory", { segment: "recipes" });
   } finally {
     act(() => tree.unmount());
+  }
+});
+
+test("direct cooking can resume from home even after the recipe leaves recommendations", async () => {
+  mockPush.mockClear();
+  const row = (title: string, touchedAt: number) => JSON.stringify({ version: 1, signature: JSON.stringify(["备料", "下锅", "出锅"]),
+    step: 1, completed: [0], title, touchedAt });
+  mockLocalRows.push(["cooking-progress:recipe:42:user:1", row("本机正在做的汤", 100)],
+    ["cooking-progress:recipe:99:user:2", row("其他账号的汤", 200)],
+    ["cooking-progress:queue:not-direct:user:1", row("不是直接开做的汤", 300)]);
+  let tree!: renderer.ReactTestRenderer;
+  try {
+    await act(async () => { tree = renderer.create(<HomeScreen />); });
+    const labels = tree.root.findAllByType(Text).map(node => React.Children.toArray(node.props.children).join(""));
+    expect(labels).toContain("本机正在做的汤");
+    expect(labels).toContain("第 2 / 3 步");
+    expect(labels).not.toContain("其他账号的汤");
+    const [button] = tree.root.findAllByType(TouchableOpacity).filter(node =>
+      node.props.accessibilityLabel === "继续做饭" && node.findAllByType(Text).some(label => label.props.children === "继续做饭"));
+    act(() => button.props.onPress());
+    expect(mockPush).toHaveBeenCalledWith("/cooking-mode", { recipeId: 42 });
+  } finally {
+    mockLocalRows.length = 0;
+    if (tree) act(() => tree.unmount());
   }
 });

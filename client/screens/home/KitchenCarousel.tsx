@@ -7,6 +7,7 @@ import { useSafeRouter } from "@/hooks/useSafeRouter";
 import { useAuthFetch } from "@/contexts/AuthContext";
 import { recommendationsApi, type CookingQueueItem, type RecipeRecommendationItem, type RecipeRecommendationPage } from "@/services/api";
 import { resolveMediaUrl } from "@/utils/mediaUrl";
+import type { DirectCookingResume } from "@/utils/cookingProgress";
 import { getRecommendationPeriod } from "./recommendations";
 import type { Recipe } from "./types";
 
@@ -15,6 +16,7 @@ type Props = {
   recipes: Recipe[];
   recommendations?: RecipeRecommendationPage<Recipe>;
   queue: CookingQueueItem[];
+  directResume?: DirectCookingResume | null;
   servings?: number | null;
   loading: boolean;
   failed: boolean;
@@ -37,7 +39,7 @@ function mealLabel() {
   return period === "晚间" ? "今晚推荐" : `${period}推荐`;
 }
 
-export function KitchenCarousel({ recipes, recommendations, queue, servings, loading, failed, retry }: Props) {
+export function KitchenCarousel({ recipes, recommendations, queue, directResume, servings, loading, failed, retry }: Props) {
   const router = useSafeRouter();
   const authFetch = useAuthFetch();
   const { width, fontScale } = useWindowDimensions();
@@ -46,13 +48,16 @@ export function KitchenCarousel({ recipes, recommendations, queue, servings, loa
   const [position, setPosition] = useState({ key: "", page: 0 });
   const scroll = useRef<ScrollView>(null);
   const current = queue.find(item => item.status === "cooking" && item.recipeAvailable);
-  const suggestions = recipes.filter(recipe => recipe.id !== current?.recipeId).slice(0, current ? 3 : 4);
-  const cards: { recipe?: Recipe; cooking?: CookingQueueItem }[] = [
-    ...(current ? [{ recipe: undefined, cooking: current }] : []),
-    ...suggestions.map(recipe => ({ recipe, cooking: undefined })),
+  const localResume = directResume?.recipeId === current?.recipeId ? null : directResume;
+  const resumeCount = Number(Boolean(current)) + Number(Boolean(localResume));
+  const suggestions = recipes.filter(recipe => recipe.id !== current?.recipeId && recipe.id !== localResume?.recipeId).slice(0, 4 - resumeCount);
+  const cards: { recipe?: Recipe; cooking?: CookingQueueItem; direct?: DirectCookingResume }[] = [
+    ...(current ? [{ cooking: current }] : []),
+    ...(localResume ? [{ direct: localResume }] : []),
+    ...suggestions.map(recipe => ({ recipe })),
   ];
   if (!cards.length) cards.push({});
-  const identity = [size, current?.id, ...suggestions.map(recipe => recipe.id)].join(",");
+  const identity = [size, current?.id, localResume?.recipeId, ...suggestions.map(recipe => recipe.id)].join(",");
   const page = position.key === identity ? position.page : 0;
   const visible = cards[page]?.recipe;
   const item = recommendations?.items.find(entry => entry.recipeId === visible?.id);
@@ -69,24 +74,26 @@ export function KitchenCarousel({ recipes, recommendations, queue, servings, loa
           const next = Math.min(cards.length - 1, Math.max(0, Math.round(event.nativeEvent.contentOffset.x / size)));
           if (next !== page) setPosition({ key: identity, page: next });
         }}>
-        {cards.map(({ recipe, cooking }) => {
+        {cards.map(({ recipe, cooking, direct }) => {
           const suggestion = recommendations?.items.find(entry => entry.recipeId === recipe?.id);
           const queued = queue.find(entry => entry.recipeId === recipe?.id);
           const { label: status, ready } = ingredientStatus(suggestion);
-          const title = cooking?.title ?? recipe?.title ?? (loading ? "正在找菜谱…" : "这顿吃什么？");
+          const title = cooking?.title ?? direct?.title ?? recipe?.title ?? (loading ? "正在找菜谱…" : "这顿吃什么？");
           const time = cooking?.cookTime ?? (suggestion?.features?.estimatedTimeMinutes || recipe?.cook_time);
           const portions = cooking?.plannedServings ?? (suggestion && servings ? servings : recipe?.serving_size);
-          const meta = [
+          const meta = direct ? `第 ${direct.step + 1} / ${direct.total} 步` : [
             time && time > 0 ? `约 ${time} 分钟` : null,
             portions && portions > 0 ? `${portions} 人份` : null,
           ].filter(Boolean).join(compact ? " · " : "   ·   ");
-          const action = cooking ? "继续做饭" : queued ? "查看队列" : recipe ? (ready ? "开始做饭" : "看做法")
+          const action = cooking || direct ? "继续做饭" : queued ? "查看队列" : recipe ? (ready ? "开始做饭" : "看做法")
             : failed ? "重新加载" : "找菜谱";
-          const uri = cooking?.imageUrl ?? recipe?.image_url;
-          const intro = !cooking && !recipe;
+          const uri = cooking?.imageUrl ?? recipe?.image_url ?? (direct ? recipes.find(entry => entry.id === direct.recipeId)?.image_url : undefined);
+          const intro = !cooking && !direct && !recipe;
           const open = (start: boolean) => {
             if (cooking) {
               router.push("/cooking-mode", { recipeId: cooking.recipeId, queueItemId: cooking.id, queueVersion: cooking.version, fromQueue: true });
+            } else if (direct) {
+              router.push("/cooking-mode", { recipeId: direct.recipeId });
             } else if (!recipe) {
               if (failed) retry();
               else router.navigate("/inventory", { segment: "recipes" });
@@ -98,13 +105,13 @@ export function KitchenCarousel({ recipes, recommendations, queue, servings, loa
             }
           };
           return (
-            <View key={cooking?.id ?? recipe?.id ?? "empty"} style={{ width: size }} className="grow overflow-hidden rounded-[22px] bg-[#123f26]">
-              <TouchableOpacity accessibilityRole="button" accessibilityLabel={intro || cooking ? action : `查看${title}做法`}
+            <View key={cooking?.id ?? (direct ? `resume-${direct.recipeId}` : recipe?.id ?? "empty")} style={{ width: size }} className="grow overflow-hidden rounded-[22px] bg-[#123f26]">
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel={intro || cooking || direct ? action : `查看${title}做法`}
                 onPress={() => open(false)} activeOpacity={0.94} style={{ height: Math.min(224, size * 0.385) }}>
                 {intro ? <Image source={require("@/assets/images/kitchen-intro.webp")} className="h-full w-full" resizeMode="cover" />
                   : <RecipeCover uri={uri ? resolveMediaUrl(uri) : null} className="h-full w-full" placeholderClassName="h-full w-full" />}
                 <Text className="absolute left-3 top-3 rounded-lg bg-[#123f26e8] px-3 py-1.5 text-xs font-bold text-white">
-                  {cooking ? "正在做饭" : intro ? "厨房灵感" : mealLabel()}
+                  {cooking || direct ? "正在做饭" : intro ? "厨房灵感" : mealLabel()}
                 </Text>
                 {intro && <Text className="absolute bottom-2 right-3 rounded-lg bg-black/50 px-2 py-1 text-xs text-white">AI 示意图</Text>}
               </TouchableOpacity>
@@ -115,7 +122,7 @@ export function KitchenCarousel({ recipes, recommendations, queue, servings, loa
                   {!!meta && <Text className={compact ? "text-xs text-[#f7ebd0]" : "text-sm text-[#f7ebd0]"}>{meta}</Text>}
                   <View className="flex-row items-center gap-1">
                     {ready && <Ionicons name="checkmark-circle" color="#dbe9c7" size={15} />}
-                    <Text className="flex-1 text-[13px] text-[#dbe9c7]">{cooking ? "继续队列中的这道菜" : recipe ? status
+                    <Text className="flex-1 text-[13px] text-[#dbe9c7]">{cooking ? "继续队列中的这道菜" : direct ? "已保留本机进度" : recipe ? status
                       : failed ? "菜谱暂时无法加载" : "用家里的食材找道菜"}</Text>
                   </View>
                 </View>
@@ -132,7 +139,7 @@ export function KitchenCarousel({ recipes, recommendations, queue, servings, loa
       {cards.length > 1 && (
         <View className="absolute right-3 top-3 flex-row rounded-full bg-black/50 px-1">
           {cards.map((card, index) => (
-            <TouchableOpacity key={index} accessibilityRole="button" accessibilityLabel={`切换到${card.cooking?.title ?? card.recipe?.title}`}
+            <TouchableOpacity key={index} accessibilityRole="button" accessibilityLabel={`切换到${card.cooking?.title ?? card.direct?.title ?? card.recipe?.title}`}
               accessibilityState={{ selected: page === index }}
               onPress={() => scroll.current?.scrollTo({ x: index * size, animated: true })}
               className="h-7 w-6 items-center justify-center" hitSlop={{ top: 8, bottom: 8 }}>

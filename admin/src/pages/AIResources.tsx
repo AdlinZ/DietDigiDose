@@ -83,7 +83,7 @@ export default function AIResources({ page }: { page: 'providers' | 'services' }
     if (!saved?.lifecycle?.pending || dirty || busy.current || needsReload) return;
     if (action === 'publish' && !window.confirm(`发布草稿版本 ${saved.revision}？影响服务：${saved.lifecycle.changedServices.join('、') || '无绑定变化'}；旧配置/策略字段：${saved.lifecycle.changedSettings.join('、') || '无'}。后续请求使用新配置，在途请求保持原版本。`)) return;
     setTesting(action === 'test');
-    if (action === 'discard' && !window.confirm('放弃整份已保存草稿（包括旧配置与策略），恢复为已发布配置？')) return;
+    if (action === 'discard' && !window.confirm('放弃整份已保存草稿（包括参数与策略），恢复为已发布配置？')) return;
     busy.current = true; setSaving(true); setError(''); setNotice(''); reads.current.cancel();
     const owner = lifecycle.current.generation;
     try {
@@ -91,7 +91,7 @@ export default function AIResources({ page }: { page: 'providers' | 'services' }
       const result = await draftAction(action, saved.revision, actionController.current.signal, service);
       if (owner !== lifecycle.current.generation) return;
       setSaved(result); setDraft(writableConfiguration(result));
-      setNotice(action === 'test' ? service ? `草稿版本 ${saved.revision} · ${service} 文本连接探针${result.lifecycle?.test?.success ? '成功' : '失败'}；不证明视觉、ASR、工具或生产能力。` : `草稿版本 ${saved.revision} 配置校验通过；未调用供应商，不代表生产能力可用。` : action === 'discard' ? '已放弃草稿，已发布配置未改变。' : '发布成功，后续请求使用新配置。');
+      setNotice(action === 'test' ? service === 'vision' ? `草稿版本 ${saved.revision} · 合成图片识别探针${result.lifecycle?.test?.success ? '成功' : '失败'}；不代表菜品或小票识别准确率。` : service ? `草稿版本 ${saved.revision} · ${service} 文本连接探针${result.lifecycle?.test?.success ? '成功' : '失败'}；不证明视觉、ASR、工具或生产能力。` : `草稿版本 ${saved.revision} 配置校验通过；未调用供应商，不代表生产能力可用。` : action === 'discard' ? '已放弃草稿，已发布配置未改变。' : '发布成功，后续请求使用新配置。');
     } catch {
       if (owner === lifecycle.current.generation) { setNeedsReload(true); setError('操作未确认，请重新读取核对版本及发布状态；不会自动重试。'); }
     } finally { if (owner === lifecycle.current.generation) { busy.current = false; setSaving(false); setTesting(false); } }
@@ -99,10 +99,10 @@ export default function AIResources({ page }: { page: 'providers' | 'services' }
   function updateResource(index: number, resource: Resource) { if (draft) setDraft({ ...draft, resources: draft.resources.map((r, i) => i === index ? resource : r) }); }
   return <div className="ai-resources">
     <PageHeader title={page === 'providers' ? '服务提供商' : '业务服务'} description="统一资源与业务绑定 · v1 配置" actions={<button className="admin-button" disabled={saving || loading} onClick={() => void load()}>重新读取</button>} />
-    <div className="ai-note">保存仅更新草稿。“校验草稿配置”不调用供应商；服务连接探针使用指定草稿版本的完整绑定发送文本请求，可能产生费用，但不证明视觉 / ASR 等生产能力。测试通过后可确认影响并发布。</div>
+    <div className="ai-note">保存仅更新草稿。“校验草稿配置”不调用供应商；视觉探针发送一张合成色条图并核对结果；其他连接探针只发文本。探针可能产生费用，通过也不代表生产识别准确率。测试通过后可确认影响并发布。</div>
     {loading && <p role="status">正在读取配置…</p>}{error && <p role="alert" className="admin-error">{error}</p>}{notice && <p role="status">{notice}</p>}
     {saved && draft && <form onSubmit={e => { e.preventDefault(); void save(); }}>
-      <p className="admin-muted">版本 {saved.revision} · {saved.lifecycle?.pending ? '草稿待发布' : '已发布 / 沿用旧配置'} · 已发布资源版本 {saved.lifecycle?.publishedRevision ?? saved.revision} · {saved.lifecycle?.test?.revision === saved.revision ? `${saved.lifecycle.test.scope === 'connection-probe' ? `${saved.lifecycle.test.service} 文本连接探针` : '配置校验'}${saved.lifecycle.test.success ? '通过' : '失败'}（非生产能力验证）` : '本版本未测试'} · {dirty ? '有未保存修改' : '与读取结果一致'}</p>
+      <p className="admin-muted">版本 {saved.revision} · {saved.lifecycle?.pending ? '草稿待发布' : '已发布 / 沿用旧配置'} · 已发布资源版本 {saved.lifecycle?.publishedRevision ?? saved.revision} · {saved.lifecycle?.test?.revision === saved.revision ? `${saved.lifecycle.test.scope === 'vision-probe' ? '合成图片识别探针' : saved.lifecycle.test.scope === 'connection-probe' ? `${saved.lifecycle.test.service} 文本连接探针` : '配置校验'}${saved.lifecycle.test.success ? '通过' : '失败'}（非生产能力验证）` : '本版本未测试'} · {dirty ? '有未保存修改' : '与读取结果一致'}</p>
       {saved.lifecycle && <div className="ai-note">发布影响：{saved.lifecycle.changedServices.join('、') || '无服务绑定变化'}；旧配置/策略字段：{saved.lifecycle.changedSettings.join('、') || '无'}。{saved.lifecycle.conflict && '发布基线已变更，禁止发布；请重新核对配置。'}</div>}
       <fieldset disabled={saving || loading || needsReload}>
         {page === 'providers' ? <>
@@ -116,7 +116,7 @@ export default function AIResources({ page }: { page: 'providers' | 'services' }
           }}>新增连接</button>}>
             {draft.resources.map((r, index) => <article className="ai-resource-card" key={r.id}>
               <div className="ai-card-heading"><h3>{r.name || '新连接'} <small>{r.id}</small></h3><span className="ai-status">{r.kind === 'legacy' ? '旧配置引用' : '未验证'}</span></div>
-              {r.kind === 'legacy' ? <p>保留 {labels[r.scope]} 的原地址、密钥及环境变量优先级。可在「旧配置与策略」维护。</p> : <>
+              {r.kind === 'legacy' ? <p>保留 {labels[r.scope]} 的原地址、密钥及环境变量优先级。可在「参数与策略」维护。</p> : <>
                 <div className="ai-target"><label>连接名称<input required maxLength={100} value={r.name} onChange={e => updateResource(index, { ...r, name: e.target.value })} /></label><label>连接协议<select value={r.protocol} onChange={() => {}}>{r.kind === 'tool' ? <option value="deepseek-tools">DeepSeek tools</option> : <option value="openai-compatible">OpenAI compatible</option>}</select></label></div>
                 <label>API 地址<input required readOnly={r.kind === 'tool'} type="url" placeholder="https://provider.example/v1" value={r.baseUrl} onChange={e => updateResource(index, { ...r, baseUrl: e.target.value })} /></label>
                 <div className="ai-target"><label>密钥操作<select value={r.credential?.action || 'keep'} onChange={e => updateResource(index, { ...r, credential: e.target.value === 'replace' ? { action: 'replace', value: '' } : { action: e.target.value as 'keep' | 'clear' } })}><option value="keep">保留已有密钥（新连接为空）</option><option value="replace">替换密钥</option><option value="clear">明确清空密钥</option></select></label>
@@ -137,7 +137,7 @@ export default function AIResources({ page }: { page: 'providers' | 'services' }
             const binding = draft.services[service.id], effective = saved.effective[service.id];
             return <article className="ai-resource-card" key={service.id}><div className="ai-card-heading"><h3>{labels[service.id]} <small>{service.id}</small></h3><span>{labels[service.capability]}</span></div>
               <p className="admin-muted">输入：{service.input} → 输出：{service.output}</p>
-              <button type="button" className="admin-button" disabled={dirty || !saved.lifecycle?.pending} onClick={() => { if (window.confirm(`使用已保存草稿版本 ${saved.revision} 的 ${service.id} 完整绑定发送文本连接探针？可能产生供应商费用，不验证媒体或生产能力。`)) void actOnDraft('test', service.id); }}>测试 {labels[service.id]} 草稿连接</button>
+              <button type="button" className="admin-button" disabled={dirty || !saved.lifecycle?.pending} onClick={() => { if (window.confirm(`使用已保存草稿版本 ${saved.revision} 的 ${service.id} 完整绑定发送${service.id === "vision" ? "合成图片（不含用户数据）" : "文本连接探针"}？可能产生供应商费用，不代表生产能力可用。`)) void actOnDraft('test', service.id); }}>测试 {labels[service.id]} {service.id === "vision" ? "草稿识图" : "草稿连接"}</button>
               <label>绑定方式<select value={'inherit' in binding ? 'inherit' : 'override'} onChange={e => setDraft({ ...draft, services: { ...draft.services, [service.id]: e.target.value === 'inherit' ? { inherit: true } : { resourceId: effective.resourceId, model: effective.model } } })}><option value="inherit">继承{service.capability === 'chat' && service.id !== 'chat' ? '对话服务（保留旧角色模型覆盖）' : '能力默认配置'}</option><option value="override">独立覆盖</option></select></label>
               {!('inherit' in binding) && <TargetFields value={binding} capability={service.capability} resources={draft.resources} onChange={target => setDraft({ ...draft, services: { ...draft.services, [service.id]: target } })} />}
               {saved.lifecycle?.publishedEffective?.[service.id] && <div className="ai-effective"><strong>已发布配置</strong><p>{saved.lifecycle.publishedEffective[service.id].model} / {saved.lifecycle.publishedEffective[service.id].baseUrl} · 密钥{saved.lifecycle.publishedEffective[service.id].hasApiKey ? '已配置' : '未配置'}</p></div>}

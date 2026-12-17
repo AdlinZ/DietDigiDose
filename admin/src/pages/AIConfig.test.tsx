@@ -188,3 +188,20 @@ it.each(['high', 'max'])('keeps unsupported saved effort %s visible and allows c
   await act(async () => saveButton().click());
   expect(put.mock.calls[0][1]).toEqual({ draftRevision: 3, runtimePolicy: { ...savedPolicy, main: { ...savedPolicy.main, thinking: 'default' } } });
 });
+
+
+it('saves visual and cloud speech settings to the same draft without changing bindings', async () => {
+  put.mockResolvedValue({ data: {} }); await mount();
+  const tool = [...host.querySelectorAll('label')].find(label => label.textContent?.startsWith('云端朗读模型'))!.querySelector('input')!;
+  const threshold = [...host.querySelectorAll('label')].find(label => label.textContent?.startsWith('拍照记餐置信度门槛'))!.querySelector('input')!;
+  await act(async () => {
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    set.call(tool, 'fixture-tts'); tool.dispatchEvent(new Event('input', { bubbles: true }));
+    set.call(threshold, '0.78'); threshold.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => saveButton().click());
+  expect(put.mock.calls[0][1]).toEqual({ draftRevision: 3, taskPolicy: {
+    ttsModel: 'fixture-tts', mealPhotoMinConfidence: 0.78, mealPhotoOutput: 'estimate',
+    mealPhotoGuidance: '', receiptGuidance: '', inventoryPhotoGuidance: '', chatPhotoGuidance: '',
+  } });
+});

@@ -205,3 +205,12 @@ it('sends a versioned service probe, labels its limited scope, and cancels pendi
   vi.mocked(api.post).mockImplementation((_url, _body, config) => new Promise((_resolve, reject) => { config?.signal?.addEventListener?.('abort', () => reject(Error('cancelled'))); }));
   await click('测试 对话 草稿连接'); await click('取消测试'); expect(host.textContent).toContain('操作未确认');
 });
+
+it('distinguishes synthetic image verification from text connectivity', async () => {
+  const data = draftFixture(); get.mockResolvedValue({ data }); await mount('services');
+  vi.mocked(api.post).mockResolvedValue({ data: { ...data, lifecycle: { ...data.lifecycle, test: { revision: 3, scope: 'vision-probe', service: 'vision', success: true } } } });
+  await click('测试 图像分析 草稿识图');
+  expect(api.post).toHaveBeenLastCalledWith('/admin/ai-config/resources/test', { revision: 3, service: 'vision' }, { signal: expect.any(AbortSignal), timeout: 25_000 });
+  expect(host.textContent).toContain('合成图片识别探针成功');
+  expect(host.textContent).toContain('不代表菜品或小票识别准确率');
+});

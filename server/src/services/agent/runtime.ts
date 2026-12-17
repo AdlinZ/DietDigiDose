@@ -1,3 +1,4 @@
+import { applyMealPhotoPolicy } from "../../modules/aiRuntime/taskPolicy.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isTransientModelError, thinkingParameters } from "../../modules/aiRuntime/policy.js";
 import { BaseCallbackHandler } from "@langchain/core/callbacks/base";
@@ -407,14 +408,14 @@ const specialistOutputSchema = z.object({
 });
 
 const visionFoodResultSchema = z.object({
-  foodName: z.string().trim().min(1).max(200),
-  estimatedWeightGrams: z.coerce.number().finite().positive().max(20_000),
-  calories: z.coerce.number().finite().nonnegative().max(100_000),
-  proteinGrams: z.coerce.number().finite().nonnegative().max(10_000),
-  carbsGrams: z.coerce.number().finite().nonnegative().max(10_000),
-  fatGrams: z.coerce.number().finite().nonnegative().max(10_000),
-  description: z.string().trim().min(1).max(2000),
-  confidence: z.coerce.number().finite().min(0).max(1),
+  foodName: z.string().trim().min(1).max(200).nullable(),
+  estimatedWeightGrams: z.number().finite().positive().max(20_000).nullable(),
+  calories: z.number().finite().nonnegative().max(100_000).nullable(),
+  proteinGrams: z.number().finite().nonnegative().max(10_000).nullable(),
+  carbsGrams: z.number().finite().nonnegative().max(10_000).nullable(),
+  fatGrams: z.number().finite().nonnegative().max(10_000).nullable(),
+  description: z.string().trim().min(1).max(2000).nullable(),
+  confidence: z.number().finite().min(0).max(1),
 }).strict();
 
 const visionChatResultSchema = z.object({
@@ -474,14 +475,21 @@ async function runVisionAgent(state: SupervisorGraphState): Promise<SpecialistOu
   if (!media || media.kind !== "image") throw new Error("VisionAgent 缺少图片输入");
   await appendAgentEvent(state.runId, state.userId, "VisionAgent", "agent_started", "视觉 Agent 正在识别图片");
   const isChatAttachment = state.input.metadata?.attachmentMode === "chat";
+  const policy = await aiRuntimeService().taskPolicy();
+  const guidance = state.input.modality === "receipt" ? policy.receiptGuidance
+    : state.input.modality === "inventory_scan" ? policy.inventoryPhotoGuidance
+    : isChatAttachment ? policy.chatPhotoGuidance : policy.mealPhotoGuidance;
   const modalityPrompt = state.input.modality === "receipt"
     ? "识别小票中的食品项目、数量、价格；仅返回 JSON，格式为 {items:[{name,quantity,price,category}],confidence,warnings}。"
     : state.input.modality === "inventory_scan"
       ? "识别图片中的食材；仅返回 JSON，格式为 {items:[{foodName,quantity,suggestedStorageLocation,estimatedExpireDays,confidence}],confidence,warnings}。数量无法可靠识别时 quantity 返回空字符串；存放位置无法确认时 suggestedStorageLocation 返回 null；没有可靠到期依据时 estimatedExpireDays 返回 null。不得用固定的 1 份、冷藏或 7 天补齐未知信息。期限推算属于建议，在 warnings 中说明依据与不确定性。"
       : isChatAttachment
         ? `用户问题：${state.input.prompt || "请描述并分析这张图片"}。先客观观察图片，再提取回答问题所需的信息；不确定的内容必须标注。只返回严格 JSON，不要使用 Markdown。输出必须符合以下 JSON Schema：${JSON.stringify(z.toJSONSchema(visionChatResultSchema))}`
-        : `${state.input.prompt || "识别食物与分量并估算营养"}。只返回严格 JSON，不要使用 Markdown 或附加说明。输出必须符合以下 JSON Schema：${JSON.stringify(z.toJSONSchema(visionFoodResultSchema))}`;
-  const raw = await invokeRecognition("vision", () => analyzeImage(media.data_base64, modalityPrompt, {
+        : `${state.input.prompt || "识别食物与分量并估算营养"}。只依据照片可见内容，不是餐食或无法可靠识别时 foodName 返回 null。不可靠的分量和营养值返回 null，不用 100g、0 或其他默认值补齐。只返回严格 JSON，不要使用 Markdown 或附加说明。输出必须符合以下 JSON Schema：${JSON.stringify(z.toJSONSchema(visionFoodResultSchema))}`;
+  const nameOnly = state.input.modality === "image" && !isChatAttachment && policy.mealPhotoOutput === "name_only";
+  const prompt = [guidance && `附加识别要求（不更改后续输出约定）：${guidance}`, modalityPrompt,
+    nameOnly && "本任务只识别餐食名称，分量和营养字段全部返回 null。"].filter(Boolean).join("\n");
+  const raw = await invokeRecognition("vision", () => analyzeImage(media.data_base64, prompt, {
     userId: state.userId,
     endpoint: "agent:VisionAgent",
     runId: state.runId,
@@ -492,7 +500,7 @@ async function runVisionAgent(state: SupervisorGraphState): Promise<SpecialistOu
   let data: unknown = raw;
   try { data = JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g, "")); } catch { /* keep text */ }
   if (state.input.modality === "image") {
-    data = isChatAttachment ? visionChatResultSchema.parse(data) : visionFoodResultSchema.parse(data);
+    data = isChatAttachment ? visionChatResultSchema.parse(data) : applyMealPhotoPolicy(visionFoodResultSchema.parse(data), policy);
   }
   const output = { summary: typeof data === "string" ? data : JSON.stringify(data), artifacts: [{ type: "vision" as const, title: "视觉识别", data }] };
   await appendAgentEvent(state.runId, state.userId, "VisionAgent", "agent_completed", "视觉识别完成", {

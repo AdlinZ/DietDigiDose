@@ -1,3 +1,4 @@
+import { taskPolicySchema } from "../modules/aiRuntime/taskPolicy.js";
 import { runtimePolicySchema } from "../modules/aiRuntime/policy.js";
 import { recipeMinutesSchema } from "../utils/recipeMinutes.js";
 import { accountPasswordSchema, kitchenwareAttributesSchema } from "@dietdigidose/contracts";
@@ -699,6 +700,7 @@ const optionalUrlSchema = z.string().trim().max(2000).optional().refine(
 export const adminAIConfigSchema = z.object({
   draftRevision: z.number().int().nonnegative(),
   runtimePolicy: runtimePolicySchema.optional(),
+  taskPolicy: taskPolicySchema.optional(),
   apiKey: z.string().trim().max(1000).optional(),
   baseUrl: optionalUrlSchema,
   model: z.string().trim().max(200).optional(),

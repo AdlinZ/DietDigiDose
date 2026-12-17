@@ -21,7 +21,7 @@ export interface ResourceUpdate {
 export type ToolEffective = { status: 'disabled' | 'unconfigured' | 'unverified'; resourceId?: string; baseUrl?: string; source?: string; reason?: string; hasApiKey?: boolean };
 export interface ResourceConfiguration extends ResourceUpdate {
   lifecycle?: { pending: boolean; publishedRevision: number; conflict: boolean;
-    test: { revision: number; scope: 'configuration-validation' | 'connection-probe'; success: boolean; service?: ServiceId; latencyMs?: number } | null;
+    test: { revision: number; scope: 'configuration-validation' | 'connection-probe' | 'vision-probe'; success: boolean; service?: ServiceId; latencyMs?: number } | null;
     publishedEffective?: Record<ServiceId, { model: string; baseUrl: string; hasApiKey: boolean }>;
     changedServices: string[]; changedSettings: string[] };
   migrated: boolean;

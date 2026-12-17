@@ -1,3 +1,4 @@
+import { MEAL_PHOTO_UNCLEAR, readMealPhotoEstimate } from "@/utils/mealPhotoEstimate";
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import {
   View,
@@ -337,22 +338,24 @@ export default function DietRecordScreen() {
       }
 
       setAiAnalyzing(true);
-      const json = await aiApi.visionFood<{ data?: Record<string, number | string>; rawText?: string; run: { id: string; status: string; artifacts?: Array<{ type: string; data: unknown }>; reply?: string; error?: { message?: string } } }>(authFetch, asset.base64);
+      const json = await aiApi.visionFood<{ data?: unknown; run: { id: string; status: string; artifacts?: Array<{ type: string; data: unknown }>; reply?: string; error?: { message?: string } } }>(authFetch, asset.base64);
       if (!isCurrent()) return;
       const run = await waitForAgentRun(authFetch, json.run);
       if (!isCurrent()) return;
-      const data = json.data || run.artifacts?.find((artifact) => artifact.type === "vision")?.data as Record<string, number | string> | undefined;
-      if (data) {
-          if (data.foodName) setFoodName(String(data.foodName));
-          if (data.estimatedWeightGrams) setAmount(`${data.estimatedWeightGrams}g`);
-          setCalories(data.calories == null ? "" : String(data.calories));
-          setProtein(data.proteinGrams == null ? "" : String(data.proteinGrams));
-          setCarbs(data.carbsGrams == null ? "" : String(data.carbsGrams));
-          setFat(data.fatGrams == null ? "" : String(data.fatGrams));
-          Alert.alert("AI 识别成功", `已自动识别【${data.foodName || "餐食"}】并估算营养成分！`);
-      } else if (json.rawText || run.reply) {
-        Alert.alert("AI 识别提示", json.rawText || run.reply);
+      const estimate = run.status === "completed"
+        ? readMealPhotoEstimate(run.artifacts?.find((artifact) => artifact.type === "vision")?.data ?? json.data)
+        : null;
+      if (!estimate) {
+        Alert.alert("未能识别餐食", MEAL_PHOTO_UNCLEAR);
+        return;
       }
+      setFoodName(estimate.foodName);
+      setAmount(estimate.estimatedWeightGrams === null ? "" : `${estimate.estimatedWeightGrams}g`);
+      setCalories(estimate.calories === null ? "" : String(estimate.calories));
+      setProtein(estimate.proteinGrams === null ? "" : String(estimate.proteinGrams));
+      setCarbs(estimate.carbsGrams === null ? "" : String(estimate.carbsGrams));
+      setFat(estimate.fatGrams === null ? "" : String(estimate.fatGrams));
+      Alert.alert("请核对识别结果", estimate.nameOnly ? "本次只识别菜名，份量和营养可手动补充。" : "照片只能估算；没有识别的数值留空，不会自动保存。");
     } catch (e: any) {
       if (isCurrent()) Alert.alert("错误", e.message || "识图出现异常");
     } finally {

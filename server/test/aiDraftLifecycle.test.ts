@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { applyMealPhotoPolicy, TASK_POLICY_KEY } from '../src/modules/aiRuntime/taskPolicy.js';
 import { test } from 'node:test';
 import Database from 'better-sqlite3';
 import { AIRuntimeService } from '../src/modules/aiRuntime/service.js';
@@ -149,5 +150,29 @@ test('accepted request snapshots survive a later publication, while newly accept
     });
     const next = await service.captureConfigurationSnapshot();
     await next(async () => assert.equal((await service.config()).chat.apiKey, 'synthetic-secret'));
+  } finally { db.close(); }
+});
+
+
+test('publishes vision and TTS policy together and pins the earlier settings during a run', async () => {
+  const { db, service } = setup();
+  try {
+    const previous = await service.taskPolicy();
+    const run = await service.captureConfigurationSnapshot();
+    const next = { ...previous, ttsModel: 'demo-speech', mealPhotoMinConfidence: 0.8,
+      mealPhotoOutput: 'name_only', receiptGuidance: '按票面逐行识别' };
+    await assert.rejects(service.saveValidatedSettings([{ key: TASK_POLICY_KEY,
+      value: JSON.stringify({ ...next, mealPhotoMinConfidence: 1.1 }) }], await service.draftSettings(), 0), /配置无效/);
+    await service.saveValidatedSettings([{ key: TASK_POLICY_KEY, value: JSON.stringify(next) }], await service.draftSettings(), 0);
+    assert.deepEqual(await service.taskPolicy(), previous);
+    assert.deepEqual(await service.taskPolicy(await service.draftSettings()), next);
+    await publish(service, 1);
+    assert.deepEqual(await run(() => service.taskPolicy()), previous);
+    const effective = await service.taskPolicy();
+    assert.deepEqual(effective, next);
+    assert.deepEqual(applyMealPhotoPolicy({ foodName: '番茄', calories: 42 }, effective), {
+      foodName: '番茄', calories: null, estimatedWeightGrams: null, proteinGrams: null, carbsGrams: null, fatGrams: null,
+      minimumConfidence: 0.8, outputMode: 'name_only',
+    });
   } finally { db.close(); }
 });

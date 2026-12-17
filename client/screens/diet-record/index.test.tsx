@@ -288,7 +288,7 @@ test("prefilling a historical date keeps the meal form and local calendar label"
 
 test("photo nutrition replaces a preset with actual zero, decimals and unknown values", async () => {
   mockPick.mockResolvedValue({ canceled: false, assets: [{ uri: "water.jpg", base64: "image" }] });
-  mockVision.mockResolvedValue({ data: { foodName: "识别饮品", calories: 0, proteinGrams: null, carbsGrams: 0.04 }, run: { id: "photo", status: "completed" } });
+  mockVision.mockResolvedValue({ data: { foodName: "识别饮品", confidence: 0.97, calories: 0, proteinGrams: null, carbsGrams: 0.04 }, run: { id: "photo", status: "completed" } });
   mockWait.mockResolvedValue({ id: "photo", status: "completed" });
   const tree = await renderScreen();
   await act(async () => { press(tree, "记录一餐"); });
@@ -296,7 +296,23 @@ test("photo nutrition replaces a preset with actual zero, decimals and unknown v
   await act(async () => { press(tree, "AI 智能拍照识菜"); });
   await act(async () => { press(tree, "保存这餐"); });
   expect(mockCreate.mock.calls[0][1]).toMatchObject({
-    food_name: "识别饮品", calories: 0, protein: null, carbs: 0.04, fat: null,
+    food_name: "识别饮品", amount: "", calories: 0, protein: null, carbs: 0.04, fat: null,
   });
+  act(() => tree.unmount());
+});
+
+test("unreliable meal photo leaves a manually entered meal intact and does not save", async () => {
+  mockPick.mockResolvedValue({ canceled: false, assets: [{ uri: "unclear.jpg", base64: "image" }] });
+  const run = { id: "unclear", status: "completed", artifacts: [{ type: "vision", data: { foodName: "模糊餐食", confidence: 0.24, calories: 0 } }] };
+  mockVision.mockResolvedValue({ run });
+  mockWait.mockResolvedValue(run);
+  const tree = await renderScreen();
+  await act(async () => { press(tree, "记录一餐"); });
+  await act(async () => { press(tree, "水煮蛋"); });
+  await act(async () => { press(tree, "AI 智能拍照识菜"); });
+  expect(tree.root.findAllByType(TextInput).some(node => node.props.value === "水煮蛋")).toBe(true);
+  expect(tree.root.findAllByType(TextInput).some(node => node.props.value === "模糊餐食")).toBe(false);
+  expect(Alert.alert).toHaveBeenCalledWith("未能识别餐食", expect.stringContaining("手动记录"));
+  expect(mockCreate).not.toHaveBeenCalled();
   act(() => tree.unmount());
 });

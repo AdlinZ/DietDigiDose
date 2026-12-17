@@ -1,6 +1,8 @@
 import { serviceIds, type ServiceId } from "../../modules/aiRuntime/resources.js";
 import { testAIConnection } from "../../services/aiService.js";
 import { AIResourceConflictError, AIResourceValidationError } from "../../modules/aiRuntime/service.js";
+import { testVisionConnection } from "../../modules/aiRuntime/visionProbe.js";
+import { TASK_POLICY_KEY } from "../../modules/aiRuntime/taskPolicy.js";
 import { thinkingParameters } from "../../modules/aiRuntime/policy.js";
 import { Router } from "express";
 import { aiRuntimeService } from "../../modules/aiRuntime/runtime.js";
@@ -47,8 +49,8 @@ export function createAdminAIConfigRouter() {
       res.on("close", cancel);
       try {
         const service = aiRuntimeService();
-        const result = action === "test" ? await service.testDraft(req.body.revision, req.body.service ? { service: req.body.service as ServiceId, signal: controller.signal, run: config => testAIConnection({ ...config, signal: controller.signal }) } : undefined) : action === "discard" ? await service.discardDraft(req.body.revision) : await service.publishDraft(req.body.revision);
-        await auditAdminAction(req, { action: `ai_resources.${action}`, resourceType: "ai_config", resourceId: "global", summary: action === "test" ? "校验 AI 草稿（不验证供应商能力）" : action === "discard" ? "放弃 AI 草稿" : "发布 AI 配置" });
+        const result = action === "test" ? await service.testDraft(req.body.revision, req.body.service ? { service: req.body.service as ServiceId, signal: controller.signal, run: (config, visionPolicy) => req.body.service === "vision" ? testVisionConnection(config, visionPolicy, controller.signal) : testAIConnection({ ...config, signal: controller.signal }) } : undefined) : action === "discard" ? await service.discardDraft(req.body.revision) : await service.publishDraft(req.body.revision);
+        await auditAdminAction(req, { action: `ai_resources.${action}`, resourceType: "ai_config", resourceId: "global", summary: action === "test" ? (req.body.service === "vision" ? "探测草稿视觉服务（合成图片）" : req.body.service ? "探测草稿服务（文本连接）" : "校验 AI 草稿配置") : action === "discard" ? "放弃 AI 草稿" : "发布 AI 配置" });
         res.json(result);
       } catch (error) {
         res.status(error instanceof AIResourceConflictError ? 409 : error instanceof AIResourceValidationError ? 400 : 500)
@@ -87,6 +89,7 @@ export function createAdminAIConfigRouter() {
         visionModel: config.visionModel,
         asrModel: config.asrModel,
         runtimePolicy: await aiRuntimeService().runtimePolicy(settings),
+        taskPolicy: await aiRuntimeService().taskPolicy(settings),
         effectiveModels: [
           { role: "主助手", model: supervisor.model, source: "有效业务服务配置", baseUrl: supervisor.baseUrl },
           { role: "规划", model: nutrition.model, source: "有效业务服务配置", baseUrl: nutrition.baseUrl },
@@ -145,7 +148,7 @@ export function createAdminAIConfigRouter() {
         chatApiKey, chatBaseUrl, chatModel,
         visionApiKey, visionBaseUrl,
         asrApiKey, asrBaseUrl,
-        systemPrompt,
+        systemPrompt, taskPolicy,
       } = req.body;
 
       const entries: Array<{ key: string; value: string }> = [];
@@ -163,6 +166,7 @@ export function createAdminAIConfigRouter() {
       }
       add("AI_VISION_API_KEY", visionApiKey); add("AI_VISION_BASE_URL", visionBaseUrl);
       add("AI_ASR_API_KEY", asrApiKey); add("AI_ASR_BASE_URL", asrBaseUrl); add("AI_SYSTEM_PROMPT", systemPrompt);
+      if (taskPolicy !== undefined) entries.push({ key: TASK_POLICY_KEY, value: JSON.stringify(taskPolicy) });
       const current = await aiRuntimeService().draftSettings();
       {
         const merged = { ...current, ...Object.fromEntries(entries.map((entry) => [entry.key, entry.value])) };
@@ -175,7 +179,7 @@ export function createAdminAIConfigRouter() {
         thinkingParameters(effective.chat.baseUrl, effective.chat.model, policy.main);
         thinkingParameters(effective.vision.baseUrl, effective.vision.model, policy.vision);
         if (policy.asr.thinking !== "default" || policy.asr.thinkingBudget !== undefined) throw new Error("语音转写不支持思考策略，请选择提供商默认");
-        entries.push({ key: "AI_RUNTIME_POLICY", value: JSON.stringify(policy) });
+        if (req.body.runtimePolicy !== undefined) entries.push({ key: "AI_RUNTIME_POLICY", value: JSON.stringify(policy) });
       }
       await aiRuntimeService().saveValidatedSettings(entries, current, req.body.draftRevision);
 
@@ -196,6 +200,7 @@ export function createAdminAIConfigRouter() {
             recipeModelChanged: recipeModel !== undefined,
             operationsModelChanged: operationsModel !== undefined,
             systemPromptChanged: systemPrompt !== undefined,
+            taskPolicyChanged: taskPolicy !== undefined,
           },
         });
       }

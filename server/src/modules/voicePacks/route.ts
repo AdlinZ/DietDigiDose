@@ -28,8 +28,9 @@ export function createVoicePacksRouter(service: VoicePacksService) {
       const configuredBase = String(process.env.TTS_BASE_URL || "").trim().replace(/\/$/, ""); const configuredKey = String(process.env.TTS_API_KEY || "").trim();
       const chat = await aiRuntimeService().legacyChatConfig(); const baseUrl = configuredBase || chat.baseUrl; const apiKey = configuredKey || chat.apiKey;
       if (!apiKey || !safeHttpsUrl(baseUrl)) return sendError(res, 503, "云端语音暂不可用", "TTS_NOT_CONFIGURED");
+      const taskPolicy = await aiRuntimeService().taskPolicy();
       const response = await fetchWithTimeout(`${baseUrl}/audio/speech`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify({ model: process.env.TTS_MODEL || "gpt-4o-mini-tts", voice: selected?.provider_voice || process.env.TTS_VOICE || "alloy", input: text, response_format: "mp3" }) }, 30_000);
+        body: JSON.stringify({ model: taskPolicy.ttsModel || process.env.TTS_MODEL || "gpt-4o-mini-tts", voice: selected?.provider_voice || process.env.TTS_VOICE || "alloy", input: text, response_format: "mp3" }) }, 30_000);
       if (!response.ok) return sendError(res, 502, "云端语音生成失败", "TTS_UPSTREAM_FAILED");
       const bytes = Buffer.from(await response.arrayBuffer()); if (!bytes.length || bytes.length > 8_000_000) return sendError(res, 502, "云端语音响应无效", "TTS_INVALID_RESPONSE");
       return res.json({ audioBase64: bytes.toString("base64"), mimeType: "audio/mpeg", source: "server", userId: req.userId });

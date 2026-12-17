@@ -96,6 +96,10 @@ export default function AIConfig() {
   const [asrBaseUrl, setAsrBaseUrl] = useState("");
   const [asrModel, setAsrModel] = useState("FunAudioLLM/SenseVoiceSmall");
 
+  const taskPolicyDefaults = { ttsModel: "", mealPhotoMinConfidence: 0.65, mealPhotoOutput: "estimate",
+    mealPhotoGuidance: "", receiptGuidance: "", inventoryPhotoGuidance: "", chatPhotoGuidance: "" };
+  const [taskPolicy, setTaskPolicy] = useState({ ...taskPolicyDefaults, mealPhotoMinConfidence: "0.65" });
+
   // 人设提示词
   const [systemPrompt, setSystemPrompt] = useState("");
   const [isSystemPromptCustomized, setIsSystemPromptCustomized] = useState(false);
@@ -128,7 +132,9 @@ export default function AIConfig() {
       draftRevision.current = data.draftRevision;
       const fields = data.editable;
       const displayedModel = fields.chatModel || fields.model || '';
-      initial.current = { ...fields, model: displayedModel, chatModel: displayedModel, runtimePolicy: data.runtimePolicy };
+      const loadedTaskPolicy = { ...taskPolicyDefaults, ...data.taskPolicy };
+      initial.current = { ...fields, model: displayedModel, chatModel: displayedModel, runtimePolicy: data.runtimePolicy, taskPolicy: loadedTaskPolicy };
+      setTaskPolicy({ ...loadedTaskPolicy, mealPhotoMinConfidence: String(loadedTaskPolicy.mealPhotoMinConfidence) });
       setEffectiveModels(data.effectiveModels || []);
       setApiKey(''); setChatApiKey(''); setVisionApiKey(''); setAsrApiKey('');
       setBaseUrl(fields.baseUrl); setModel(displayedModel); setVisionModel(fields.visionModel); setAsrModel(fields.asrModel);
@@ -178,9 +184,13 @@ export default function AIConfig() {
 
   const handleSave = async () => {
     if (saveBusy.current || loadError || needsReload) return;
+    const threshold = Number(taskPolicy.mealPhotoMinConfidence);
+    if (!taskPolicy.mealPhotoMinConfidence.trim() || !Number.isFinite(threshold) || threshold < 0 || threshold > 1) {
+      setStatusMsg("拍照记餐置信度门槛需在 0 到 1 之间。"); return;
+    }
     const patch = legacyConfigPatch({ baseUrl, model, chatModel: model, visionModel, asrModel,
       supervisorModel, nutritionModel, recipeModel, operationsModel, chatBaseUrl, visionBaseUrl, asrBaseUrl,
-      systemPrompt, runtimePolicy }, initial.current, { apiKey, chatApiKey, visionApiKey, asrApiKey }, clearKeys);
+      systemPrompt, runtimePolicy, taskPolicy: { ...taskPolicy, mealPhotoMinConfidence: threshold } }, initial.current, { apiKey, chatApiKey, visionApiKey, asrApiKey }, clearKeys);
     if (!Object.keys(patch).length) { setStatusMsg('没有需要保存的修改。'); return; }
     if (clearKeys.length && !window.confirm("确定清除所选数据库密钥覆盖？已有全局或环境凭据仍按旧配置规则回退。")) return;
     saveBusy.current = true;
@@ -192,7 +202,6 @@ export default function AIConfig() {
       await fetchConfig();
       if (owner !== lifecycle.current) return;
       setStatusMsg("草稿已保存，请到业务服务页测试并发布。");
-      setIsSystemPromptCustomized(true);
       setTimeout(() => setStatusMsg(""), 4000);
     } catch {
       if (owner !== lifecycle.current) return;
@@ -234,7 +243,7 @@ export default function AIConfig() {
       <div className={rowClass}>
         <div>
           <h2 className="text-2xl font-bold text-text-main flex items-center gap-2">
-            <Bot className="text-primary" size={28} /> 旧配置与策略
+            <Bot className="text-primary" size={28} /> 参数与策略
           </h2>
           <p className="text-sm text-text-muted mt-1">
             兼容入口：保留原配置、角色模型、提示词与调用预算。新连接和业务绑定请使用「服务提供商」「业务服务」。保存仅更新草稿，请到业务服务页测试并发布。
@@ -357,6 +366,38 @@ export default function AIConfig() {
             </div>
           ))}
           <div className="grid grid-cols-3 gap-2">{(["deadlineMs", "maxModelCalls", "maxToolCalls"] as const).map((field) => <label key={field} className="text-xs">{{ deadlineMs: "整轮截止时间（毫秒）", maxModelCalls: "总模型调用上限", maxToolCalls: "工具调用上限" }[field]}<input type="number" value={runtimePolicy[field]} onChange={(event) => setRuntimePolicy((value) => ({ ...value, [field]: Number(event.target.value) }))} className={policyInputClass} /></label>)}</div>
+        </section>
+
+        <section className="space-y-3 rounded-xl border border-line p-4">
+          <h3 className={sectionTitleClass}>视觉识别与云端朗读</h3>
+          <p className={mutedClass}>餐食、小票和食材共用「业务服务」的视觉模型。这里的设置随 AI 草稿发布，不改变本地音色或自动写入的安全规则。</p>
+          <div className={modelGridClass}>
+            <label className={modelLabelClass}>云端朗读模型
+              <input className={modelInputClass} maxLength={200} placeholder="留空沿用服务端默认" value={taskPolicy.ttsModel}
+                onChange={event => setTaskPolicy(value => ({ ...value, ttsModel: event.target.value }))} />
+            </label>
+            <label className={modelLabelClass}>拍照记餐置信度门槛（0 到 1）
+              <input className={modelInputClass} type="number" min="0" max="1" step="0.01" value={taskPolicy.mealPhotoMinConfidence}
+                onChange={event => setTaskPolicy(value => ({ ...value, mealPhotoMinConfidence: event.target.value }))} />
+            </label>
+            <label className={modelLabelClass}>拍照记餐结果
+              <select className={modelInputClass} value={taskPolicy.mealPhotoOutput}
+                onChange={event => setTaskPolicy(value => ({ ...value, mealPhotoOutput: event.target.value }))}>
+                <option value="estimate">菜名及可识别的估算</option>
+                <option value="name_only">仅菜名，不估算营养或份量</option>
+              </select>
+            </label>
+          </div>
+          <p className={mutedClass}>额外识别提示留空即使用内置提示；不会替换系统要求的结果结构。</p>
+          <div className={modelGridClass}>
+            {([
+              ["mealPhotoGuidance", "餐食照片补充提示"], ["receiptGuidance", "小票补充提示"],
+              ["inventoryPhotoGuidance", "食材照片补充提示"], ["chatPhotoGuidance", "对话图片补充提示"],
+            ] as const).map(([field, label]) => <label key={field} className={modelLabelClass}>{label}
+              <textarea className={modelInputClass} rows={3} maxLength={3000} value={taskPolicy[field]}
+                onChange={event => setTaskPolicy(value => ({ ...value, [field]: event.target.value }))} />
+            </label>)}
+          </div>
         </section>
 
         {/* 2. Supervisor Runtime 模型 */}

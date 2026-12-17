@@ -12,6 +12,6 @@ export async function saveResources(data: ResourceUpdate) {
 }
 
 export async function draftAction(action: 'test' | 'publish' | 'discard', revision: number, signal?: AbortSignal, service?: string) {
-  const result = (await api.post<ResourceConfiguration>(`${resourceEndpoint}/${action}`, { revision, ...(service ? { service } : {}) }, { signal })).data;
+  const result = (await api.post<ResourceConfiguration>(`${resourceEndpoint}/${action}`, { revision, ...(service ? { service } : {}) }, { signal, ...(action === "test" && service === "vision" ? { timeout: 25_000 } : {}) })).data;
   assertSupportedConfiguration(result); return result;
 }

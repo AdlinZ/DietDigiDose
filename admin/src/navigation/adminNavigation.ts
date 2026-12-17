@@ -25,7 +25,7 @@ export const adminGroups: AdminGroup[] = [
   ] },
 ];
 const nestedPages: (AdminPage & { parent: string })[] = [
-  { path: '/admin/ai-config', label: '旧配置与策略', parent: '/admin/ai-providers' },
+  { path: '/admin/ai-config', label: '参数与策略', parent: '/admin/ai-providers' },
   { path: '/admin/ai-services', label: '业务服务', parent: '/admin/ai-providers' },
   { path: '/admin/kitchenware-mapping-reviews', label: '厨具映射审核', parent: '/admin/kitchenware' },
   { path: '/admin/user-level-rule', label: '等级规则', parent: '/admin/users' },

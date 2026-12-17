@@ -51,3 +51,15 @@ test("same-render duplicate sends are serialized without blocking a switched acc
   releaseSecond();
   expect(gate.acquire("account-b:session-b")).not.toBeNull();
 });
+
+
+test("meal photo uses the published threshold and selected result mode", () => {
+  const data = { foodName: "清茶", confidence: 0.76, minimumConfidence: 0.8 };
+  const result = (estimate: typeof data & { outputMode?: string }) => mergeTaskResponse(message, {
+    mode: "agent", run: { ...run, source: "vision-food", status: "completed", artifacts: [{ type: "vision", data: estimate }] },
+  });
+  expect(result(data).text).toContain("没能可靠识别");
+  const recognized = result({ ...data, minimumConfidence: 0.7, outputMode: "name_only" });
+  expect(recognized.text).toContain("清茶");
+  expect(recognized.text).toContain("本次只识别菜名");
+});

@@ -208,3 +208,103 @@ test("legacy clearing and chat-policy rejection keep server validation authorita
   assert.ok(invalidRecipe.body.details.some((issue: { path: string }) => issue.path.startsWith('profile')));
   await assert.rejects(runtime.saveValidatedSettings([{ key: 'AI_MODEL', value: 'stale' }], old, -1), /版本/);
 });
+
+
+test("AI task policy edits use the admin draft and the published TTS model reaches the speech adapter", async () => {
+  const login = await request("/auth/login", "POST", undefined, { identifier: "admin", password: "AdminPassword1234" });
+  const token = login.body.token;
+  const runtime = (await import("../src/modules/aiRuntime/runtime.js")).aiRuntimeService();
+  const before = await runtime.taskPolicy();
+  const policy = { ...before, ttsModel: "fixture-published-tts", mealPhotoMinConfidence: 0.83,
+    mealPhotoOutput: "name_only", receiptGuidance: "按小票原文逐行提取" };
+  assert.equal((await request("/admin/ai-config", "PUT", token, { taskPolicy: { ...policy, mealPhotoMinConfidence: 1.1 } }, false)).status, 400);
+  assert.equal((await request("/admin/ai-config", "PUT", token, { taskPolicy: policy }, false)).status, 200);
+  assert.deepEqual((await request("/admin/ai-config", "GET", token)).body.taskPolicy, policy);
+  assert.deepEqual(await runtime.taskPolicy(), before);
+  const draft = (await request("/admin/ai-config/resources", "GET", token)).body;
+  assert.deepEqual(draft.lifecycle.changedServices.sort(), ["tts", "vision"]);
+  const revision = draft.revision;
+  assert.equal((await request("/admin/ai-config/resources/test", "POST", token, { revision })).status, 200);
+  assert.equal((await request("/admin/ai-config/resources/publish", "POST", token, { revision })).status, 200);
+  const nativeFetch = globalThis.fetch;
+  const oldUrl = process.env.TTS_BASE_URL, oldKey = process.env.TTS_API_KEY;
+  let calledModel: unknown;
+  process.env.TTS_BASE_URL = "https://speech-fixture.invalid/v1";
+  process.env.TTS_API_KEY = "test-only-key";
+  globalThis.fetch = async (input, init) => {
+    if (String(input) === "https://speech-fixture.invalid/v1/audio/speech") {
+      calledModel = JSON.parse(String(init?.body)).model;
+      return new Response("fake audio bytes", { status: 200 });
+    }
+    return nativeFetch(input, init);
+  };
+  try {
+    const speech = await request("/ai/voice-packs/synthesize", "POST", token, { text: "测试朗读" });
+    assert.equal(speech.status, 200);
+    assert.equal(calledModel, policy.ttsModel);
+  } finally {
+    globalThis.fetch = nativeFetch;
+    if (oldUrl === undefined) delete process.env.TTS_BASE_URL; else process.env.TTS_BASE_URL = oldUrl;
+    if (oldKey === undefined) delete process.env.TTS_API_KEY; else process.env.TTS_API_KEY = oldKey;
+  }
+});
+
+test("vision draft probe sends synthetic image with its own binding and rejects a text-only OK", async () => {
+  const login = await request("/auth/login", "POST", undefined, { identifier: "admin", password: "AdminPassword1234" });
+  const token = login.body.token;
+  const current = (await request("/admin/ai-config/resources", "GET", token)).body as ResourceConfiguration;
+  const edit = writableConfiguration(current);
+  edit.resources.push({ id: "vision-probe-fixture", kind: "connection", name: "Vision fixture", protocol: "openai-compatible",
+    baseUrl: "https://vision-probe-fixture.invalid/v1", models: [{ id: "fixture-visual-model", capabilities: ["vision"] }],
+    credential: { action: "replace", value: "vision-probe-fixture-secret" } });
+  edit.services.vision = { resourceId: "vision-probe-fixture", model: "fixture-visual-model" };
+  const saved = await request("/admin/ai-config/resources", "PUT", token, edit, false);
+  assert.equal(saved.status, 200);
+  const revision = saved.body.revision;
+  const nativeFetch = globalThis.fetch;
+  const { inflateSync } = await import("node:zlib");
+  let answerImage = false;
+  let calls = 0;
+  globalThis.fetch = async (input, init) => {
+    if (String(input) !== "https://vision-probe-fixture.invalid/v1/chat/completions") return nativeFetch(input, init);
+    calls++;
+    assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer vision-probe-fixture-secret");
+    const payload = JSON.parse(String(init?.body));
+    assert.equal(payload.model, "fixture-visual-model");
+    const content = payload.messages[0].content;
+    const url: string = content.find((part: { type: string }) => part.type === "image_url").image_url.url;
+    assert.match(url, /^data:image\/png;base64,/);
+    assert.equal(content.some((part: { type: string; text?: string }) => part.text?.includes(url)), false);
+    const png = Buffer.from(url.split(",")[1], "base64");
+    const width = png.readUInt32BE(16);
+    assert.equal(width, 256);
+    let offset = 8;
+    const chunks: Buffer[] = [];
+    while (offset < png.length) {
+      const length = png.readUInt32BE(offset);
+      if (png.toString("ascii", offset + 4, offset + 8) === "IDAT") chunks.push(png.subarray(offset + 8, offset + 8 + length));
+      offset += 12 + length;
+    }
+    const row = inflateSync(Buffer.concat(chunks));
+    const names: Record<number, string> = { 231: "red", 29: "blue", 20: "green", 255: "yellow", 136: "purple", 6: "black" };
+    const actual = [32, 96, 160, 224].map(x => names[row[1 + 3 * x]]);
+    assert.equal(new Set(actual).size, 4);
+    const reply = answerImage ? actual.join(", ") : "OK";
+    return new Response(JSON.stringify({ choices: [{ message: { content: reply } }] }));
+  };
+  try {
+    const body = { revision, service: "vision" };
+    const failed = await request("/admin/ai-config/resources/test", "POST", token, body);
+    assert.equal(failed.status, 200);
+    assert.deepEqual(failed.body.lifecycle.test, { revision, service: "vision", scope: "vision-probe", success: false });
+    assert.equal((await request("/admin/ai-config/resources/publish", "POST", token, { revision })).status, 409);
+    answerImage = true;
+    const passed = await request("/admin/ai-config/resources/test", "POST", token, body);
+    assert.equal(passed.status, 200);
+    assert.equal(passed.body.lifecycle.test.scope, "vision-probe");
+    assert.equal(passed.body.lifecycle.test.success, true);
+    assert.equal(calls, 2);
+    assert.ok(!JSON.stringify(passed.body).includes("vision-probe-fixture-secret"));
+    assert.equal((await request("/admin/ai-config/resources/publish", "POST", token, { revision })).status, 200);
+  } finally { globalThis.fetch = nativeFetch; }
+});

@@ -8,13 +8,14 @@ let mockEatMealId: string | undefined;
 const mockList = jest.fn();
 const mockEvent = jest.fn();
 const mockAuthFetch = jest.fn();
+const mockPush = jest.fn();
 const mockStore = new Map<string, string>();
 let mockUser: { id: number } | null = { id: 501 };
 let mockSessionGeneration = 1;
 const mockRandomUUID = jest.fn(() => "stable-time-correction");
 jest.mock("@/services/api", () => ({ dietApi: { preparedMeals: (...args: unknown[]) => mockList(...args), mealEvent: (...args: unknown[]) => mockEvent(...args) }, ApiError: class extends Error {} }));
 jest.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: mockUser, isAuthenticated: Boolean(mockUser), sessionGeneration: mockSessionGeneration }), useAuthFetch: () => mockAuthFetch }));
-jest.mock("@/hooks/useSafeRouter", () => ({ useSafeSearchParams: () => ({ eatMealId: mockEatMealId }), useSafeRouter: () => ({ back: jest.fn(), push: jest.fn() }) }));
+jest.mock("@/hooks/useSafeRouter", () => ({ useSafeSearchParams: () => ({ eatMealId: mockEatMealId }), useSafeRouter: () => ({ back: jest.fn(), push: mockPush }) }));
 jest.mock("expo-router", () => ({ useFocusEffect: (callback: () => void) => require("react").useEffect(callback, [callback]) }));
 jest.mock("@/components/Screen", () => ({ Screen: ({ children }: { children: React.ReactNode }) => children }));
 jest.mock("expo-file-system", () => ({ Paths: { cache: { size: 0 } } }));
@@ -462,6 +463,26 @@ test("a lost eating response dismisses the editor and exposes a single replay an
   expect(mockStore.has(storageKey)).toBe(false);
   expect(output(tree)).toContain("查看饮食记录");
   act(() => tree.unmount());
+});
+
+test("eating a previously prepared meal opens the record on its actual eating date", async () => {
+  mockList.mockResolvedValue([{ ...meal(1, 1), planned_date: "2026-12-16" }]);
+  mockEvent.mockResolvedValueOnce({
+    repeated: false, prepared_meal: meal(2, 0),
+    diet_record: { id: 92, recorded_at: "2026-12-17", food_name: "饭", amount: "1份" },
+  });
+  const tree = await renderScreen();
+  try {
+    await act(async () => { press(tree, "我吃了"); });
+    expect(mockEvent).not.toHaveBeenCalled();
+    act(() => tree.root.findByProps({ accessibilityLabel: "日期" }).props.onChangeText("2026-12-17"));
+    await act(async () => { press(tree, "确认保存"); });
+    expect(mockEvent).toHaveBeenCalledWith(mockAuthFetch, "meal", expect.objectContaining({
+      type: "eat", recorded_at: "2026-12-17", servings: 1,
+    }));
+    await act(async () => { press(tree, "查看饮食记录"); });
+    expect(mockPush).toHaveBeenCalledWith("/diet-record", { view_date: "2026-12-17", view_record_id: 92 });
+  } finally { act(() => tree.unmount()); }
 });
 
 test("a stale second screen cannot overwrite a lost eating response or replace its key", async () => {

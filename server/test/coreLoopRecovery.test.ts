@@ -253,4 +253,50 @@ async function runCoreLoop(t: import("node:test").TestContext, legacy: boolean) 
     assert.equal(meals.length, 2);
     assert.equal(meals.find((row: Row) => row.food_name === "独立制作").remaining_servings, 1);
   });
+  await t.test("cook now, eat tomorrow and discard the rest without backdating intake or touching stock twice", async () => {
+    const batch = (await request("/inventory", token))[0];
+    const food = "跨日独立制作";
+    const dailyRecords = async (date: string) => (await request(`/diet-records?date=${date}`, token))
+      .filter((row: Row) => row.food_name === food);
+    const input = {
+      idempotency_key: randomUUID(),
+      inventory_consumptions: [{ item_id: batch.id, version: batch.version, mode: "amount", amount_value: 0.5, unit: "piece" }],
+      production: { food_name: food, produced_servings: 2, eaten_servings: 0, eaten_at: today, meal_type: "晚餐",
+        nutrition_per_serving: { calories: 100, protein: null, carbs: 12, fat: 2 } },
+    };
+    const produced = await request("/diet-records/cooking-completions", token, input);
+    assert.equal(produced.diet_record, null);
+    assert.equal(produced.prepared_meal.remaining_servings, 2);
+    assert.equal((await request("/inventory", token))[0].quantity_value, 0.5);
+    assert.deepEqual(await dailyRecords(today), []);
+    assert.deepEqual(await dailyRecords(tomorrow), []);
+    await stop();
+    await start();
+    const restored = await request("/diet-records/cooking-completions", token, input, 200);
+    assert.equal(restored.repeated, true);
+    assert.equal(restored.prepared_meal.id, produced.prepared_meal.id);
+    assert.equal(restored.diet_record, null);
+    const route = `/diet-records/prepared-meals/${restored.prepared_meal.id}/events`;
+    const eat = { idempotency_key: randomUUID(), version: restored.prepared_meal.version, type: "eat",
+      servings: 0.5, recorded_at: tomorrow, recorded_time: "12:15", meal_type: "午餐" };
+    const eaten = await request(route, token, eat);
+    assert.equal(eaten.prepared_meal.remaining_servings, 1.5);
+    assert.equal(eaten.diet_record.recorded_at, tomorrow);
+    assert.equal(eaten.diet_record.recorded_time, "12:15");
+    assert.equal(eaten.diet_record.calories, 50);
+    assert.equal(eaten.diet_record.carbs, 6);
+    assert.equal(eaten.diet_record.protein, null);
+    assert.equal((await request(route, token, eat, 200)).diet_record.id, eaten.diet_record.id);
+    const discarded = await request(route, token, {
+      idempotency_key: randomUUID(), version: eaten.prepared_meal.version, type: "discard",
+      servings: 1.5, recorded_at: tomorrow,
+    });
+    assert.equal(discarded.prepared_meal.remaining_servings, 0);
+    assert.equal(discarded.diet_record, null);
+    assert.deepEqual(await dailyRecords(today), []);
+    assert.deepEqual((await dailyRecords(tomorrow)).map((row: Row) => row.id), [eaten.diet_record.id]);
+    const remaining = (await request("/inventory", token))[0];
+    assert.equal(remaining.quantity_value, 0.5);
+    assert.equal(remaining.version, batch.version + 1);
+  });
 }

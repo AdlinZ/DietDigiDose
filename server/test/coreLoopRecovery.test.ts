@@ -9,6 +9,9 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import Database from "better-sqlite3";
+import { executionRecipeKey } from "../src/modules/recipes/execution.js";
+import { recipeExecutionProof } from "../src/modules/recipes/planExecution.js";
+import { executionFixture } from "./helpers/recipeExecution.js";
 
 const require = createRequire(import.meta.url);
 type Row = Record<string, any>;
@@ -18,7 +21,10 @@ for (const legacy of [true, false]) {
     { timeout: 90_000 }, t => runCoreLoop(t, legacy));
 }
 
-async function runCoreLoop(t: import("node:test").TestContext, legacy: boolean) {
+test("HTTP reviewed replacement stays linked from plan through queue, cooking and intake",
+  { timeout: 90_000 }, t => runCoreLoop(t, false, true));
+
+async function runCoreLoop(t: import("node:test").TestContext, legacy: boolean, replacementOnly = false) {
   const directory = mkdtempSync(path.join(tmpdir(), "dietdigidose-core-loop-"));
   const databasePath = path.join(directory, "acceptance.db");
   const env = {
@@ -61,9 +67,9 @@ async function runCoreLoop(t: import("node:test").TestContext, legacy: boolean) 
       running.stderr!.on("data", data => { output = (output + String(data)).slice(-8_000); });
     });
   }
-  async function request(route: string, token: string, body?: unknown, expected: number | number[] = body ? 201 : 200) {
+  async function request(route: string, token: string, body?: unknown, expected: number | number[] = body ? 201 : 200, method = body ? "POST" : "GET") {
     const response = await fetch(`${baseUrl}/api/v1${route}`, {
-      method: body ? "POST" : "GET",
+      method,
       headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(10_000),
     });
@@ -86,6 +92,118 @@ async function runCoreLoop(t: import("node:test").TestContext, legacy: boolean) 
   const register = (identifier: string) => request("/auth/register", "", { identifier, username: identifier.split("@")[0], password });
   const owner = await register("core-owner@example.invalid");
   const other = await register("core-other@example.invalid");
+  if (replacementOnly) {
+    assert(db);
+    const database = db;
+    const account = await register("replacement-loop@example.invalid");
+    const userId: number = account.user.id;
+    const token: string = account.token;
+    const planId = randomUUID(), targetId = randomUUID(), siblingId = randomUUID(), peerId = randomUUID();
+    const prepStock = await request("/inventory/bulk-intake", token, {
+      idempotency_key: randomUUID(), source: "manual", source_reference: "replacement-stock",
+      items: ["换菜测试米", "换菜测试豆"].map((name, index) => ({
+        food_name: name, category: "主食", quantity: "300g", quantity_value: 300, quantity_unit: "g",
+        expiration_date: tomorrow, storage_location: "冷藏", source_item_id: `replacement:${index}`, confirmed: true, source: "manual",
+      })),
+    });
+    const [oldStock, newStock] = prepStock.items;
+    // Synthetic catalogue and previously active plan only. All user actions below use HTTP.
+    const catalog = database.prepare("SELECT id,name FROM kitchenware_catalog WHERE quality_status='trusted' ORDER BY id LIMIT 1").get() as Row;
+    assert(catalog);
+    const steps = JSON.stringify(["准备", "煮熟", "收尾"]);
+    const recipes = ["换菜测试原菜", "换菜测试新菜"].map((title, index) => {
+      const ingredients = JSON.stringify([{ name: index ? "换菜测试豆" : "换菜测试米", amount: "100g" }]);
+      const id = Number(database.prepare(`INSERT INTO recipes(title,status,quality_status,serving_size,cook_time,prep_time,ingredients_json,steps_json)
+        VALUES(?,'approved','trusted',2,10,5,?,?)`).run(title, ingredients, steps).lastInsertRowid);
+      const row = database.prepare("SELECT * FROM recipes WHERE id=?").get(id) as Row;
+      const execution = { recipeKey: executionRecipeKey(row), reviewedBy: userId, reviewedAt: `${today}T00:00:00Z`, profile: {
+        ...executionFixture, tools: [{ ...executionFixture.tools[0], name: catalog.name, catalogId: catalog.id }],
+        handling: { storage: "fresh_only", maxHoldHours: 0, coldServingAllowed: true, carryAllowed: false,
+          sourceUrl: "https://example.invalid/fixture", reference: "合成验收依据", instructions: "仅用于测试，不是食品存放建议" },
+      } };
+      database.prepare("UPDATE recipes SET execution_json=? WHERE id=?").run(JSON.stringify(execution), id);
+      return { id, title, ingredients, proof: recipeExecutionProof({ ...row, execution_json: execution }) };
+    });
+    const [original, replacement] = recipes;
+    database.prepare("INSERT INTO kitchenware_items(user_id,name,category,catalog_id,attributes_json) VALUES(?,?,'锅具',?,?)")
+      .run(userId, catalog.name, catalog.id, JSON.stringify({ capacityMl: 1000 }));
+    database.prepare("UPDATE user_health_profiles SET kitchen_constraints_json=? WHERE user_id=?")
+      .run(JSON.stringify({ meal_time_minutes: 60 }), userId);
+    const meals = [
+      { id: targetId, type: "午餐", recipe: original, ingredient: "换菜测试米" },
+      { id: siblingId, type: "早餐", recipe: original, ingredient: "换菜测试米" },
+      { id: peerId, type: "晚餐", recipe: replacement, ingredient: "换菜测试豆" },
+    ];
+    const executionItems = Object.fromEntries(meals.map(({ id, recipe, ingredient }) => [id, {
+      targetMealId: id, recipeId: recipe.id, title: recipe.title, servings: 2, recipeYield: 2,
+      demands: [{ food_name: ingredient, amount_value: 100, unit: "g" }],
+    }]));
+    const executionRecipeKeys = Object.fromEntries(meals.map(({ id, recipe }) => [id, recipe.proof]));
+    database.prepare("INSERT INTO meal_plans(id,user_id,title,start_date,end_date,status,constraints_json) VALUES(?,?,?,?,?,'active',?)")
+      .run(planId, userId, "换菜测试三餐", today, today, JSON.stringify({
+        executionItems, executionRecipeKeys, currentCookingDraft: { productionDate: today, time: { budgetMinutes: 60 } },
+      }));
+    for (const { id, type, recipe } of meals) database.prepare(`INSERT INTO meal_plan_items(id,plan_id,user_id,planned_date,meal_type,title,recipe_id,ingredients_json,steps_json)
+      VALUES(?,?,?,?,?,?,?,?,?)`).run(id, planId, userId, today, type, recipe.title, recipe.id, recipe.ingredients, steps);
+    const route = `/meal-plans/${planId}/items/${targetId}`;
+    const getPlan = () => request(`/meal-plans/${planId}`, token);
+    const before = await getPlan();
+    const sibling = before.items.find((item: Row) => item.id === siblingId);
+    const peer = before.items.find((item: Row) => item.id === peerId);
+    const patch = { version: 1, recipeId: replacement.id };
+    const preview = await request(`${route}/change-preview`, token, { patch }, 200);
+    assert.equal(preview.canApply, true, JSON.stringify(preview.checks));
+    assert.deepEqual(await getPlan(), before);
+    await request(route, token, { ...patch, validationFingerprint: preview.fingerprint }, 200, "PATCH");
+    const applied = await getPlan();
+    const target = applied.items.find((item: Row) => item.id === targetId);
+    assert.equal(target.recipeId, replacement.id);
+    assert.deepEqual(applied.items.find((item: Row) => item.id === siblingId), sibling);
+    assert.deepEqual(applied.items.find((item: Row) => item.id === peerId), peer);
+    await request(`${route}/queue`, token, { version: target.version, idempotencyKey: randomUUID(), combineSameRecipe: true });
+    const rows = await request("/cooking-queue", token);
+    assert.equal(rows.length, 1);
+    const queued = rows[0];
+    assert.equal(queued.recipeId, replacement.id);
+    assert.equal(queued.ingredients[0].name, "换菜测试豆");
+    assert.equal(queued.plannedServings, 4);
+    assert.equal(queued.ingredients[0].amount, "200g");
+    const started = await request(`/cooking-queue/${queued.id}/start`, token, { version: queued.version }, 200);
+    const completion = {
+      idempotency_key: randomUUID(), recipe_id: replacement.id,
+      inventory_consumptions: [{ item_id: newStock.id, version: newStock.version, mode: "amount", amount_value: 200, unit: "g" }],
+      production: { food_name: replacement.title, produced_servings: 4, eaten_servings: 0, meal_type: "午餐",
+        queue_item_id: started.id, queue_version: started.version, nutrition_per_serving: { calories: 80 } },
+    };
+    const made = await request("/diet-records/cooking-completions", token, completion);
+    assert.equal(made.diet_record, null);
+    assert.equal(made.prepared_meal.food_name, replacement.title);
+    const replay = await request("/diet-records/cooking-completions", token, completion, 200);
+    assert.equal(replay.prepared_meal.id, made.prepared_meal.id);
+    assert.equal(made.prepared_meal.allocations.length, 2);
+    const allocation = made.prepared_meal.allocations.find((row: Row) => row.targetMealId === targetId);
+    assert(allocation);
+    assert.equal(allocation.remainingServings, 2);
+    const event = { idempotency_key: randomUUID(), version: made.prepared_meal.version, type: "eat", servings: 1,
+      allocation_id: allocation.id, allocation_version: allocation.version, recorded_at: tomorrow, meal_type: "午餐" };
+    const eatRoute = `/diet-records/prepared-meals/${made.prepared_meal.id}/events`;
+    const eaten = await request(eatRoute, token, event);
+    assert.equal((await request(eatRoute, token, event, 200)).diet_record.id, eaten.diet_record.id);
+    assert.equal(eaten.diet_record.food_name, replacement.title);
+    assert.equal(eaten.diet_record.calories, 80);
+    assert.equal(eaten.prepared_meal.remaining_servings, 3);
+    assert.equal(eaten.prepared_meal.allocations.find((row: Row) => row.targetMealId === peerId).remainingServings, 2);
+    assert.deepEqual(await request(`/diet-records?date=${today}`, token), []);
+    assert.deepEqual((await request(`/diet-records?date=${tomorrow}`, token)).map((row: Row) => row.id), [eaten.diet_record.id]);
+    const inventory = await request("/inventory", token);
+    assert.equal(inventory.find((row: Row) => row.id === oldStock.id).quantity_value, 300);
+    assert.equal(inventory.find((row: Row) => row.id === newStock.id).quantity_value, 100);
+    const finalPlan = await getPlan();
+    assert.equal(finalPlan.items.find((item: Row) => item.id === targetId).status, "completed");
+    assert.equal(finalPlan.items.find((item: Row) => item.id === peerId).status, "completed");
+    assert.deepEqual(finalPlan.items.find((item: Row) => item.id === siblingId), sibling);
+    return;
+  }
   const token = owner.token as string;
   let stock: Row, plan: Row, queue: Row, made: Row;
   const intake = { idempotency_key: randomUUID(), source: "manual", source_reference: "core-loop-intake", items: [{

@@ -294,9 +294,32 @@ test("business proposals wait for approval and edits execute once", async () => 
   assert.equal(created.run.status, "awaiting_approval", JSON.stringify({ error: created.run.error, systems: calls.map((call) => call.messages.map((message) => message.content).slice(0, 1)) }));
   const action = created.run.pendingApproval!.actions[0];
   answers = [{ reply: "已记录饮水500毫升。" }];
-  const completed = await runtime.resumeSupervisorRun(userId, created.run.id, { decision: "edit", actions: [{ ...action, payload: { ...action.payload, waterMl: 500 } }] }, 10000);
-  assert.equal(completed.status, "completed", JSON.stringify(db.prepare("SELECT error_message FROM agent_runs WHERE id = ?").get(completed.id)));
-  await assert.rejects(runtime.resumeSupervisorRun(userId, created.run.id, { decision: "approve" }), /当前不等待/);
+  const endpoint = `http://127.0.0.1:${(appServer.address() as AddressInfo).port}/api/v1/ai/agent-runs/${created.run.id}`;
+  const headers = { "content-type": "application/json", authorization: `Bearer ${userToken}` };
+  const body = JSON.stringify({ decision: "edit", actions: [{ ...action, payload: { ...action.payload, waterMl: 500 } }] });
+  const countRecords = () => (db.prepare("SELECT COUNT(*) AS count FROM health_logs WHERE user_id=? AND water_ml=500").get(userId) as { count: number }).count;
+  const before = countRecords();
+  const submitted = await fetch(endpoint + "/resume", { method: "POST", headers, body, signal: AbortSignal.timeout(15_000) });
+  assert.equal(submitted.status, 200);
+  // Forget the write receipt and recover using the same public read endpoint as a reconnecting client.
+  await submitted.arrayBuffer();
+  const observed = await fetch(endpoint, { headers, signal: AbortSignal.timeout(10_000) });
+  assert.equal(observed.status, 200);
+  const receipt = await observed.json() as { run: { id: string; status: string }; actions: Array<{ id: string; status: string }>; events: Array<{ sequence: number }> };
+  assert.equal(receipt.run.id, created.run.id);
+  assert.equal(receipt.run.status, "completed");
+  assert.deepEqual(receipt.actions.map(value => value.status), ["executed"]);
+  const sequence = Math.max(...receipt.events.map(value => value.sequence));
+  assert.ok(Number.isFinite(sequence));
+  const repoll = await fetch(endpoint + "?afterSequence=" + sequence, { headers, signal: AbortSignal.timeout(10_000) });
+  assert.equal(repoll.status, 200);
+  const reloaded = await repoll.json() as typeof receipt;
+  assert.deepEqual(reloaded.events, []);
+  assert.deepEqual(reloaded.actions, receipt.actions);
+  const replay = await fetch(endpoint + "/resume", { method: "POST", headers, body, signal: AbortSignal.timeout(10_000) });
+  assert.equal(replay.status, 409);
+  await replay.arrayBuffer();
+  assert.equal(countRecords(), before + 1);
   assert.equal((db.prepare("SELECT COUNT(*) AS count FROM agent_actions WHERE run_id=? AND status='executed'").get(created.run.id) as { count: number }).count, 1);
 });
 

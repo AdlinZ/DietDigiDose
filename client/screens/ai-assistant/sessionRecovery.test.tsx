@@ -447,3 +447,24 @@ test("issue 227: the composer resumes the waiting task and a new chat starts wit
   expect(fresh.messages).toEqual([{ role: "user", content: "给我推荐早餐" }]);
   expect(mockResume).toHaveBeenCalledTimes(1);
 });
+
+test("issue 228: reopening after a disconnected poll reads the original task without resending it", async () => {
+  const original = response("A");
+  const done = { ...original.run, status: "completed" as const, reply: "饮水已记录。", updatedAt: "2026-09-20T00:00:01Z" };
+  mockChat.mockReset().mockResolvedValueOnce(original);
+  mockRun.mockRejectedValue(new Error("Network disconnected"));
+  await mount();
+  await send(tree, "帮我记一杯水");
+  const task = () => visibleMessages(tree).find(message => message.agentRun?.run.id === "run-A");
+  expect(task()?.agentRun?.connectionError).toBe(true);
+  expect(task()?.agentRun?.run.status).toBe("queued");
+  await flush();
+  act(() => tree.unmount());
+  mockRun.mockResolvedValue({ run: done, events: [] });
+  await mount();
+  expect(task()?.agentRun?.connectionError).toBe(false);
+  expect(task()?.text).toBe("饮水已记录。");
+  expect(visibleMessages(tree).filter(message => message.agentRun?.run.id === "run-A")).toHaveLength(1);
+  expect(mockRun).toHaveBeenLastCalledWith(mockFetch, "run-A", 0);
+  expect(mockChat).toHaveBeenCalledTimes(1);
+});

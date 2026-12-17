@@ -1,4 +1,8 @@
 import type { AgentResponse, AgentRunEvent, AgentRunSummary, Message } from "./types";
+const finalRunStatuses = new Set<AgentRunSummary["status"]>(["completed", "cancelled", "expired"]);
+function runTimestamp(value: string) {
+  return Date.parse(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(value) ? `${value.replace(" ", "T")}Z` : value);
+}
 export function agentMessageText(run: AgentRunSummary, reply?: string) {
   if (run.status === "failed") return run.error?.message || "任务执行失败，请重试。";
   if (run.status === "awaiting_input") return run.pendingInput?.question || "请补充信息以继续当前任务。";
@@ -11,8 +15,14 @@ export function agentMessageText(run: AgentRunSummary, reply?: string) {
 }
 export function mergeTaskResponse(message: Message, response: AgentResponse & { events?: AgentRunEvent[] }): Message {
   const previous = message.agentRun;
-  if (previous && previous.run.id !== response.run.id) return message;
-  if (previous && Date.parse(previous.run.updatedAt) > Date.parse(response.run.updatedAt)) return message;
+  if (previous) {
+    if (previous.run.id !== response.run.id) return message;
+    // SQLite timestamps can tie within a second. These terminal runs cannot
+    // restart; preserve the receipt when a delayed response still asks for action.
+    // Failed runs are deliberately excluded so explicit retry remains possible.
+    if (finalRunStatuses.has(previous.run.status) && previous.run.status !== response.run.status) return message;
+    if (runTimestamp(previous.run.updatedAt) > runTimestamp(response.run.updatedAt)) return message;
+  }
   const events = [...new Map([...(previous?.events || []), ...(response.events || [])].map((event) => [event.sequence, event])).values()].sort((a, b) => a.sequence - b.sequence);
   const streamStart = [...events].reverse().find((event) => event.eventType === "reply_started")?.sequence;
   const partialReply = streamStart === undefined ? "" : events.filter((event) => event.sequence > streamStart && event.eventType === "reply_delta")

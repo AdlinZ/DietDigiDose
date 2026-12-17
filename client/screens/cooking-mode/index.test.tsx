@@ -189,6 +189,24 @@ describe("CookingModeScreen", () => {
     await pressButton("完成烹饪!");
   };
 
+  test("uses the soup's own steps and does not add pork, beef or seasoning advice", async () => {
+    const source = [
+      "将食材洗净并按用量切配。",
+      "按食材特性加热、拌匀或组合，确保肉类和蛋类彻底熟透。",
+      "装盘后按口味加入少量盐、黑胡椒或柠檬汁即可。",
+    ];
+    mockRecipeDetail.mockResolvedValue({ ...sampleRecipe, title: "番茄豆腐菌菇汤", steps: source,
+      ingredients: [{ name: "嫩豆腐", amount: "200g" }, { name: "西红柿", amount: "200g" }, { name: "蘑菇", amount: "100g" }] });
+    await act(async () => { tree = renderer.create(<CookingModeScreen />); });
+    for (const [index, action] of ["切配准备", "加热处理", "装盘收尾"].entries()) {
+      const screen = extractText(tree!.root);
+      expect(screen).toContain(action);
+      expect(screen).toContain(source[index]);
+      expect(screen).not.toMatch(/顺纹切猪肉|逆纹切牛肉|调味腌制|精细烹饪|注意厨房油温与用火安全/);
+      if (index < 2) await pressButton("完成此步，下一步");
+    }
+  });
+
   test("resumes the exact step and running timer after leaving and reopening the same recipe", async () => {
     const stored = new Map<string, string>();
     jest.mocked(AsyncStorage.getItem).mockImplementation(async key => stored.get(key) ?? null);

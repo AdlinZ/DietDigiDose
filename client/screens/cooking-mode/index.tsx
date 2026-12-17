@@ -6,6 +6,7 @@ import { useCookingTimer } from "@/hooks/useCookingTimer";
 import { emptyCookingProgress, persistCookingProgress, readCookingProgress, type CookingProgress } from "@/utils/cookingProgress";
 import { getPrivateStorageGeneration } from "@/utils/userStorage";
 import { exactStepSeconds } from "@/utils/cookingTimer";
+import { getStepActionTag } from "@/utils/cookingStepPresentation";
 import type { CookingQueueItem } from "@/services/api/cookingQueue";
 
 import * as Crypto from "expo-crypto";
@@ -179,77 +180,6 @@ export default function CookingModeScreen() {
     const upcoming = cookingSteps.slice(currentStep, currentStep + 2).map((step) => step.text).filter(Boolean);
     void Promise.all(upcoming.map((text) => prefetchVoiceText(text, user?.id)));
   }, [cookingSteps, currentStep, user?.id]);
-
-  // Step Action Tag Classifier
-  const getStepActionTag = (stepText: string) => {
-    if (!stepText)
-      return { label: "烹饪步骤", icon: "utensils", bg: "bg-brand-soft", text: "text-brand" };
-    const lower = stepText.toLowerCase();
-    if (
-      lower.includes("切") ||
-      lower.includes("洗") ||
-      lower.includes("备") ||
-      lower.includes("主料") ||
-      lower.includes("辅料") ||
-      lower.includes("刨") ||
-      lower.includes("撕")
-    ) {
-      return { label: "切配准备", icon: "kitchen-set", bg: "bg-warm-soft", text: "text-warm" };
-    }
-    if (
-      lower.includes("炒") ||
-      lower.includes("爆") ||
-      lower.includes("煎") ||
-      lower.includes("炸") ||
-      lower.includes("煸")
-    ) {
-      return { label: "火候烹炒", icon: "fire", bg: "bg-danger-soft", text: "text-critical" };
-    }
-    if (
-      lower.includes("炖") ||
-      lower.includes("煮") ||
-      lower.includes("煲") ||
-      lower.includes("焖") ||
-      lower.includes("收汁")
-    ) {
-      return { label: "慢炖文火", icon: "whiskey-glass", bg: "bg-brand-soft", text: "text-brand-strong" };
-    }
-    if (lower.includes("蒸") || lower.includes("焯")) {
-      return { label: "水蒸焯水", icon: "cloud", bg: "bg-info-soft", text: "text-info" };
-    }
-    if (
-      lower.includes("调") ||
-      lower.includes("拌") ||
-      lower.includes("腌") ||
-      lower.includes("淋") ||
-      lower.includes("勾芡")
-    ) {
-      return { label: "调味腌制", icon: "bowl-rice", bg: "bg-info-soft", text: "text-info" };
-    }
-    return { label: "精细烹饪", icon: "utensils", bg: "bg-brand-soft", text: "text-brand" };
-  };
-
-  // Step Context AI Tip
-  const getStepContextTip = (stepText: string) => {
-    if (!stepText) return null;
-    const lower = stepText.toLowerCase();
-    if (lower.includes("炒") || lower.includes("爆") || lower.includes("煸")) {
-      return "热锅冷油下料，翻炒动作要迅速，大火能锁住食材汁水与香气。";
-    }
-    if (lower.includes("切") || lower.includes("主料")) {
-      return "顺纹切猪肉、逆纹切牛肉，这样烹饪出来的肉质更加嫩滑易嚼。";
-    }
-    if (lower.includes("炖") || lower.includes("焖") || lower.includes("收汁")) {
-      return "炖煮时汤水建议一次性加足，中途加水会降低汤汁鲜美度。";
-    }
-    if (lower.includes("腌")) {
-      return "加入少许淀粉或蛋清抓匀，腌制 10 分钟口感更细腻饱满。";
-    }
-    if (lower.includes("蒸") || lower.includes("焯")) {
-      return "待水沸腾上汽后再下入食材，能更快锁存食物原本的营养。";
-    }
-    return "注意厨房油温与用火安全，保持食材切配卫生。";
-  };
 
   const speakStep = useCallback((stepText: string, stepIndex: number) => {
     try {
@@ -831,7 +761,6 @@ export default function CookingModeScreen() {
     cookingSteps.length > 0 ? (completedCount / cookingSteps.length) * 100 : 0;
   const checkedIngredientsCount = ingredients.filter((i) => i.checked).length;
   const actionTag = getStepActionTag(cookingSteps[currentStep]?.text || "");
-  const contextTip = getStepContextTip(cookingSteps[currentStep]?.text || "");
   const targetStepDuration = cookingSteps[currentStep]?.duration;
 
   const receiptContent = receipt && (
@@ -1073,15 +1002,6 @@ export default function CookingModeScreen() {
                 <Text className="text-2xl font-black text-brand-strong leading-9 tracking-wide mb-6">
                   {cookingSteps[currentStep]?.text}
                 </Text>
-
-                {/* AI Context Tip Pill */}
-                {contextTip && (
-                  <View className="bg-brand-soft border border-brand/20 rounded-2xl p-4 mb-4">
-                    <Text className="text-xs font-bold text-brand-strong leading-5">
-                      {contextTip}
-                    </Text>
-                  </View>
-                )}
 
                 {targetStepDuration && !isTimerRunning && timerSeconds === 0 ? (
                   <TouchableOpacity accessibilityRole="button" onPress={() => configureTimer("countdown", targetStepDuration, true)}

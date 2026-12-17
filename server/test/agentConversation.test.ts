@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
 import { createServer, type Server } from "node:http";
@@ -321,6 +322,66 @@ test("business proposals wait for approval and edits execute once", async () => 
   await replay.arrayBuffer();
   assert.equal(countRecords(), before + 1);
   assert.equal((db.prepare("SELECT COUNT(*) AS count FROM agent_actions WHERE run_id=? AND status='executed'").get(created.run.id) as { count: number }).count, 1);
+});
+
+test("issue 228: undo is atomic across expiry, fresh receipts and intervening edits", async () => {
+  const base = `http://127.0.0.1:${(appServer.address() as AddressInfo).port}/api/v1/ai/agent-runs`;
+  const headers = { authorization: `Bearer ${userToken}` };
+  const iso = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const make = (name: string, entries: Array<{ age: number; version?: number }>) => {
+    const runId = randomUUID();
+    db.prepare(`INSERT INTO agent_runs (id,user_id,session_id,modality,source,status,input_json,checkpoint_thread_id)
+      VALUES (?,?,?,'text','assistant','completed','{}',?)`).run(runId, userId, name, runId);
+    const items = entries.map(({ age, version = 1 }, index) => {
+      const id = randomUUID(), actionId = randomUUID(), time = iso(age);
+      db.prepare(`INSERT INTO shopping_list_items (id,user_id,name,amount,category,checked,version,source_run_id)
+        VALUES (?,?,?,'1份','蔬菜',0,?,?)`).run(id, userId, `${name}-${index}`, version, runId);
+      db.prepare(`INSERT INTO agent_actions (id,run_id,user_id,action_type,risk_level,status,payload_json,result_json,idempotency_key,executed_at,created_at)
+        VALUES (?,?,?,'add_shopping_items','low','executed','{}',?,?,?,?)`)
+        .run(actionId, runId, userId, JSON.stringify({ itemIds: [id] }), actionId, time, time);
+      return { id, actionId, time, version };
+    });
+    return { url: base + "/" + runId, items };
+  };
+  const get = async (url: string) => {
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(10_000) });
+    assert.equal(res.status, 200);
+    return await res.json() as { actions: Array<{ id: string; status: string; undoAvailableUntil?: string }> };
+  };
+  const undo = async (url: string) => {
+    const response = await fetch(url + "/undo", { method: "POST", headers, signal: AbortSignal.timeout(10_000) });
+    return { status: response.status, body: await response.json() as { error?: string; result?: { undone: number } } };
+  };
+  const checkItems = (items: ReturnType<typeof make>["items"], removed: boolean) => {
+    for (const item of items) {
+      const row = db.prepare("SELECT deleted_at,version FROM shopping_list_items WHERE id=?").get(item.id) as { deleted_at: string | null; version: number };
+      assert.equal(Boolean(row.deleted_at), removed);
+      assert.equal(row.version, item.version + Number(removed));
+    }
+  };
+
+  const expired = make("undo-window-mixed-228", [{ age: 11 }, { age: 1 }]);
+  const expiredAgain = await undo(expired.url);
+  assert.equal(expiredAgain.status, 409);
+  assert.match(expiredAgain.body.error!, /过期/);
+  assert.ok((await get(expired.url)).actions.every(a => !a.undoAvailableUntil && a.status === "executed"));
+  checkItems(expired.items, false);
+
+  const conflict = make("undo-version-conflict-228", [{ age: 2, version: 2 }, { age: 1 }]);
+  const blocked = await undo(conflict.url);
+  assert.ok(blocked.status >= 400);
+  assert.match(blocked.body.error!, /发生变化/);
+  checkItems(conflict.items, false);
+  assert.ok((await get(conflict.url)).actions.every(a => a.status === "executed"));
+
+  const fresh = make("undo-fresh-228", [{ age: 2 }, { age: 1 }]);
+  const expectedDeadline = new Date(Date.parse(fresh.items[0].time) + 10 * 60_000).toISOString();
+  assert.deepEqual((await get(fresh.url)).actions.map(a => a.undoAvailableUntil), [expectedDeadline, expectedDeadline]);
+  assert.deepEqual(await undo(fresh.url), { status: 200, body: { success: true, result: { undone: 2 } } });
+  assert.ok((await get(fresh.url)).actions.every(a => a.status === "undone" && !a.undoAvailableUntil));
+  checkItems(fresh.items, true);
+  assert.equal((await undo(fresh.url)).body.result?.undone, 0);
+  checkItems(fresh.items, true);
 });
 
 test("history is bounded and retains latest references", () => {

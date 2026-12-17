@@ -9,7 +9,7 @@ import { PostgresInventoryRepository, consumeInventoryWithPostgresClient } from 
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { currentDateKey, currentTimeKey } from "../../utils/date.js";
-import { inventoryUndoOrder, InventoryUndoVersions, inventoryUndoFields, arrayValue, nonNegativeInteger, nonNegativeNumber, reversibleAgentActions, stringValue, timestampMs } from "./helpers.js";
+import { inventoryUndoOrder, InventoryUndoVersions, inventoryUndoFields, arrayValue, nonNegativeInteger, nonNegativeNumber, reversibleAgentActions, stringValue, agentUndoDeadline } from "./helpers.js";
 import type { AgentOperationsRepository, ExecutableAgentAction } from "./repository.js";
 
 type PgActionRow = {
@@ -67,8 +67,9 @@ export class PostgresAgentOperationsRepository implements AgentOperationsReposit
         if (selected.rows.some(row => row.status === "undone" && reversibleAgentActions.has(row.action_type))) return { undone: 0 };
         throw new Error("没有可撤销的 Agent 操作");
       }
-      const latest = Math.max(...actions.map((action) => timestampMs(action.executed_at || action.created_at)));
-      if (!Number.isFinite(latest) || Date.now() - latest > 10 * 60_000) throw new Error("撤销窗口已过期");
+      if (agentUndoDeadline(actions.map(action => action.executed_at)) === undefined) {
+        throw new Error("撤销窗口已过期");
+      }
       const undoVersions = new InventoryUndoVersions();
       for (const action of inventoryUndoOrder(actions)) {
         const result = objectValue(action.result_json);

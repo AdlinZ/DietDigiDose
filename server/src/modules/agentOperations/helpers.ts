@@ -32,6 +32,14 @@ export const reversibleAgentActions = new Set([
   "update_shopping_item",
 ]);
 
+// One undo request reverts the entire reversible batch, so a later action
+// must not extend the window for an earlier action.
+export function agentUndoDeadline(executedTimes: readonly unknown[], now = Date.now()): number | undefined {
+  if (!executedTimes.length) return undefined;
+  const deadline = Math.min(...executedTimes.map(timestampMs)) + 10 * 60_000;
+  return Number.isFinite(deadline) && deadline > now ? deadline : undefined;
+}
+
 // Restore domain fields only; identity and the monotonic version never roll back.
 export const inventoryUndoFields = ["food_name", "category", "quantity", "expiration_date", "storage_location", "image_url",
   "is_available", "quantity_value", "quantity_unit", "package_size_value", "package_size_unit", "batch_code"] as const;

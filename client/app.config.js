@@ -93,6 +93,7 @@ module.exports = ({ config }) => ({
     favicon: './assets/images/favicon.png',
   },
   plugins: [
+    './plugins/withIosSceneLifecycle',
     ['./plugins/withAndroidArtifactSecurity', { allowInsecureHttp }],
     ['./plugins/withApkUpdates', {
       channel: channelForProfile(easBuildProfile),

@@ -729,7 +729,7 @@ export default function CookingModeScreen() {
   const remainingServings = receipt?.prepared_meal?.remaining_servings ?? 0;
   const savedRecord = receipt?.diet_record;
   const openSavedRecord = () => {
-    if (savedRecord) router.replace("/diet-record", { view_date: savedRecord.recorded_at, view_record_id: savedRecord.id });
+    if (savedRecord) router.replace("/recipes", { section: "records", view_date: savedRecord.recorded_at, view_record_id: savedRecord.id });
   };
   const openPreparedMeals = () => router.replace("/prepared-meals");
   const continueQueue = () => router.replace("/cooking-queue");

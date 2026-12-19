@@ -1,3 +1,4 @@
+import { useActionAlert } from "@/components/useActionAlert";
 import { useRefreshOnResume } from "@/hooks/useRefreshOnResume";
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import {
@@ -21,6 +22,8 @@ import FontAwesome6 from "@/components/ThemedFontAwesome6";
 import { addLocalDays, parseDateKey, toLocalDateKey } from "@/utils/date";
 import { formatNutritionSummary, summarizeNutrition } from "@/utils/nutritionSummary";
 import { WeeklyTrend, type WeekDayMeals } from "./WeeklyTrend";
+import TodayWaterCard from "./TodayWaterCard";
+import RecordHistoryTotals from "./RecordHistoryTotals";
 import { aiApi, ApiError, dietApi, waitForAgentRun, type DietRecord } from "@/services/api";
 
 import * as ImagePicker from "expo-image-picker";
@@ -66,7 +69,14 @@ function weekOffsetForDate(date: Date, today: Date) {
   return -Math.floor(daysAgo / 7);
 }
 
-export default function DietRecordScreen() {
+type HistoryTarget = { view_date?: unknown; view_record_id?: unknown };
+function readServings(value: string) {
+  const clean = value.trim().replace(/\s*份$/, "");
+  if (!/^\d+(?:\.\d{1,6})?$/.test(clean)) return null;
+  const servings = Number(clean);
+  return servings > 0 && servings <= 1000 ? servings : null;
+}
+export default function DietRecordScreen({ embedded = false, historyTarget }: { embedded?: boolean; historyTarget?: HistoryTarget }) {
   const router = useSafeRouter();
   const params = useSafeSearchParams<any>();
   const { isAuthenticated, user, sessionGeneration } = useAuth();
@@ -75,14 +85,17 @@ export default function DietRecordScreen() {
   const { targetCalories: targetCal, targetLabel } = useHealthSummary();
 
   const todayStr = toLocalDateKey();
-  const viewDate = typeof params.view_date === "string" && params.view_date <= todayStr && parseDateKey(params.view_date)
-    ? params.view_date as string : null;
-  const viewRecordId = Number.isSafeInteger(Number(params.view_record_id)) ? Number(params.view_record_id) : null;
+  const target = historyTarget ?? params;
+  const viewDate = typeof target.view_date === "string" && target.view_date <= todayStr && parseDateKey(target.view_date)
+    ? target.view_date : null;
+  const rawRecordId = Number(target.view_record_id);
+  const viewRecordId = Number.isSafeInteger(rawRecordId) && rawRecordId > 0 ? rawRecordId : null;
   const [selectedDate, setSelectedDate] = useState(viewDate ?? todayStr);
   const [weekOffset, setWeekOffset] = useState(() => viewDate
     ? weekOffsetForDate(parseDateKey(viewDate)!, parseDateKey(todayStr)!) : 0);
   const accountScope = useMemo(() => ({ userId: user?.id, isAuthenticated, authFetch, sessionGeneration }), [user?.id, isAuthenticated, authFetch, sessionGeneration]);
   const recordScope = useMemo(() => ({ accountScope, selectedDate }), [accountScope, selectedDate]);
+  const actionAlert = useActionAlert(recordScope);
   const weekScope = useMemo(() => ({ accountScope, weekOffset, todayStr }), [accountScope, weekOffset, todayStr]);
   const currentAccountScope = useRef(accountScope);
   const currentRecordScope = useRef(recordScope);
@@ -101,6 +114,8 @@ export default function DietRecordScreen() {
   const weeklyMeals = weekState.scope === weekScope ? weekState.days : [];
   const loading = recordState.scope !== recordScope || recordState.loading;
   const [modalVisible, setModalVisible] = useState(false);
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [originalPortion, setOriginalPortion] = useState<string | null>(null);
   const [formAccountScope, setFormAccountScope] = useState(accountScope);
   const [calendarVisible, setCalendarVisible] = useState(false);
   const [timelineExpanded, setTimelineExpanded] = useState(false);
@@ -136,6 +151,8 @@ export default function DietRecordScreen() {
 
   useEffect(() => {
     setModalVisible(false);
+    setEditingId(null);
+    setOriginalPortion(null);
     setMealType("");
     setFoodName("");
     setAmount("1份");
@@ -156,12 +173,16 @@ export default function DietRecordScreen() {
   // 监听路由预填参数
   useEffect(() => {
     if (params.action === "add" && isAuthenticated) {
+      setEditingId(null);
+    setOriginalPortion(null);
       setFormAccountScope(accountScope);
       setModalVisible(true);
       router.setParams({});
       return;
     }
     if (params.prefill_food) {
+      setEditingId(null);
+    setOriginalPortion(null);
       setFormAccountScope(accountScope);
       setFoodName(String(params.prefill_food));
       if (params.prefill_calories !== undefined) setCalories(String(params.prefill_calories));
@@ -310,6 +331,8 @@ export default function DietRecordScreen() {
   };
 
   const openAddModal = (meal = "", time = currentTimeValue()) => {
+    setEditingId(null);
+    setOriginalPortion(null);
     formRevision.current += 1;
     setFormAccountScope(accountScope);
     setSaving(false);
@@ -324,6 +347,20 @@ export default function DietRecordScreen() {
     setFat("");
     setImageUrl("");
     setModalVisible(true);
+  };
+
+  const openEditModal = (record: DietRecord) => {
+    openAddModal(record.meal_type, record.recorded_time?.slice(0, 5) ?? "");
+    setEditingId(record.id);
+    setFoodName(record.food_name);
+    const linked = Boolean(record.prepared_meal_id || record.household_meal_id);
+    setOriginalPortion(linked ? record.amount : null);
+    setAmount(linked ? record.amount.replace(/\s*份$/, "") : record.amount);
+    setCalories(record.calories == null ? "" : String(record.calories));
+    setProtein(record.protein == null ? "" : String(record.protein));
+    setCarbs(record.carbs == null ? "" : String(record.carbs));
+    setFat(record.fat == null ? "" : String(record.fat));
+    setImageUrl(record.image_url ?? "");
   };
 
   const handleBack = () => {
@@ -394,12 +431,27 @@ export default function DietRecordScreen() {
     const isCurrent = () => mounted.current && currentRecordScope.current === recordScope;
     const isCurrentForm = () => isCurrent() && formRevision.current === revision;
     if (!isCurrent() || !accountScope.isAuthenticated || !accountScope.userId || saving) return;
+    if (editingId !== null && originalPortion !== null) {
+      const next = readServings(amount), previous = readServings(originalPortion);
+      if (!next || !previous) { Alert.alert("份量无效", "请填写大于 0 的有效份量，例如 0.5"); return; }
+      try {
+        setSaving(true);
+        await dietApi.correctPortion(authFetch, editingId, next, previous);
+        if (isCurrentForm()) setModalVisible(false);
+        refreshAfterMutation();
+      } catch (e) {
+        if (isCurrentForm()) Alert.alert("未能更正食用份量", e instanceof ApiError ? e.message : "网络异常，可用相同份量再试一次");
+      } finally {
+        if (isCurrentForm()) setSaving(false);
+      }
+      return;
+    }
     if (!foodName.trim()) {
       Alert.alert("提示", "请输入食物名称");
       return;
     }
     const normalizedTime = normalizeRecordedTime(recordedTime);
-    if (!normalizedTime) {
+    if (!normalizedTime && (editingId === null || recordedTime.trim())) {
       Alert.alert("提示", "请填写有效时间，例如 08:30");
       return;
     }
@@ -431,7 +483,8 @@ export default function DietRecordScreen() {
         image_url: imageUrl.trim() || null,
       };
 
-      await pendingSave.save(payload);
+      if (editingId !== null) await dietApi.update(authFetch, editingId, payload);
+      else await pendingSave.save(payload);
       if (isCurrentForm()) setModalVisible(false);
       refreshAfterMutation();
     } catch (e) {
@@ -450,17 +503,17 @@ export default function DietRecordScreen() {
         await dietApi.remove(authFetch, id, mode);
         refreshAfterMutation();
       } catch (error) {
-        if (isCurrent()) Alert.alert("未能处理记录", error instanceof Error ? error.message : "请稍后重试");
+        if (isCurrent()) actionAlert.show("未能处理记录", error instanceof Error ? error.message : "请稍后重试");
       }
     };
     if (record?.prepared_meal_id || record?.household_meal_id) {
-      Alert.alert("处理关联食用记录", "撤销误记：恢复待吃份量并删除摄入，制作时消耗的原料不返还。仅删除摄入：仍保留食用事实，待吃份量不变。", [
+      actionAlert.show("处理关联食用记录", "撤销误记：恢复待吃份量并删除摄入，制作时消耗的原料不返还。仅删除摄入：仍保留食用事实，待吃份量不变。", [
         { text: "取消", style: "cancel" },
         { text: "仅删除摄入", style: "destructive", onPress: () => void remove("delete_intake") },
         { text: "撤销误记食用", onPress: () => void remove("undo_eating") },
       ]);
     } else {
-      Alert.alert("确认删除", "要删除此打卡记录吗？", [
+      actionAlert.show("确认删除", "要删除此打卡记录吗？", [
         { text: "取消", style: "cancel" },
         { text: "删除", style: "destructive", onPress: () => void remove() },
       ]);
@@ -508,7 +561,7 @@ export default function DietRecordScreen() {
 
   if (!isAuthenticated) {
     return (
-      <Screen>
+      <Screen safeAreaEdges={embedded ? ["left", "right"] : undefined}>
         <View className="flex-1 items-center justify-center p-6">
           <View className="w-16 h-16 rounded-full bg-brand/10 items-center justify-center mb-4">
             <FontAwesome6 name="utensils" size={28} colorClassName="accent-brand" />
@@ -518,7 +571,7 @@ export default function DietRecordScreen() {
             登录后精准管理每日卡路里、记录三餐摄入与三大营养素分配。
           </Text>
           <TouchableOpacity
-            onPress={() => router.push("/login")}
+            onPress={() => router.push("/login", { returnTo: embedded ? { pathname: "/recipes", params: { section: "records" } } : { pathname: "/diet-record", ...(params.action === "add" ? { params: { action: "add" } } : {}) } })}
             className="bg-brand-fill px-8 py-3.5 rounded-2xl active:opacity-90 shadow-sm"
           >
             <Text className="text-sm font-bold text-white">立即登录</Text>
@@ -529,9 +582,9 @@ export default function DietRecordScreen() {
   }
 
   return (
-    <Screen>
+    <Screen safeAreaEdges={embedded ? ["left", "right"] : undefined}>
       <View className="flex-1">
-        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 32, width: "100%", maxWidth: 780, alignSelf: "center" }}>
+        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: embedded ? 130 : 32, width: "100%", maxWidth: 780, alignSelf: "center" }}>
           {pendingSave.pending ? <View className="mx-5 mb-4 gap-3 rounded-2xl bg-warm-soft p-4"><Text className="font-bold text-ink">上次记录尚未确认保存</Text><Text className="text-copy-muted">{pendingSave.pending.recorded_at} · {pendingSave.pending.food_name} · {pendingSave.pending.amount}</Text><TouchableOpacity accessibilityRole="button" disabled={saving} onPress={() => {
             const scope = accountScope; setSaving(true);
             void pendingSave.save().then(record => { if (mounted.current && currentAccountScope.current === scope) { setSelectedDate(record.recorded_at); refreshAfterMutation(); } }).catch(reason => { if (mounted.current && currentAccountScope.current === scope) Alert.alert("保存失败", reason instanceof Error ? reason.message : "请重试"); }).finally(() => { if (mounted.current && currentAccountScope.current === scope) setSaving(false); });
@@ -539,15 +592,15 @@ export default function DietRecordScreen() {
           {pendingSave.error ? <Text accessibilityRole="alert" className="mx-5 mb-3 text-critical">{pendingSave.error}</Text> : null}
           {/* 顶部 Header */}
           <View className="flex-row items-center px-5 pb-3 pt-3">
-            <TouchableOpacity
+            {!embedded && <TouchableOpacity
               onPress={handleBack}
               accessibilityRole="button"
               accessibilityLabel="返回"
               className="h-10 w-10 items-center justify-center rounded-full border border-line bg-surface"
             >
               <FontAwesome6 name="chevron-left" size={13} colorClassName="accent-ink" />
-            </TouchableOpacity>
-            <View className="ml-3 flex-1">
+            </TouchableOpacity>}
+            <View className={embedded ? "flex-1" : "ml-3 flex-1"}>
               <Text className="text-lg font-black text-ink">饮食记录</Text>
               <Text className="mt-0.5 text-[11px] font-medium text-copy-muted">{formattedSelectedDateText()}</Text>
             </View>
@@ -706,6 +759,9 @@ export default function DietRecordScreen() {
                       <Text className="mt-0.5 text-xs text-copy-muted" numberOfLines={1}>{[record.meal_type, record.amount].filter(Boolean).join(" · ")}</Text>
                     </View>
                     {record.calories != null ? <Text className="ml-1 text-xs text-copy-muted">{record.calories} kcal</Text> : null}
+                    <TouchableOpacity onPress={() => openEditModal(record)} accessibilityRole="button" accessibilityLabel={`${record.prepared_meal_id || record.household_meal_id ? "更正份量" : "编辑"}${record.food_name}`} className="h-11 w-10 items-center justify-center">
+                      <FontAwesome6 name="pen" size={11} colorClassName="accent-copy-muted" />
+                    </TouchableOpacity>
                     <TouchableOpacity onPress={() => handleDelete(record.id)} accessibilityRole="button" accessibilityLabel={`删除${record.food_name}`} className="-mr-2 h-11 w-11 items-center justify-center">
                       <FontAwesome6 name="trash-can" size={11} colorClassName="accent-copy-muted" />
                     </TouchableOpacity>
@@ -721,6 +777,9 @@ export default function DietRecordScreen() {
               </View>
             )}
           </View>
+
+          {embedded && isSelectedToday && <TodayWaterCard key={`${user?.id}:${sessionGeneration}:${todayStr}`} date={todayStr} />}
+          {embedded && <RecordHistoryTotals key={`${user?.id}:${sessionGeneration}`} today={todayStr} recordCount={sortedRecords.length} />}
 
           <View className="mx-5 mt-3 overflow-hidden rounded-xl border border-line bg-surface">
             <TouchableOpacity accessibilityRole="button" accessibilityLabel="7 日热量趋势"
@@ -934,7 +993,7 @@ export default function DietRecordScreen() {
                     <FontAwesome6 name="utensils" size={14} colorClassName="accent-brand" />
                   </View>
                   <View>
-                    <Text className="text-lg font-black text-ink">记一餐</Text>
+                    <Text className="text-lg font-black text-ink">{originalPortion !== null ? "更正食用份量" : editingId === null ? "记一餐" : "编辑饮食记录"}</Text>
                     <Text className="mt-0.5 text-[10px] text-copy-muted">记录到 {formattedSelectedDateText()}</Text>
                   </View>
                 </View>
@@ -948,7 +1007,15 @@ export default function DietRecordScreen() {
                 </TouchableOpacity>
               </View>
 
-              <ScrollView showsVerticalScrollIndicator={false} className="space-y-4">
+              <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} className="space-y-4">
+                {originalPortion !== null ? (
+                  <View className="gap-3">
+                    <Text className="text-base font-bold text-ink">{foodName}</Text>
+                    <Text className="text-sm text-copy-muted">原来记了 {originalPortion}。更正后会同步更新待吃份量和营养，不会再扣一次原料。</Text>
+                    <TextInput value={amount} onChangeText={setAmount} accessibilityLabel="实际食用份量"
+                      keyboardType="decimal-pad" className="rounded-xl border border-line bg-canvas px-4 py-3 text-ink" />
+                  </View>
+                ) : <>
                 <View className="flex-row gap-3">
                   <View className="w-28">
                     <Text className="text-xs font-bold text-copy-muted mb-1">进食时间 *</Text>
@@ -1094,6 +1161,8 @@ export default function DietRecordScreen() {
                   </View>
                 </View>
 
+                </>}
+
                 {/* 打卡保存按钮 */}
                 <TouchableOpacity
                   onPress={handleSave}
@@ -1103,13 +1172,14 @@ export default function DietRecordScreen() {
                   {saving ? (
                     <ActivityIndicator colorClassName="accent-on-brand" />
                   ) : (
-                    <Text className="text-base font-bold text-white">保存这餐</Text>
+                    <Text className="text-base font-bold text-white">{editingId === null ? "保存这餐" : "保存修改"}</Text>
                   )}
                 </TouchableOpacity>
               </ScrollView>
             </View>
           </View>
         </Modal>
+        {actionAlert.dialog}
       </View>
     </Screen>
   );

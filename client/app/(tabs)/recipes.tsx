@@ -1,1 +1,1 @@
-export { RecipeLibraryScreen as default } from "@/screens/inventory";
+export { default } from "@/screens/food-journal";

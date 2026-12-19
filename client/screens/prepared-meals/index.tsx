@@ -272,7 +272,7 @@ function PreparedMealsAccount({ userId, generation }: { userId?: number; generat
     <View className="px-5 py-4 flex-row items-center justify-between"><TouchableOpacity onPress={() => router.back()}><Text className="text-brand">返回</Text></TouchableOpacity><Text className="text-xl font-bold text-ink">待吃餐</Text><TouchableOpacity disabled={saving} onPress={() => { setSubmitError(""); load(); }}><Text className="text-brand">刷新</Text></TouchableOpacity></View>
     <ScrollView ref={list} contentContainerClassName="p-5 gap-4">
       {savedRecord && <TouchableOpacity accessibilityRole="button"
-        onPress={() => router.push("/diet-record", { view_date: savedRecord.recorded_at, view_record_id: savedRecord.id })}
+        onPress={() => router.push("/recipes", { section: "records", view_date: savedRecord.recorded_at, view_record_id: savedRecord.id })}
         className="min-h-12 justify-center rounded-xl bg-brand-soft p-3">
         <Text className="text-ink">{savedRecord.food_name} · {savedRecord.amount} 已记入 {savedRecord.recorded_at}</Text>
         <Text className="font-bold text-brand">查看饮食记录</Text>
@@ -283,7 +283,7 @@ function PreparedMealsAccount({ userId, generation }: { userId?: number; generat
       {loading ? <ActivityIndicator /> : null}
       {error ? <Text className="text-danger">{error}</Text> : null}
       {recovering ? <Text className="text-copy-muted">正在恢复上次提交…</Text> : null}
-      {pendingError ? <View className="rounded-2xl bg-warm-soft p-4 gap-3"><Text className="text-danger">{pendingError}</Text><TouchableOpacity onPress={() => router.push("/diet-record")}><Text className="font-bold text-brand">查看饮食记录</Text></TouchableOpacity></View> : null}
+      {pendingError ? <View className="rounded-2xl bg-warm-soft p-4 gap-3"><Text className="text-danger">{pendingError}</Text><TouchableOpacity onPress={() => router.push("/recipes", { section: "records" })}><Text className="font-bold text-brand">查看饮食记录</Text></TouchableOpacity></View> : null}
       {pending ? <View className="rounded-2xl bg-warm-soft p-4 gap-3"><Text className="text-ink">上次提交尚未确认结果，先重试以避免重复记录。</Text><TouchableOpacity disabled={saving || recovering || Boolean(pendingError)} onPress={() => void submit(pending)}><Text className="font-bold text-brand">重试原提交</Text></TouchableOpacity></View> : null}
       {!loading && !error && !meals.some(meal => meal.remaining_servings > 0) ? <Text className="text-copy-muted">还没有待吃餐。完成制作时可保存剩余份量。</Text> : null}
       <TouchableOpacity onPress={() => setShowHistory(value => !value)}><Text className="text-brand">{showHistory ? "只看待吃餐" : "同时查看已吃完或丢弃的制作记录"}</Text></TouchableOpacity>

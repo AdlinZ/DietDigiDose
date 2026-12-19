@@ -3,6 +3,8 @@ import { productionReservations, validateProductionTargets, type ProductionTarge
 import { parseJson } from "../mealPlans/formatters.js";
 import { SqliteMealAllocationsRepository } from "../mealAllocations/sqliteRepository.js";
 import { chooseAllocation, restoredAllocation, allocationMealType } from "../mealAllocations/model.js";
+import { conflict, correctPreparedPortion, correctHouseholdPortion, correctedReceipt, effectiveIntake, unchangedOrStale, type PortionCorrection } from "./intakeCorrection.js";
+import { reservationTotals } from "../households/reservations.js";
 import { mealEventIdentity, replayMealEvent } from "./mealEventIdentity.js";
 import { coreLoopEnvironment } from "../../services/coreLoopEnvironment.js";
 import { appendSqliteMaintenanceEvent } from "../planMaintenance/sqliteEventWriter.js";
@@ -57,6 +59,60 @@ export class SqliteDietRecordsRepository implements DietRecordsRepository {
     })();
   }
 
+  async update(userId: number, id: number, record: PreparedDietRecord) {
+    return this.database.transaction(() => {
+      const updated = this.database.prepare(`UPDATE diet_records
+        SET meal_type=?,food_name=?,amount=?,calories=?,protein=?,carbs=?,fat=?,recorded_at=?,recorded_time=?,image_url=?
+        WHERE id=? AND user_id=? AND NOT EXISTS (SELECT 1 FROM prepared_meal_events WHERE diet_record_id=diet_records.id AND user_id=diet_records.user_id)
+        AND NOT EXISTS (SELECT 1 FROM household_meal_events WHERE diet_record_id=diet_records.id AND user_id=diet_records.user_id) RETURNING *`)
+        .get(record.meal_type, record.food_name, record.amount, record.calories ?? null, record.protein ?? null, record.carbs ?? null,
+        record.fat ?? null, record.recorded_at, record.recorded_time, record.image_url || null, id, userId) as Record<string, unknown> | undefined;
+      if (updated) return updated;
+      if (this.database.prepare("SELECT 1 FROM diet_records WHERE id=? AND user_id=?").get(id, userId))
+        throw new InventoryQuantityError("DIET_RECORD_LINKED", "此记录关联食用份量，请从原记录撤销误记后重新登记");
+      return null;
+    })();
+  }
+
+  async correctPortion(userId: number, id: number, change: PortionCorrection) {
+    return this.database.transaction(() => {
+      const record = this.database.prepare(`SELECT * FROM diet_records WHERE id=? AND user_id=?`).get(id,userId) as Record<string,unknown> | undefined;
+      if (!record) return null;
+      const readEvent = (table: "household_meal_events" | "prepared_meal_events") =>
+        this.database.prepare(`SELECT * FROM ${table} WHERE diet_record_id=? AND user_id=?`).get(id,userId) as Record<string,unknown> | undefined;
+      const household = readEvent("household_meal_events");
+      const event = household ?? readEvent("prepared_meal_events");
+      if (!event) throw conflict("此条是手动记录，请使用编辑");
+      const save = (next: PreparedDietRecord) =>
+        this.database.prepare(`UPDATE diet_records SET amount=?,calories=?,protein=?,carbs=?,fat=? WHERE id=? AND user_id=? RETURNING *`).get(next.amount,next.calories ?? null,next.protein ?? null,next.carbs ?? null,next.fat ?? null,id,userId) as Record<string,unknown>;
+      if (unchangedOrStale(event,change)) return record;
+      if (household) {
+        const member = this.database.prepare(`SELECT id FROM household_members WHERE household_id=? AND user_id=?`).get(event.household_id,userId) as {id:number} | undefined;
+        if (!member || Number(member.id) !== Number(event.membership_id)) throw conflict("家庭成员身份已变化");
+        const meal = this.database.prepare(`SELECT * FROM household_meal_batches WHERE id=? AND household_id=?`).get(event.meal_id,event.household_id) as Record<string,unknown> | undefined;
+        if (!meal) throw conflict();
+        const reservations = this.database.prepare(`SELECT membership_id,servings FROM household_meal_reservations WHERE meal_id=?`).all(meal.id) as Record<string,unknown>[];
+        const next = correctHouseholdPortion(meal,event,record,change.servings,reservationTotals(reservations,Number(member.id)));
+        if (next.reservation > 0) this.database.prepare(`INSERT INTO household_meal_reservations(meal_id,membership_id,servings) VALUES(?,?,?) ON CONFLICT(meal_id,membership_id) DO UPDATE SET servings=excluded.servings`).run(meal.id,member.id,next.reservation);
+        else this.database.prepare(`DELETE FROM household_meal_reservations WHERE meal_id=? AND membership_id=?`).run(meal.id,member.id);
+        this.database.prepare(`UPDATE household_meal_batches SET remaining_servings=?,version=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`).run(next.remaining,next.version,meal.id);
+        this.database.prepare(`UPDATE household_meal_events SET result_json=? WHERE id=?`).run(correctedReceipt(event,{servings:change.servings,version:next.version,reservedUsed:next.reservedUsed}),event.id);
+        return save(next.record);
+      }
+      const raw = this.database.prepare(`SELECT * FROM prepared_meals WHERE id=? AND user_id=?`).get(event.prepared_meal_id,userId) as Record<string,unknown> | undefined;
+      if (!raw) throw conflict();
+      const meal = formatPreparedMeal(raw);
+      const allocations = new SqliteMealAllocationsRepository(this.database);
+      const next = correctPreparedPortion(meal,event,record,change.servings,allocations.list(userId,meal.id));
+      if (next.allocation) allocations.update(userId,next.allocation);
+      this.database.prepare(`UPDATE prepared_meals SET remaining_servings=?,version=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND user_id=?`).run(next.remaining,next.version,meal.id,userId);
+      this.database.prepare(`UPDATE prepared_meal_events SET result_json=? WHERE id=?`).run(correctedReceipt(event,{servings:change.servings,version:next.version,allocation:next.allocation}),event.id);
+      appendSqliteMaintenanceEvent(this.database, { userId, kind: "intake_correction", sourceId: `${event.id}:${next.version}`,
+        subjectId: meal.id, details: { mode: "adjust_portion", version: next.version, planItemId: meal.plan_item_id } });
+      return save(next.record);
+    })();
+  }
+
   async remove(userId: number, id: number, mode?: "undo_eating" | "delete_intake") {
     return this.database.transaction(() => {
       const householdCorrection = this.database.prepare("SELECT mode FROM household_meal_intake_corrections WHERE user_id=? AND original_diet_record_id=?").get(userId,id) as { mode: string } | undefined;
@@ -73,9 +129,10 @@ export class SqliteDietRecordsRepository implements DietRecordsRepository {
           if (!member || Number(member.id) !== Number(householdEvent.membership_id)) throw new InventoryQuantityError("PREPARED_MEAL_CORRECTION_CONFLICT","家庭成员身份已变化，不能归还份量；可仅删除个人摄入");
           const meal = this.database.prepare("SELECT * FROM household_meal_batches WHERE id=? AND household_id=?").get(householdEvent.meal_id,householdEvent.household_id) as Record<string,unknown> | undefined;
           if (!meal) throw new InventoryQuantityError("PREPARED_MEAL_CORRECTION_CONFLICT","家庭批次不存在，无法归还份量");
-          restored = undoHouseholdMealIntake(meal,householdEvent);
-          if (Number(householdEvent.reserved_servings_used) > 0) this.database.prepare("INSERT INTO household_meal_reservations(meal_id,membership_id,servings) VALUES(?,?,?) ON CONFLICT(meal_id,membership_id) DO UPDATE SET servings=servings+excluded.servings")
-            .run(householdEvent.meal_id,householdEvent.membership_id,householdEvent.reserved_servings_used);
+          const effective = effectiveIntake(householdEvent);
+          restored = undoHouseholdMealIntake(meal,effective);
+          if (effective.reserved_servings_used > 0) this.database.prepare("INSERT INTO household_meal_reservations(meal_id,membership_id,servings) VALUES(?,?,?) ON CONFLICT(meal_id,membership_id) DO UPDATE SET servings=servings+excluded.servings")
+            .run(householdEvent.meal_id,householdEvent.membership_id,effective.reserved_servings_used);
           this.database.prepare("UPDATE household_meal_batches SET remaining_servings=?,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?").run(restored,householdEvent.meal_id);
         }
         this.database.prepare("INSERT INTO household_meal_intake_corrections(id,user_id,event_id,original_diet_record_id,mode,result_json) VALUES(?,?,?,?,?,?)")
@@ -92,13 +149,14 @@ export class SqliteDietRecordsRepository implements DietRecordsRepository {
         if (!mode) throw new InventoryQuantityError("PREPARED_MEAL_DELETE_MODE_REQUIRED", "此记录关联待吃餐，请选择撤销误记食用或仅删除摄入记录");
         const row = this.database.prepare("SELECT * FROM prepared_meals WHERE id=? AND user_id=?").get(event.prepared_meal_id, userId) as Record<string, unknown>;
         const meal = formatPreparedMeal(row);
-        const next = mode === "undo_eating" ? undoMealIntake(meal, event) : meal;
+        const effective = effectiveIntake(event);
+        const next = mode === "undo_eating" ? undoMealIntake(meal, effective) : meal;
         if (mode === "undo_eating") {
           const changed = this.database.prepare("UPDATE prepared_meals SET remaining_servings=?,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND user_id=? AND version=?")
             .run(next.remaining_servings, meal.id, userId, meal.version);
           if (changed.changes !== 1) throw new InventoryQuantityError("PREPARED_MEAL_CORRECTION_CONFLICT", "餐食已变化，请刷新后重试");
           const allocationRepository = new SqliteMealAllocationsRepository(this.database);
-          const allocation = restoredAllocation(allocationRepository.list(userId, meal.id), event.result_json, Number(event.servings));
+          const allocation = restoredAllocation(allocationRepository.list(userId, meal.id), effective.result_json, effective.servings);
           if (allocation) allocationRepository.update(userId, allocation);
         }
         this.database.prepare("INSERT INTO prepared_meal_intake_corrections(id,user_id,event_id,original_diet_record_id,mode,result_json) VALUES(?,?,?,?,?,?)")

@@ -2,11 +2,11 @@ import { useState } from "react";
 import { Text, TextInput, TouchableOpacity, useWindowDimensions, View } from "react-native";
 import FontAwesome6 from "@/components/ThemedFontAwesome6";
 
-function Choice({ label, selected, onPress }: { label: string; selected: boolean; onPress: () => void }) {
+function Choice({ label, selected, disabled = false, onPress }: { label: string; selected: boolean; disabled?: boolean; onPress: () => void }) {
   const { width } = useWindowDimensions();
   return (
     <TouchableOpacity accessibilityRole="button" accessibilityLabel={label}
-      accessibilityState={{ selected }} onPress={onPress} className="min-h-11 min-w-11 justify-center">
+      accessibilityState={{ selected, disabled }} disabled={disabled} onPress={onPress} className="min-h-11 min-w-11 justify-center disabled:opacity-50">
       <View className={`items-center rounded-full py-1.5 ${width < 365 ? "px-1.5" : "px-3"} ${selected ? "bg-brand-fill" : ""}`}>
         <Text className={selected ? "text-sm font-bold text-on-brand" : "text-sm font-medium text-ink/80"}>{label}</Text>
       </View>
@@ -59,7 +59,12 @@ const categories = [
 ];
 const matchFilters = ["全部", "完全可做", "缺1-2样", "优先临期"];
 
-export function RecipeFilters({ search, onSearch, category, onCategory, time, onTime, match, onMatch }: {
+type RecipeScope = "official" | "personal";
+
+export function RecipeFilters({ search, onSearch, category, onCategory, time, onTime, match, onMatch, scope, onScope, canViewPersonal }: {
+  scope: RecipeScope;
+  onScope: (scope: RecipeScope) => void;
+  canViewPersonal: boolean;
   search: string;
   onSearch: (value: string) => void;
   category: string;
@@ -70,9 +75,11 @@ export function RecipeFilters({ search, onSearch, category, onCategory, time, on
   onMatch: (value: string) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const personal = scope === "personal";
   const count = Number(time > 0) + Number(match !== "全部");
+  const filterLabel = personal ? "我的食谱" : "筛选";
   return (
-    <View className="mx-4 mb-1.5">
+    <View className="mx-4 mb-1.5 mt-2">
       <View className="mb-1.5 flex-row items-center gap-3">
         <View className="min-h-11 flex-1 flex-row items-center gap-2 rounded-2xl border border-line bg-kitchen-paper px-3">
           <FontAwesome6 name="magnifying-glass" size={14} colorClassName="accent-copy-muted" />
@@ -86,11 +93,11 @@ export function RecipeFilters({ search, onSearch, category, onCategory, time, on
             </TouchableOpacity>
           )}
         </View>
-        <TouchableOpacity accessibilityRole="button" accessibilityLabel={count ? `筛选，已选 ${count} 项` : "筛选"}
-          accessibilityState={{ expanded, selected: count > 0 }} onPress={() => setExpanded(!expanded)}
-          className={`min-h-11 flex-row items-center gap-1.5 rounded-xl px-2 ${expanded || count ? "bg-kitchen-sage" : ""}`}>
+        <TouchableOpacity accessibilityRole="button" accessibilityLabel={personal ? `筛选，当前为我的食谱${count ? `，已选 ${count} 项` : ""}` : count ? `筛选，已选 ${count} 项` : "筛选"}
+          accessibilityState={{ expanded, selected: personal || count > 0 }} onPress={() => setExpanded(!expanded)}
+          className={`min-h-11 flex-row items-center gap-1.5 rounded-xl px-2 ${expanded || personal || count ? "bg-kitchen-sage" : ""}`}>
           <FontAwesome6 name="sliders" size={14} colorClassName="accent-brand-strong" />
-          <Text className="text-sm font-semibold text-brand-strong">筛选{count ? ` ${count}` : ""}</Text>
+          <Text className="text-sm font-semibold text-brand-strong">{filterLabel}{count ? ` ${count}` : ""}</Text>
         </TouchableOpacity>
       </View>
       <View className="flex-row flex-wrap justify-between">
@@ -100,6 +107,12 @@ export function RecipeFilters({ search, onSearch, category, onCategory, time, on
       </View>
       {expanded && (
         <View className="mt-1 border-t border-line pt-1">
+          <View className="flex-row flex-wrap items-center">
+            <Text className="mr-2 text-xs text-copy-muted">范围</Text>
+            <Choice label="官方库" selected={!personal} onPress={() => onScope("official")} />
+            <Choice label={canViewPersonal ? "我的食谱" : "我的食谱（登录后）"} selected={personal}
+              disabled={!canViewPersonal} onPress={() => onScope("personal")} />
+          </View>
           <View className="flex-row flex-wrap items-center">
             <Text className="mr-2 text-xs text-copy-muted">用时</Text>
             {[0, 15, 30].map(limit => (
@@ -113,11 +126,11 @@ export function RecipeFilters({ search, onSearch, category, onCategory, time, on
             ))}
           </View>
           <View className="flex-row items-center justify-end gap-6">
-            <TouchableOpacity accessibilityRole="button" accessibilityLabel="重置用时和库存筛选" onPress={() => { onTime(0); onMatch("全部"); }}
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel="重置食谱筛选" onPress={() => { onScope("official"); onTime(0); onMatch("全部"); }}
               className="min-h-11 justify-center px-2">
               <Text className="text-sm text-ink">重置</Text>
             </TouchableOpacity>
-            <TouchableOpacity accessibilityRole="button" onPress={() => setExpanded(false)} className="min-h-11 justify-center px-2">
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel="收起筛选" onPress={() => setExpanded(false)} className="min-h-11 justify-center px-2">
               <Text className="text-sm font-bold text-brand">收起筛选</Text>
             </TouchableOpacity>
           </View>

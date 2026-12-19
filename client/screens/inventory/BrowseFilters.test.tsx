@@ -43,8 +43,10 @@ test("recipe shortcuts highlight the selected key and collapsed filters keep the
     const [category, setCategory] = useState("全部");
     const [time, setTime] = useState(0);
     const [match, setMatch] = useState("全部");
+    const [scope, setScope] = useState<"official" | "personal">("official");
     return <RecipeFilters search="豆腐" onSearch={update} category={category} onCategory={setCategory}
-      time={time} onTime={setTime} match={match} onMatch={setMatch} />;
+      time={time} onTime={setTime} match={match} onMatch={setMatch}
+      scope={scope} onScope={setScope} canViewPersonal />;
   }
   const { press, button, unmount } = mount(<Filters />);
   for (const label of ["增肌", "减脂", "快手菜", "库存匹配"]) {
@@ -52,7 +54,16 @@ test("recipe shortcuts highlight the selected key and collapsed filters keep the
     expect(button(label)!.props.accessibilityState.selected).toBe(true);
   }
   expect(button("优先临期")).toBeUndefined();
+  expect(button("官方库")).toBeUndefined();
+  expect(button("我的食谱")).toBeUndefined();
   press("筛选");
+  expect(button("官方库")!.props.accessibilityState.selected).toBe(true);
+  press("我的食谱");
+  press("收起筛选");
+  expect(button("我的食谱")).toBeUndefined();
+  press("筛选，当前为我的食谱");
+  expect(button("我的食谱")!.props.accessibilityState.selected).toBe(true);
+  press("官方库");
   press("15 分钟内");
   press("优先临期");
   press("筛选，已选 2 项");
@@ -60,7 +71,7 @@ test("recipe shortcuts highlight the selected key and collapsed filters keep the
   press("筛选，已选 2 项");
   expect(button("15 分钟内")!.props.accessibilityState.selected).toBe(true);
   expect(button("优先临期")!.props.accessibilityState.selected).toBe(true);
-  press("重置用时和库存筛选");
+  press("重置食谱筛选");
   expect(button("筛选")!.props.accessibilityState.selected).toBe(false);
   expect(button("库存匹配")!.props.accessibilityState.selected).toBe(true);
   press("清空搜索");

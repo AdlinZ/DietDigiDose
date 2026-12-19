@@ -42,15 +42,14 @@ jest.mock("@/services/api", () => ({
   recommendationsApi: { event: async () => ({}) },
 }));
 
-test("the kitchen tab and today summary both open the journal", async () => {
+test("the kitchen summary opens the canonical food journal", async () => {
   let tree!: renderer.ReactTestRenderer;
   try {
     await act(async () => { tree = renderer.create(<HomeScreen />); });
-    for (const label of ["手记", "查看饮食手记"]) {
-      mockNavigate.mockClear();
-      act(() => { tree.root.findByProps({ accessibilityLabel: label }).props.onPress(); });
-      expect(mockNavigate).toHaveBeenCalledWith("/journal");
-    }
+    mockNavigate.mockClear();
+    act(() => { tree.root.findByProps({ accessibilityLabel: "查看饮食记录" }).props.onPress(); });
+    expect(mockNavigate).toHaveBeenCalledWith("/recipes", { section: "records" });
+    expect(tree.root.findAllByProps({ accessibilityLabel: "手记" })).toHaveLength(0);
   } finally { if (tree) act(() => tree.unmount()); }
 });
 
@@ -199,12 +198,12 @@ test("recommendations and kitchen notes stay together above shortcuts, and swipe
   }
 });
 
-test("kitchen keeps four section tabs without duplicating the recipe library", async () => {
+test("kitchen keeps three section tabs without duplicating the food journal", async () => {
   let tree!: renderer.ReactTestRenderer;
   await act(async () => { tree = renderer.create(<HomeScreen />); });
   try {
     const tabs = tree.root.findAllByType(TouchableOpacity).filter(node => node.props.accessibilityRole === "tab");
-    expect(tabs.map(node => node.props.accessibilityLabel)).toEqual(["今日", "保鲜库", "备餐", "手记"]);
+    expect(tabs.map(node => node.props.accessibilityLabel)).toEqual(["今日", "保鲜库", "备餐"]);
     expect(tree.root.findAllByType(Text).some(node => node.props.children === "我的厨房")).toBe(false);
     act(() => tabs[2].props.onPress());
     expect(mockNavigate).toHaveBeenLastCalledWith("/prep");

@@ -448,7 +448,7 @@ describe("CookingModeScreen", () => {
     }
     if (amount) {
       await press("查看饮食记录");
-      expect(mockRouter.replace).toHaveBeenLastCalledWith("/diet-record", { view_date: day, view_record_id: 42 });
+      expect(mockRouter.replace).toHaveBeenLastCalledWith("/recipes", { section: "records", view_date: day, view_record_id: 42 });
     }
     if (queue) {
       await press("继续下一道");

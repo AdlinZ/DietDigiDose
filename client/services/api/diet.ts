@@ -33,5 +33,11 @@ export const dietApi = {
   preparedMeals: (apiFetch: ApiFetch, options: Pick<RequestInit, "cache"> = {}) =>
     requestJson<PreparedMeal[]>(apiFetch, "/api/v1/diet-records/prepared-meals", options),
   mealEvent: (apiFetch: ApiFetch, id: string, input: PreparedMealEventInput) => requestJson<{ prepared_meal: PreparedMeal; diet_record: DietRecord | null; repeated: boolean }>(apiFetch, `/api/v1/diet-records/prepared-meals/${encodeURIComponent(id)}/events`, { method: "POST", body: JSON.stringify(input) }),
+  correctPortion: (apiFetch: ApiFetch, id: number, servings: number, expected_servings: number) =>
+    requestJson<DietRecord>(apiFetch, `/api/v1/diet-records/${id}/portion`, {
+      method: "PUT", body: JSON.stringify({ servings, expected_servings }),
+    }),
+  update: (apiFetch: ApiFetch, id: number, input: Omit<DietRecordInput, "idempotency_key">) =>
+    requestJson<DietRecord>(apiFetch, `/api/v1/diet-records/${id}`, { method: "PUT", body: JSON.stringify(input) }),
   remove: (apiFetch: ApiFetch, id: number, mode?: "undo_eating" | "delete_intake") => requestJson<{ message: string }>(apiFetch, `/api/v1/diet-records/${id}${mode ? `?mode=${mode}` : ""}`, { method: "DELETE" }),
 };

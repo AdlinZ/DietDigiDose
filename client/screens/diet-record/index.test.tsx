@@ -1,12 +1,14 @@
 import React from "react";
 import renderer, { act } from "react-test-renderer";
-import { ActivityIndicator, AppState, Alert, Modal, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { ActivityIndicator, AppState, Alert, Modal, Platform, Text, TextInput, TouchableOpacity, View } from "react-native";
 import type { DietRecord } from "@/services/api";
 
 const mockList = jest.fn();
 const mockInvalidateLists = jest.fn();
 const mockCreate = jest.fn();
 const mockRemove = jest.fn();
+const mockUpdate = jest.fn();
+const mockCorrect = jest.fn();
 const mockVision = jest.fn();
 const mockWait = jest.fn();
 const mockPick = jest.fn();
@@ -17,7 +19,7 @@ let mockSessionGeneration = 1;
 let mockParams: Record<string, string> = {};
 
 jest.mock("@/services/api", () => ({
-  dietApi: { invalidateLists: (...args: unknown[]) => mockInvalidateLists(...args), list: (...args: unknown[]) => mockList(...args), create: (...args: unknown[]) => mockCreate(...args), remove: (...args: unknown[]) => mockRemove(...args) },
+  dietApi: { invalidateLists: (...args: unknown[]) => mockInvalidateLists(...args), list: (...args: unknown[]) => mockList(...args), create: (...args: unknown[]) => mockCreate(...args), update: (...args: unknown[]) => mockUpdate(...args), correctPortion: (...args: unknown[]) => mockCorrect(...args), remove: (...args: unknown[]) => mockRemove(...args) },
   aiApi: { visionFood: (...args: unknown[]) => mockVision(...args) },
   waitForAgentRun: (...args: unknown[]) => mockWait(...args),
   ApiError: class extends Error {},
@@ -358,4 +360,58 @@ test("history expands the seven-day trend with separate unknown, zero and failed
     expect(labels).toContain("未读取");
     expect(labels).toContain("未记录");
   } finally { act(() => tree.unmount()); }
+});
+
+
+test("edits the original manual entry without creating another", async () => {
+  const original = record("测试午餐");
+  mockList.mockResolvedValue([original]);
+  mockUpdate.mockResolvedValue({ ...original, food_name: "已修正午餐" });
+  const tree = await renderScreen();
+  await act(async () => { press(tree, "编辑测试午餐"); });
+  const name = tree.root.findAllByType(TextInput).find(node => node.props.value === "测试午餐")!;
+  act(() => name.props.onChangeText("已修正午餐"));
+  await act(async () => { press(tree, "保存修改"); });
+  expect(mockUpdate).toHaveBeenCalledWith(mockAuthFetch, original.id, expect.objectContaining({ food_name: "已修正午餐" }));
+  expect(mockCreate).not.toHaveBeenCalled();
+  act(() => tree.unmount());
+});
+
+test("linked intake offers a portion correction, not a manual overwrite", async () => {
+  mockList.mockResolvedValue([{ ...record("关联餐"), prepared_meal_id: "test-meal" }]);
+  const tree = await renderScreen();
+  expect(tree.root.findAllByProps({ accessibilityLabel: "编辑关联餐" })).toHaveLength(0);
+  mockCorrect.mockResolvedValue({ ...record("关联餐"), amount: "0.5份" });
+  await act(async () => { press(tree, "更正份量关联餐"); });
+  const field = tree.root.findAllByType(TextInput).find(node => node.props.accessibilityLabel === "实际食用份量")!;
+  act(() => field.props.onChangeText("0.5"));
+  await act(async () => { press(tree, "保存修改"); });
+  expect(mockCorrect).toHaveBeenCalledWith(mockAuthFetch, 1, 0.5, 1);
+  expect(mockUpdate).not.toHaveBeenCalled();
+  expect(tree.root.findAllByProps({ accessibilityLabel: "删除关联餐" }).length).toBeGreaterThan(0);
+  act(() => tree.unmount());
+});
+
+test("web deletion presents explicit cancel and delete choices", async () => {
+  const original = Platform.OS;
+  const originalWindow = globalThis.window;
+  Object.defineProperty(globalThis, "window", { value: { addEventListener: jest.fn(), removeEventListener: jest.fn() }, configurable: true });
+  Object.defineProperty(Platform, "OS", { value: "web", configurable: true });
+  let tree: renderer.ReactTestRenderer | undefined;
+  try {
+    mockList.mockResolvedValue([record("网页验收餐")]);
+    tree = await renderScreen();
+    await act(async () => { press(tree!, "删除网页验收餐"); });
+    expect(output(tree)).toContain("确认删除");
+    await act(async () => { press(tree!, "取消"); });
+    expect(mockRemove).not.toHaveBeenCalled();
+    await act(async () => { press(tree!, "删除网页验收餐"); });
+    await act(async () => { press(tree!, "删除"); });
+    expect(mockRemove).toHaveBeenCalledTimes(1);
+    expect(mockRemove).toHaveBeenCalledWith(mockAuthFetch, 1, undefined);
+  } finally {
+    if (tree) act(() => tree!.unmount());
+    Object.defineProperty(Platform, "OS", { value: original, configurable: true });
+    Object.defineProperty(globalThis, "window", { value: originalWindow, configurable: true });
+  }
 });

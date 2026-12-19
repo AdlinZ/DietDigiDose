@@ -1,7 +1,7 @@
 {
   "name": "dietdigidose",
   "private": true,
-  "version": "1.0.6",
+  "version": "1.1.0",
   "scripts": {
     "dev:client": "pnpm --dir ./client start",
     "dev:server": "pnpm --dir ./server dev",

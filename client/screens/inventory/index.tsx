@@ -95,11 +95,11 @@ export default function InventoryScreen() {
   return <PantryAndRecipes />;
 }
 
-export function RecipeLibraryScreen() {
-  return <PantryAndRecipes recipeLibraryOnly />;
+export function RecipeLibraryScreen({ embedded = false }: { embedded?: boolean }) {
+  return <PantryAndRecipes recipeLibraryOnly embedded={embedded} />;
 }
 
-function PantryAndRecipes({ recipeLibraryOnly = false }: { recipeLibraryOnly?: boolean }) {
+function PantryAndRecipes({ recipeLibraryOnly = false, embedded = false }: { recipeLibraryOnly?: boolean; embedded?: boolean }) {
   const focused = useIsFocused();
   const insets = useSafeAreaInsets();
   const colors = useAppThemeColors();
@@ -124,7 +124,6 @@ function PantryAndRecipes({ recipeLibraryOnly = false }: { recipeLibraryOnly?: b
     setItems,
     recipes,
     recipeTotal,
-    recipeLibrarySummary,
     hasMoreRecipes: hasMoreRecipePages,
     kitchenware,
     kitchenwareCatalog,
@@ -1310,12 +1309,12 @@ function PantryAndRecipes({ recipeLibraryOnly = false }: { recipeLibraryOnly?: b
   };
 
   return (
-    <Screen safeAreaEdges={["top", "left", "right"]}>
-      {recipeLibraryOnly ? (
+    <Screen safeAreaEdges={embedded ? ["left", "right"] : ["top", "left", "right"]}>
+      {recipeLibraryOnly ? (!embedded && (
         <View className="border-b border-line bg-canvas px-5 pb-3 pt-4">
           <Text accessibilityRole="header" style={songti} className="text-3xl font-black text-ink">食谱</Text>
         </View>
-      ) : <KitchenHeader active="inventory" onSegment={setActiveSegment} />}
+      )) : <KitchenHeader active="inventory" onSegment={setActiveSegment} />}
       <ScrollView
         ref={scrollRef}
         keyboardShouldPersistTaps="handled"
@@ -1337,26 +1336,20 @@ function PantryAndRecipes({ recipeLibraryOnly = false }: { recipeLibraryOnly?: b
         />}
         className="bg-canvas"
       >
-        <InventorySegmentTabs
-          active={activeSegment}
-          counts={{
-            inventory: items.length,
-            kitchenware: kitchenware.length,
-            official: isAuthenticated ? recipeLibrarySummary.official : recipeTotal,
-            personal: recipeLibrarySummary.personal,
-          }}
-          library={activeRecipeLibrary}
-          onLibraryChange={setRecipeLibrary}
-          signedIn={isAuthenticated}
-          onHistory={openHistoryModal}
-          onChange={setActiveSegment}
-          onAdd={() => {
-            if (activeSegment === "inventory") openAddModal();
-            else if (activeSegment === "recipes") router.push("/recipe-submit");
-            else if (isAuthenticated) openKitchenwareModal();
-            else router.push("/login", { returnTo: { pathname: "/inventory", params: { segment: "kitchenware" } } });
-          }}
-        />
+        {activeSegment !== "recipes" && (
+          <InventorySegmentTabs
+            active={activeSegment}
+            counts={{ inventory: items.length, kitchenware: kitchenware.length }}
+            signedIn={isAuthenticated}
+            onHistory={openHistoryModal}
+            onChange={setActiveSegment}
+            onAdd={() => {
+              if (activeSegment === "inventory") openAddModal();
+              else if (isAuthenticated) openKitchenwareModal();
+              else router.push("/login", { returnTo: { pathname: "/inventory", params: { segment: "kitchenware" } } });
+            }}
+          />
+        )}
 
         {sectionErrors[activeSegment] && !(activeSegment === "inventory" && inventoryUnavailable) && !(activeSegment === "recipes" && recipesUnavailable) ? (
           <TouchableOpacity
@@ -1431,6 +1424,12 @@ function PantryAndRecipes({ recipeLibraryOnly = false }: { recipeLibraryOnly?: b
                     <FontAwesome6 name="chevron-right" size={10} colorClassName="accent-brand" />
                   </TouchableOpacity>
                 )}
+                <TouchableOpacity accessibilityRole="button" accessibilityLabel="打开库存周报" onPress={() => router.push("/inventory-insights")}
+                  className="mx-4 mb-1.5 min-h-11 flex-row items-center gap-2 px-2">
+                  <FontAwesome6 name="chart-line" size={14} colorClassName="accent-brand" />
+                  <Text className="flex-1 text-sm font-semibold text-brand-strong">库存周报</Text>
+                  <FontAwesome6 name="chevron-right" size={10} colorClassName="accent-brand" />
+                </TouchableOpacity>
                 <InventoryFilters category={activeInventoryCategory} onChange={setActiveInventoryCategory} />
 
                 <View className="px-4">
@@ -1596,6 +1595,7 @@ function PantryAndRecipes({ recipeLibraryOnly = false }: { recipeLibraryOnly?: b
         {activeSegment === "recipes" && (
           <View className="flex-1">
             <RecipeFilters
+              scope={activeRecipeLibrary} onScope={setRecipeLibrary} canViewPersonal={isAuthenticated}
               search={recipeSearchQuery} onSearch={setRecipeSearchQuery}
               category={activeRecipeCategory} onCategory={setActiveRecipeCategory}
               time={cookTimeLimit} onTime={setCookTimeLimit}

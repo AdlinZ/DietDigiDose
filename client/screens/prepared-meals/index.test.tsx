@@ -481,7 +481,7 @@ test("eating a previously prepared meal opens the record on its actual eating da
       type: "eat", recorded_at: "2026-12-17", servings: 1,
     }));
     await act(async () => { press(tree, "查看饮食记录"); });
-    expect(mockPush).toHaveBeenCalledWith("/diet-record", { view_date: "2026-12-17", view_record_id: 92 });
+    expect(mockPush).toHaveBeenCalledWith("/recipes", { section: "records", view_date: "2026-12-17", view_record_id: 92 });
   } finally { act(() => tree.unmount()); }
 });
 

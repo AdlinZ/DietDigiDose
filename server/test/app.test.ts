@@ -5142,3 +5142,75 @@ test("queue HTTP preserves a current unknown cooking time instead of an old snap
     assert.equal((listed.body as JsonObject[]).find(row => row.recipeId === id)!.cookTime, cookTime);
   }
 });
+
+
+test("food journal edits one owned manual diet entry through HTTP", async () => {
+  const creator = await register("food-journal-edit@example.invalid");
+  const other = await register("food-journal-other@example.invalid");
+  const input = { food_name: "测试便当", meal_type: "午餐", amount: "1份", recorded_at: "2026-12-18", recorded_time: "12:00" };
+  const entry = await api("/api/v1/diet-records", { method: "POST", token: creator.token, body: JSON.stringify(input) });
+  assert.equal(entry.response.status, 201);
+  const id = (entry.body as JsonObject).id;
+  const url = `/api/v1/diet-records/${id}`;
+  const body = JSON.stringify({ ...input, amount: "0.5份", calories: 120 });
+  assert.equal((await api(url, { method: "PUT", token: other.token, body })).response.status, 404);
+  assert.equal((await api(url, { method: "PUT", token: creator.token, body: JSON.stringify({ ...input, calories: -1 }) })).response.status, 400);
+  for (let n = 0; n < 2; n++) {
+    const updated = await api(url, { method: "PUT", token: creator.token, body });
+    assert.equal(updated.response.status, 200);
+    assert.equal((updated.body as JsonObject).id, id);
+  }
+  const result = await api("/api/v1/diet-records?date=2026-12-18", { token: creator.token });
+  assert.equal(result.response.status, 200);
+  const rows = result.body as JsonObject[];
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].amount, "0.5份");
+  assert.equal(rows[0].calories, 120);
+});
+
+
+test("food journal linked portion correction conserves prepared servings and is replayable", async () => {
+  const account = await register("food-journal-portions@example.invalid");
+  const token = account.token;
+  const stock = await api("/api/v1/inventory/bulk-intake", { method: "POST", token, body: JSON.stringify({
+    idempotency_key: "journal-portion-stock-001", source:"manual", source_reference:"journal-portion-test", items: [
+      {food_name:"测试番茄", category:"蔬菜", quantity:"400g", quantity_value:400, quantity_unit:"g", expiration_date:"2099-01-01", confirmed:true, source:"manual", source_item_id:"journal-tomato"},
+    ],
+  }) });
+  assert.equal(stock.response.status,201,JSON.stringify(stock.body));
+  const item=(stock.body as JsonObject).items[0];
+  const cooked = await api("/api/v1/diet-records/cooking-completions", { method:"POST", token, body:JSON.stringify({
+    idempotency_key:"journal-portion-cook-001", inventory_consumptions: [{item_id:item.id, version:item.version, mode:"amount", amount_value:100, unit:"g"}],
+    production:{food_name:"测试番茄汤", produced_servings:2, eaten_servings:0, meal_type:"午餐", nutrition_per_serving:{calories:200}},
+  }) });
+  assert.equal(cooked.response.status,201,JSON.stringify(cooked.body));
+  const meal=(cooked.body as JsonObject).prepared_meal;
+  const intakeUrl=`/api/v1/diet-records/prepared-meals/${meal.id}/events`;
+  const body=JSON.stringify({ idempotency_key:"journal-portion-intake-001", version:meal.version, type:"eat", servings:0.5, recorded_at:"2026-12-18" });
+  const eaten=await api(intakeUrl,{method:"POST",token,body});
+  assert.equal(eaten.response.status,201,JSON.stringify(eaten.body));
+  const id=(eaten.body as JsonObject).diet_record.id;
+  const correct=(servings:number, expected_servings:number) => api(`/api/v1/diet-records/${id}/portion`,{method:"PUT",token,body:JSON.stringify({servings,expected_servings})});
+  assert.equal((await correct(3,0.5)).response.status,409);
+  for(let i=0;i<2;i++){
+    const corrected=await correct(0.75,0.5);
+    assert.equal(corrected.response.status,200,JSON.stringify(corrected.body));
+    assert.equal((corrected.body as JsonObject).id,id);
+    assert.equal((corrected.body as JsonObject).calories,150);
+  }
+  assert.equal((await correct(0.25,0.5)).response.status,409);
+  const immediateReplay=await api(intakeUrl,{method:"POST",token,body});
+  assert.equal(immediateReplay.response.status,200);
+  assert.equal((immediateReplay.body as JsonObject).diet_record.id,id);
+  const projection=await api("/api/v1/diet-records/prepared-meals",{token});
+  assert.equal((projection.body as JsonObject[])[0].remaining_servings,1.25);
+  assert.equal((projection.body as JsonObject[])[0].version,3);
+  const diet=await api("/api/v1/diet-records?date=2026-12-18",{token});
+  assert.deepEqual((diet.body as JsonObject[]).map(x=>[x.id,x.amount]),[[id,"0.75份"]]);
+  const undo=await api(`/api/v1/diet-records/${id}?mode=undo_eating`,{method:"DELETE",token});
+  assert.equal(undo.response.status,200,JSON.stringify(undo.body));
+  const after=await api("/api/v1/diet-records/prepared-meals",{token});
+  assert.equal((after.body as JsonObject[])[0].remaining_servings,2);
+  const remaining=await api("/api/v1/inventory",{token});
+  assert.equal((remaining.body as JsonObject[]).find(x=>x.id===item.id)?.quantity_value,300);
+});

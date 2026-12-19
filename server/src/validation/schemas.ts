@@ -128,6 +128,15 @@ export const dietRecordCreateSchema = z.object({
   image_url: optionalImage,
 }).strict();
 
+const correctableServings = z.number().positive().max(1000).refine(value =>
+  Math.round(value * 1_000_000) > 0 && Math.abs(value * 1_000_000 - Math.round(value * 1_000_000)) < 0.00001, "食用份量最多保留 6 位小数");
+export const dietPortionCorrectionSchema = z.object({
+  servings: correctableServings, expected_servings: correctableServings,
+}).strict();
+
+export const dietRecordUpdateSchema = dietRecordCreateSchema.omit({ idempotency_key: true })
+  .extend({ recorded_at: isoDate });
+
 export const cookingCompletionSchema = z.object({
   idempotency_key: z.string().trim().min(16, "幂等键格式无效").max(200, "幂等键过长"),
   recipe_id: z.number().int().positive().nullable().optional(),

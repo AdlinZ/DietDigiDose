@@ -5,6 +5,7 @@ import { currentDateKey, currentTimeKey } from "../../utils/date.js";
 import { recordFunnelEvent } from "../../services/funnelEvents.js";
 import type { DietRecordsRepository } from "./repository.js";
 import type { CookingCompletionInput, DietRecordInput, PreparedDietRecord } from "./types.js";
+import type { PortionCorrection } from "./intakeCorrection.js";
 import { manualDietRequestIdentity } from "./manualRequest.js";
 
 export class DietRecordsService {
@@ -29,6 +30,14 @@ export class DietRecordsService {
     return this.repository.create(userId, { ...this.prepareRecord(record),
       ...(record.idempotency_key ? {request_identity:manualDietRequestIdentity(record)} : {}),
     });
+  }
+
+  correctPortion(userId: number, id: number, change: PortionCorrection) {
+    return this.repository.correctPortion(userId, id, change);
+  }
+
+  update(userId: number, id: number, record: DietRecordInput) {
+    return this.repository.update(userId, id, { ...this.prepareRecord(record), recorded_time: record.recorded_time ?? null });
   }
 
   remove(userId: number, id: number, mode?: "undo_eating" | "delete_intake") { return this.repository.remove(userId, id, mode); }

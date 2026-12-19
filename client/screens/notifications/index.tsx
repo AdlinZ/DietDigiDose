@@ -160,7 +160,7 @@ export default function NotificationsScreen() {
       } else if (item.type === "plan_maintenance") {
         router.push("/maintenance-results");
       } else if (item.type === "meal_reminder") {
-        router.push("/diet-record");
+        router.push("/recipes", { section: "records" });
       }
     } catch (actionError) {
       Alert.alert("操作未完成", actionError instanceof Error ? actionError.message : "请稍后再试");

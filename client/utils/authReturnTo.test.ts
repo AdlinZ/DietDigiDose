@@ -18,7 +18,7 @@ describe("login returnTo allowlist", () => {
       pathname: "/inventory",
       params: { action: "add" },
     });
-    expect(createAuthReturnTo("/journal", { ignored: true })).toEqual({ pathname: "/journal" });
+    expect(createAuthReturnTo("/journal", { ignored: true })).toEqual({ pathname: "/recipes", params: { section: "records" } });
     expect(createAuthReturnTo("/prepared-meals", { action: "eat", servings: 1 }))
       .toEqual({ pathname: "/prepared-meals" });
     expect(createAuthReturnTo("/cooking-queue", { ignored: "value" })).toEqual({
@@ -74,4 +74,12 @@ test("community sign-in only preserves the supported following destination", () 
 test("legacy recipe-library login return lands in the new recipe tab", () => {
   expect(validateAuthReturnTo({ pathname: "/inventory", params: { segment: "recipes" } })).toEqual({ pathname: "/recipes" });
   expect(validateAuthReturnTo({ pathname: "/recipes" })).toEqual({ pathname: "/recipes" });
+});
+
+
+test("returns to real food-journal sections, never external input", () => {
+  expect(validateAuthReturnTo({ pathname: "/recipes", params: { section: "records", next: "https://example.invalid" } }))
+    .toEqual({ pathname: "/recipes", params: { section: "records" } });
+  expect(validateAuthReturnTo({ pathname: "/recipes", params: { section: "other" } }))
+    .toEqual({ pathname: "/recipes" });
 });

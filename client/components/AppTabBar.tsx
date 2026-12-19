@@ -28,9 +28,10 @@ function getQuickAction(
 ) {
   switch (current) {
     case "recipes":
-      return null;
+    case "journal":
+      return { label: "记录", icon: "create-outline", onPress: () => router.push("/diet-record", { action: "add" }) } as const;
     case "profile":
-      return { label: "记餐", icon: "restaurant-outline", onPress: () => router.push("/diet-record", { action: "add" }) } as const;
+      return null;
     case "community":
     case "inventory":
       if (screenAction?.route !== current) return null;
@@ -48,8 +49,8 @@ export function AppTabBar({ state, descriptors, navigation }: BottomTabBarProps)
   const dark = useThemePreference().resolvedTheme === "dark";
   const colors = useAppThemeColors();
   const current = state.routes[state.index].name;
-  const kitchen = current === "inventory" || current === "prep" || current === "journal";
-  const active = tabs.findIndex(tab => tab.name === (kitchen ? "index" : current));
+  const kitchen = current === "inventory" || current === "prep";
+  const active = tabs.findIndex(tab => tab.name === (kitchen ? "index" : current === "journal" ? "recipes" : current));
   const action = getQuickAction(current, router, screenAction);
   const expanded = Boolean(action) && active >= 0;
   const columns = tabs.length + Number(expanded);

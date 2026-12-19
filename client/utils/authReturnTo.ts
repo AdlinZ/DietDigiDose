@@ -4,7 +4,7 @@ export type AuthReturnTo = {
 };
 
 const POSITIVE_ID_PATHS = new Set(["/recipe-detail", "/post-detail", "/user-profile", "/cooking-mode"]);
-const PARAMETERLESS_PATHS = new Set(["/", "/journal", "/creator-center", "/favorites", "/shopping-list", "/recipe-submit", "/cooking-queue", "/shiyu", "/prepared-meals", "/recipes", "/profile-settings"]);
+const PARAMETERLESS_PATHS = new Set(["/", "/creator-center", "/favorites", "/shopping-list", "/recipe-submit", "/cooking-queue", "/shiyu", "/prepared-meals", "/profile-settings"]);
 const POST_DETAIL_ACTIONS = new Set(["like", "follow", "join", "comment", "comment-like", "collect"]);
 
 function positiveInteger(value: unknown) {
@@ -17,12 +17,19 @@ export function validateAuthReturnTo(value: unknown): AuthReturnTo | null {
   const candidate = value as { pathname?: unknown; params?: unknown };
   if (typeof candidate.pathname !== "string" || !candidate.pathname.startsWith("/")) return null;
 
+  if (candidate.pathname === "/journal") return { pathname: "/recipes", params: { section: "records" } };
+
   if (PARAMETERLESS_PATHS.has(candidate.pathname)) {
     return { pathname: candidate.pathname as AuthReturnTo["pathname"] };
   }
   const params = candidate.params && typeof candidate.params === "object" && !Array.isArray(candidate.params)
     ? candidate.params as Record<string, unknown>
     : {};
+  if (candidate.pathname === "/recipes") {
+    return params.section === "records"
+      ? { pathname: "/recipes", params: { section: "records" } }
+      : { pathname: "/recipes" };
+  }
   if (candidate.pathname === "/community") {
     return params.tab === "following"
       ? { pathname: "/community", params: { tab: "following" } }

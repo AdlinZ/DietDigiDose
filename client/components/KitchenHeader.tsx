@@ -5,7 +5,6 @@ const sections = [
   { key: "today", title: "今日" },
   { key: "inventory", title: "保鲜库" },
   { key: "prep", title: "备餐" },
-  { key: "journal", title: "手记" },
 ] as const;
 
 type KitchenSection = (typeof sections)[number]["key"];
@@ -18,7 +17,6 @@ export function KitchenHeader({ active, onSegment }: {
   const select = (target: KitchenSection) => {
     if (target === "today") router.navigate("/");
     else if (target === "prep") router.navigate("/prep");
-    else if (target === "journal") router.navigate("/journal");
     else if (onSegment) onSegment(target);
     else router.navigate("/inventory", { segment: target });
   };

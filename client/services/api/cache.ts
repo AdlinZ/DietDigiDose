@@ -282,6 +282,8 @@ function invalidationPrefixes(path: string) {
   if (/^\/api\/v1\/diet-records\/cooking-completions(?:\?|$)/.test(path)) {
     return ["/api/v1/diet-records", "/api/v1/health-data", "/api/v1/inventory", "/api/v1/cooking-queue", "/api/v1/meal-plans", "/api/v1/insights"];
   }
+  if (/^\/api\/v1\/diet-records\/\d+\/portion(?:\?|$)/.test(path))
+    return ["/api/v1/diet-records", "/api/v1/health-data", "/api/v1/households", "/api/v1/meal-plans", "/api/v1/insights"];
   if (path.startsWith("/api/v1/diet-records")) return ["/api/v1/diet-records", "/api/v1/health-data"];
   if (path.startsWith("/api/v1/health-data") || path.startsWith("/api/v1/auth/profile")) return ["/api/v1/health-data", "/api/v1/auth/me", "/api/v1/recommendations", "/api/v1/insights", "/api/v1/onboarding"];
   if (path.startsWith("/api/v1/recipes")) return ["/api/v1/recipes"];

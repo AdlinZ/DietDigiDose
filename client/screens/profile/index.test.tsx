@@ -9,7 +9,7 @@ jest.mock("@/services/api", () => ({
   dietApi: { list: () => mockList() },
   healthApi: { latest: async () => null, list: async () => [], profile: async () => null },
   recipesApi: { favoriteCount: async () => ({ count: 0 }) },
-  communityApi: { following: async () => [], level: async () => null },
+  communityApi: { userProfile: async () => ({ posts_count: 2, following_count: 3, level: { level: 2, title: "食友" } }) },
 }));
 jest.mock("@/contexts/AuthContext", () => ({
   useAuth: () => ({ user: { id: 1, username: "验收用户" }, isAuthenticated: true, isLoading: false }),
@@ -24,27 +24,22 @@ jest.mock("@/components/ThemedFontAwesome6", () => "Icon");
 
 import ProfileScreen from "./index";
 
-test("profile shows one section at a time and keeps health and kitchen tools reachable", async () => {
-  mockList.mockResolvedValue([]);
+test("the personal center is a single page with real destinations and no duplicated kitchen or journal entries", async () => {
   let tree!: renderer.ReactTestRenderer;
   try {
     await act(async () => { tree = renderer.create(<ProfileScreen />); });
-    const select = (name: string) => act(() => {
-      tree.root.findByProps({ accessibilityRole: "tab", accessibilityLabel: name }).props.onPress();
-    });
-    const labels = () => tree.root.findAllByType(Text).map(node => node.props.children);
-    expect(labels()).not.toContain("饮食手记");
-    expect(labels()).not.toContain("今日饮水");
-    expect(labels().filter(label => label === "创作中心")).toHaveLength(1);
-    act(() => { tree.root.findByProps({ accessibilityLabel: "打开创作中心" }).props.onPress(); });
-    expect(mockPush).toHaveBeenCalledWith("/creator-center");
-    expect(labels()).toEqual(expect.arrayContaining(["我的餐单", "共餐忌口", "库存周报", "烹饪队列", "退出登录"]));
-    expect(labels()).not.toContain("身体数据");
-    select("健康档案");
-    expect(labels()).toContain("身体数据");
-    expect(labels()).not.toContain("创作中心");
-    expect(labels()).not.toContain("今日手记");
-    select("常用服务");
-    expect(labels()).toContain("我的餐单");
+    const labels = tree.root.findAllByType(Text).map(node => node.props.children);
+    expect(labels.filter(label => label === "创作中心")).toHaveLength(1);
+    expect(labels).toEqual(expect.arrayContaining(["动态", "关注", "收藏菜谱", "创作中心", "个人管理", "健康档案与偏好", "健康数据", "家庭共餐", "其他服务", "帮助与反馈"]));
+    for (const removed of ["饮食手记", "饮食记录", "我的餐单", "库存周报", "烹饪队列", "退出登录", "常用服务", "连续打卡", "记录餐数"]) expect(labels).not.toContain(removed);
+    expect(tree.root.findAll(node => node.props.accessibilityRole === "tab")).toHaveLength(0);
+    expect(mockList).not.toHaveBeenCalled();
+    const press = (label: string) => act(() => tree.root.findAll(node => node.props.accessibilityLabel === label && typeof node.props.onPress === "function")[0].props.onPress());
+    for (const [label, path, params] of [
+      ["打开创作中心", "/creator-center"], ["发布动态", "/post-create"], ["投稿菜谱", "/recipe-submit"], ["管理投稿", "/recipe-submit", { tab: "mine" }],
+      ["打开健康档案与偏好", "/profile-settings"], ["打开健康数据", "/health-data"], ["打开家庭共餐", "/household-dining"], ["打开帮助与反馈", "/feedback"], ["打开设置", "/settings"], ["查看关注", "/following"], ["查看收藏菜谱", "/favorites"], ["查看动态", "/user-profile", { userId: 1 }],
+    ] as const) {
+      mockPush.mockClear(); press(label); expect(mockPush).toHaveBeenCalledWith(...(params ? [path, params] : [path]));
+    }
   } finally { if (tree) act(() => tree.unmount()); }
 });

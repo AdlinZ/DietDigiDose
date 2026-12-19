@@ -18,7 +18,7 @@ import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { activatePrivateStorage, purgeUserPrivateStorage } from "@/utils/userStorage";
 import { OFFLINE_INVENTORY_KEY, beginInventorySnapshot, saveInventorySnapshot } from "@/services/offlineInventory";
-import { inventoryApi } from "@/services/api";
+import { inventoryApi, recipesApi } from "@/services/api";
 import { registerApiFetchScope, resetApiCacheForTests } from "@/services/api/cache";
 import { buildRecipePageQuery, useInventoryData } from "./useInventoryData";
 
@@ -54,6 +54,7 @@ test("refresh shows remote inventory changes immediately and preserves the lates
     await act(async () => { await data.refresh(); await new Promise(resolve => setTimeout(resolve, 0)); });
     expect(data.items[0]?.version).toBe(2);
     expect(data.sectionErrors.inventory).toContain("离线模式");
+    expect(data.inventoryUnavailable).toBe(false);
   } finally {
     await act(async () => { tree.unmount(); });
     client.clear();
@@ -139,4 +140,22 @@ test("reconnecting within the fresh window rechecks stock consumed on another de
     onlineManager.setOnline(true);
     mounted.cleanup();
   }
+});
+
+test("initial catalog failure is distinct from a successful empty result and can be retried", async () => {
+  const catalog = jest.mocked(recipesApi.listPage);
+  catalog.mockRejectedValueOnce(new Error("catalog offline"));
+  const mounted = await mountInventory(async () => new Response("[]", { status: 200 }), 1405);
+  try {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(mounted.getData().recipesUnavailable).toBe(true);
+    expect(mounted.getData().recipes).toEqual([]);
+    await act(async () => {
+      await mounted.getData().retryRecipes();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    expect(mounted.getData().recipesUnavailable).toBe(false);
+    expect(mounted.getData().recipes).toEqual([]);
+    expect(mounted.getData().sectionErrors.recipes).toBeUndefined();
+  } finally { mounted.cleanup(); }
 });

@@ -50,6 +50,7 @@ import { InventoryFilters, RecipeFilters } from "@/screens/inventory/BrowseFilte
 import { InventorySegmentTabs, type InventorySegment } from "./InventorySegmentTabs";
 import { KitchenwareSection, type KitchenwareStarterKit } from "./KitchenwareSection";
 import { InventoryEntryForm } from "./InventoryEntryForm";
+import { BrowseEmptyState } from "./BrowseEmptyState";
 import { ManualInventoryEntry } from "./ManualInventoryEntry";
 import { InventoryTextIntake } from "./InventoryTextIntake";
 import { useRecognitionReview } from "./useRecognitionReview";
@@ -129,6 +130,10 @@ function PantryAndRecipes({ recipeLibraryOnly = false }: { recipeLibraryOnly?: b
     kitchenwareCatalog,
     loadingItems,
     loadingRecipes,
+    inventoryUnavailable,
+    recipesUnavailable,
+    retryInventory,
+    retryRecipes,
     loadingMoreRecipes,
     loadingKitchenware,
     sectionErrors,
@@ -876,12 +881,16 @@ function PantryAndRecipes({ recipeLibraryOnly = false }: { recipeLibraryOnly?: b
     }
   };
 
-  const selectFoodPhoto = async (source: "camera" | "library", useAiAssist = false) => {
+  const selectFoodPhoto = async (source: "camera" | "library", useAiAssist = false): Promise<void> => {
     try {
       if (source === "camera") {
         const permission = await ImagePicker.requestCameraPermissionsAsync();
         if (!permission.granted) {
-          Alert.alert("需要相机权限", "允许相机权限后，即可直接拍摄食材照片。");
+          Alert.alert("相机权限未开启", "不用开启相机权限，也可以选照片或手动存食材。", [
+            { text: "取消", style: "cancel" },
+            { text: "从相册选", onPress: () => void selectFoodPhoto("library", useAiAssist) },
+            { text: "手动录入", onPress: () => setEntryMode("manual") },
+          ]);
           return;
         }
       }
@@ -1349,7 +1358,7 @@ function PantryAndRecipes({ recipeLibraryOnly = false }: { recipeLibraryOnly?: b
           }}
         />
 
-        {sectionErrors[activeSegment] ? (
+        {sectionErrors[activeSegment] && !(activeSegment === "inventory" && inventoryUnavailable) && !(activeSegment === "recipes" && recipesUnavailable) ? (
           <TouchableOpacity
             onPress={() => void fetchData()}
             className="mx-5 mt-3 rounded-2xl border border-warm/30 bg-warm-soft p-3"
@@ -1429,12 +1438,10 @@ function PantryAndRecipes({ recipeLibraryOnly = false }: { recipeLibraryOnly?: b
                     <View className="py-16 items-center">
                       <ActivityIndicator size="large" colorClassName="accent-brand" />
                     </View>
-                  ) : filteredItems.length === 0 ? (
-                    <View className="py-16 items-center bg-surface/60 rounded-[28px] border border-line p-6">
-                      <FontAwesome6 name="snowflake" size={36} colorClassName="accent-warm" />
-                      <Text className="text-base font-bold text-ink mt-3">保鲜仓暂无此类食材</Text>
-                      <Text className="text-xs text-copy-muted mt-1">点击底部「存食材」添加食材</Text>
-                    </View>
+                  ) : inventoryUnavailable || filteredItems.length === 0 ? (
+                    <BrowseEmptyState kind="inventory" unavailable={inventoryUnavailable} hasItems={items.length > 0}
+                      onRetry={() => void retryInventory()} onPrimary={openAddModal}
+                      onReset={() => setActiveInventoryCategory("全部")} />
                   ) : (
                     <View>
                       {buildInventoryStorageGroups(filteredItems).map((group) => {
@@ -1600,16 +1607,17 @@ function PantryAndRecipes({ recipeLibraryOnly = false }: { recipeLibraryOnly?: b
                 <View className="py-16 items-center">
                   <ActivityIndicator size="large" colorClassName="accent-brand" />
                 </View>
-              ) : filteredRecipes.length === 0 ? (
-                <View className="py-16 items-center bg-surface/60 rounded-[28px] border border-line p-6">
-                  <FontAwesome6 name="utensils" size={36} colorClassName="accent-warm" />
-                  <Text className="mt-3 text-base font-bold text-ink">
-                    {activeRecipeCategory === "冰箱可做" ? "暂时没有库存可做的食谱" : "未找到符合条件的食谱"}
-                  </Text>
-                  <Text className="mt-1 text-center text-xs text-copy-muted">
-                    尝试重置筛选条件，或拍照录入更多冰箱食材
-                  </Text>
-                </View>
+              ) : recipesUnavailable || filteredRecipes.length === 0 ? (
+                <BrowseEmptyState kind="recipes" unavailable={recipesUnavailable}
+                  hasMore={hasMoreRecipePages} loadingMore={loadingMoreRecipes}
+                  hasFilters={Boolean(recipeSearchQuery.trim() || cookTimeLimit || activeRecipeCategory !== "全部" || matchStatusFilter !== "全部")}
+                  personal={activeRecipeLibrary === "personal"} onRetry={() => void retryRecipes()}
+                  onPrimary={() => void loadMoreRecipes()} onReset={() => {
+                    setRecipeSearchQuery("");
+                    setActiveRecipeCategory("全部");
+                    setCookTimeLimit(0);
+                    setMatchStatusFilter("全部");
+                  }} />
               ) : (
                 <View className="flex-row flex-wrap justify-between gap-y-3.5">
                   {visibleRecipes.map((recipe) => {

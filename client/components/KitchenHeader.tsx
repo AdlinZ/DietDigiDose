@@ -4,7 +4,6 @@ import { useSafeRouter } from "@/hooks/useSafeRouter";
 const sections = [
   { key: "today", title: "今日" },
   { key: "inventory", title: "保鲜库" },
-  { key: "recipes", title: "菜谱" },
   { key: "prep", title: "备餐" },
   { key: "journal", title: "手记" },
 ] as const;
@@ -13,7 +12,7 @@ type KitchenSection = (typeof sections)[number]["key"];
 
 export function KitchenHeader({ active, onSegment }: {
   active: KitchenSection;
-  onSegment?: (segment: "inventory" | "recipes") => void;
+  onSegment?: (segment: "inventory") => void;
 }) {
   const router = useSafeRouter();
   const select = (target: KitchenSection) => {

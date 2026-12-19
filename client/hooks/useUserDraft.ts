@@ -4,9 +4,9 @@ import { useAuth } from "@/contexts/AuthContext";
 import { getPrivateStorageGeneration, getUserStorageKey, removeUserPrivateStorage, writeUserPrivateStorage } from "@/utils/userStorage";
 
 /** Drafts belong to a signed-in account and never become confirmed server data. */
-export function useUserDraft<T>(name: string, initial: T, parse: (value: unknown) => T) {
+export function useUserDraft<T>(name: string, initial: T, parse: (value: unknown) => T, enabled = true) {
   const { user } = useAuth();
-  const userId = user?.id;
+  const userId = enabled ? user?.id : undefined;
   const key = getUserStorageKey(name, userId);
   const initialRef = useRef(initial); const parseRef = useRef(parse);
   const owner = useRef(key);

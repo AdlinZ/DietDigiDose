@@ -70,3 +70,8 @@ test("community sign-in only preserves the supported following destination", () 
   expect(validateAuthReturnTo({pathname: "/community", params: {tab: "https://example.com"}}))
     .toEqual({pathname: "/community"});
 });
+
+test("legacy recipe-library login return lands in the new recipe tab", () => {
+  expect(validateAuthReturnTo({ pathname: "/inventory", params: { segment: "recipes" } })).toEqual({ pathname: "/recipes" });
+  expect(validateAuthReturnTo({ pathname: "/recipes" })).toEqual({ pathname: "/recipes" });
+});

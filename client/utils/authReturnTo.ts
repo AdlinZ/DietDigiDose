@@ -1,10 +1,10 @@
 export type AuthReturnTo = {
-  pathname: "/" | "/journal" | "/creator-center" | "/recipe-detail" | "/post-detail" | "/community" | "/user-profile" | "/cooking-mode" | "/cooking-queue" | "/shiyu" | "/prepared-meals" | "/inventory" | "/favorites" | "/shopping-list" | "/recipe-submit" | "/post-create" | "/feedback" | "/diet-record" | "/cooking-plan" | "/health-profile" | "/profile-settings";
+  pathname: "/" | "/journal" | "/creator-center" | "/recipe-detail" | "/post-detail" | "/community" | "/user-profile" | "/cooking-mode" | "/cooking-queue" | "/shiyu" | "/prepared-meals" | "/recipes" | "/inventory" | "/favorites" | "/shopping-list" | "/recipe-submit" | "/post-create" | "/feedback" | "/diet-record" | "/cooking-plan" | "/health-profile" | "/profile-settings";
   params?: Record<string, string | number>;
 };
 
 const POSITIVE_ID_PATHS = new Set(["/recipe-detail", "/post-detail", "/user-profile", "/cooking-mode"]);
-const PARAMETERLESS_PATHS = new Set(["/", "/journal", "/creator-center", "/favorites", "/shopping-list", "/recipe-submit", "/cooking-queue", "/shiyu", "/prepared-meals", "/profile-settings"]);
+const PARAMETERLESS_PATHS = new Set(["/", "/journal", "/creator-center", "/favorites", "/shopping-list", "/recipe-submit", "/cooking-queue", "/shiyu", "/prepared-meals", "/recipes", "/profile-settings"]);
 const POST_DETAIL_ACTIONS = new Set(["like", "follow", "join", "comment", "comment-like", "collect"]);
 
 function positiveInteger(value: unknown) {
@@ -61,8 +61,9 @@ export function validateAuthReturnTo(value: unknown): AuthReturnTo | null {
     const planId = typeof params.planId === "string" && /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(params.planId) ? params.planId : null;
     return planId ? { pathname: "/cooking-plan", params: { planId } } : { pathname: "/cooking-plan" };
   }
-  if (candidate.pathname === "/inventory" && (params.segment === "kitchenware" || params.segment === "recipes")) {
-    return { pathname: "/inventory", params: { segment: params.segment } };
+  if (candidate.pathname === "/inventory" && params.action !== "add") {
+    if (params.segment === "recipes") return { pathname: "/recipes" };
+    if (params.segment === "kitchenware") return { pathname: "/inventory", params: { segment: "kitchenware" } };
   }
   if (candidate.pathname === "/inventory" || candidate.pathname === "/diet-record") {
     return params.action === "add"

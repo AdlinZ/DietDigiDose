@@ -13,6 +13,7 @@ import { useAppThemeColors } from "@/hooks/useAppThemeColors";
 
 const tabs = [
   { name: "index", icon: "pot-outline", selected: "pot" },
+  { name: "recipes", icon: "book-outline", selected: "book" },
   { name: "community", icon: "compass-outline", selected: "compass" },
   { name: "profile", icon: "person-outline", selected: "person" },
 ] as const;
@@ -26,6 +27,8 @@ function getQuickAction(
   screenAction: ReturnType<typeof useDockAction>,
 ) {
   switch (current) {
+    case "recipes":
+      return null;
     case "profile":
       return { label: "记餐", icon: "restaurant-outline", onPress: () => router.push("/diet-record", { action: "add" }) } as const;
     case "community":
@@ -47,15 +50,19 @@ export function AppTabBar({ state, descriptors, navigation }: BottomTabBarProps)
   const current = state.routes[state.index].name;
   const kitchen = current === "inventory" || current === "prep" || current === "journal";
   const active = tabs.findIndex(tab => tab.name === (kitchen ? "index" : current));
+  const action = getQuickAction(current, router, screenAction);
+  const expanded = Boolean(action) && active >= 0;
+  const columns = tabs.length + Number(expanded);
   const indicator = useAnimatedStyle(() => ({
-    left: withSpring(`${active * 25}%` as const, {
+    left: withSpring(`${Math.max(0, active) * 100 / columns}%` as const, {
+      duration: 215, dampingRatio: 0.7, reduceMotion: ReduceMotion.System,
+    }),
+    width: withSpring(`${(expanded ? 2 : 1) * 100 / columns}%` as const, {
       duration: 215, dampingRatio: 0.7, reduceMotion: ReduceMotion.System,
     }),
   }));
 
   if (keyboardInset !== null) return null;
-
-  const action = getQuickAction(current, router, screenAction);
 
   return (
     <View pointerEvents="box-none" style={[styles.dock, { bottom: Math.max(insets.bottom + 5, 12) }]}>
@@ -81,7 +88,7 @@ export function AppTabBar({ state, descriptors, navigation }: BottomTabBarProps)
             const label = descriptors[route.key].options.title;
             return (
               <Animated.View key={route.key} layout={move} className="flex-row"
-                style={{ flex: focused ? 2 : 1 }}>
+                style={{ flex: focused && expanded ? 2 : 1 }}>
                 <Pressable
                   accessibilityRole="tab"
                   accessibilityLabel={label}
@@ -100,7 +107,7 @@ export function AppTabBar({ state, descriptors, navigation }: BottomTabBarProps)
                     {label}
                   </Text>
                 </Pressable>
-                {focused && (
+                {focused && action && (
                   <Animated.View key={action?.label} entering={appear} className="flex-1">
                     {action && (
                       <Pressable accessibilityRole="button" accessibilityLabel={action.label} onPress={action.onPress}
@@ -130,5 +137,5 @@ const styles = StyleSheet.create({
       : { shadowColor: "#142414", shadowOffset: { width: 0, height: 5 }, shadowRadius: 16, shadowOpacity: 0.17, elevation: 8 }),
   },
   glass: { height: 66, borderRadius: 24, borderWidth: 1, overflow: "hidden", padding: 5 },
-  indicator: { position: "absolute", width: "50%", height: "100%", borderRadius: 19, borderWidth: 1 },
+  indicator: { position: "absolute", height: "100%", borderRadius: 19, borderWidth: 1 },
 });

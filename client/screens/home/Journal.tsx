@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { ActivityIndicator, ScrollView, Text, TouchableOpacity, View } from "react-native";
 import { useFocusEffect } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -8,8 +8,8 @@ import FontAwesome6 from "@/components/ThemedFontAwesome6";
 import { useAuth, useAuthFetch } from "@/contexts/AuthContext";
 import { useSafeRouter } from "@/hooks/useSafeRouter";
 import { dietApi, healthApi, type DietRecord } from "@/services/api";
-import { dateKeyAfterDays, toLocalDateKey } from "@/utils/date";
-import { formatNutritionSummary, summarizeNutrition } from "@/utils/nutritionSummary";
+import { toLocalDateKey } from "@/utils/date";
+import { summarizeNutrition } from "@/utils/nutritionSummary";
 import { songti } from "@/utils/typography";
 
 export default function Journal() {
@@ -27,7 +27,7 @@ export default function Journal() {
           ) : (
             <View className="items-center gap-4 py-16">
               <Text style={songti} className="text-2xl font-black text-ink">饮食手记</Text>
-              <Text className="text-sm text-copy-muted">登录后记录三餐和饮水，查看近七天的热量变化。</Text>
+              <Text className="text-sm text-copy-muted">登录后记下今天吃了什么、喝了多少水。</Text>
               <TouchableOpacity accessibilityRole="button" className="min-h-11 justify-center rounded-full bg-brand-fill px-6"
                 onPress={() => router.push("/login", { returnTo: { pathname: "/journal" } })}>
                 <Text className="font-bold text-on-brand">登录查看手记</Text>
@@ -50,6 +50,7 @@ function Entries() {
   const [records, setRecords] = useState<DietRecord[]>([]);
   const [water, setWater] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
+  const savingWater = useRef(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [dietFailed, setDietFailed] = useState(false);
@@ -63,7 +64,7 @@ function Entries() {
     const now = new Date();
     setDate(now);
     setLoading(true);
-    void Promise.allSettled([dietApi.list(authFetch), healthApi.list(authFetch)]).then(([diet, logs]) => {
+    void Promise.allSettled([dietApi.list(authFetch, toLocalDateKey(now)), healthApi.list(authFetch)]).then(([diet, logs]) => {
       if (!current) return;
       setDietFailed(diet.status === "rejected");
       setWaterFailed(logs.status === "rejected");
@@ -77,11 +78,12 @@ function Entries() {
   }, [authFetch, retry]));
 
   async function addWater(amount: number) {
-    if (saving || waterFailed) return;
+    if (savingWater.current || waterFailed) return;
     if (today !== toLocalDateKey()) {
       setRetry(value => value + 1);
       return;
     }
+    savingWater.current = true;
     setSaving(true);
     setSaveFailed(false);
     const next = (water ?? 0) + amount;
@@ -91,6 +93,7 @@ function Entries() {
     } catch {
       setSaveFailed(true);
     } finally {
+      savingWater.current = false;
       setSaving(false);
     }
   }
@@ -103,9 +106,9 @@ function Entries() {
     <>
       <View className="min-h-11 flex-row items-center justify-between">
         <Text style={songti} className="text-2xl font-black text-ink">饮食手记</Text>
-        <TouchableOpacity accessibilityRole="button" accessibilityLabel="全部记录" onPress={() => router.push("/diet-record")}
+        <TouchableOpacity accessibilityRole="button" accessibilityLabel="历史记录" onPress={() => router.push("/diet-record")}
           className="min-h-11 flex-row items-center gap-1">
-          <Text className="text-sm font-bold text-brand">全部记录</Text>
+          <Text className="text-sm font-bold text-brand">历史记录</Text>
           <FontAwesome6 name="arrow-right" size={13} colorClassName="accent-brand" />
         </TouchableOpacity>
       </View>
@@ -123,7 +126,8 @@ function Entries() {
               <Text className="text-sm font-bold text-brand-strong">{calories.total == null ? "热量未知" : `${calories.total} kcal`}</Text>
             </View>
             {meals.map(meal => (
-              <TouchableOpacity key={meal.id} accessibilityRole="button" onPress={() => router.push("/diet-record")}
+              <TouchableOpacity key={meal.id} accessibilityRole="button" accessibilityLabel={`查看${meal.food_name}的记录`}
+                onPress={() => router.push("/diet-record", { view_date: today, view_record_id: meal.id })}
                 className="min-h-11 flex-row items-center gap-3">
                 <View className="min-w-0 flex-1 gap-1">
                   <Text className="text-base font-bold text-ink">{meal.meal_type ? `${meal.meal_type} · ` : ""}{meal.food_name}</Text>
@@ -162,41 +166,6 @@ function Entries() {
           {saveFailed && <Text accessibilityRole="alert" className="mt-2 text-xs text-critical">饮水记录没有保存，请重试。</Text>}
         </View>
       )}
-      {!dietFailed && <WeeklyTrend records={records} date={date} />}
     </>
-  );
-}
-
-function WeeklyTrend({ records, date }: { records: DietRecord[]; date: Date }) {
-  const days = Array.from({ length: 7 }, (_, index) => {
-    const key = dateKeyAfterDays(index - 6, date);
-    const meals = records.filter(row => row.recorded_at === key);
-    return { key, count: meals.length, calories: summarizeNutrition(meals.map(row => row.calories)) };
-  });
-  const known = days.filter(day => day.calories.total != null && !day.calories.incomplete);
-  const average = known.length ? Math.round(known.reduce((sum, day) => sum + day.calories.total!, 0) / known.length) : null;
-  const max = Math.max(1, ...days.map(day => day.calories.total ?? 0));
-  return (
-    <View className="gap-3 border-t border-line pt-5">
-      <View className="flex-row flex-wrap items-center justify-between gap-2">
-        <Text className="text-lg font-black text-ink" style={songti}>近 7 日热量趋势</Text>
-        {average != null && <Text className="text-xs font-bold text-brand">热量齐全的 {known.length} 天均值 {average} kcal</Text>}
-      </View>
-      {days.map(day => (
-        <View key={day.key} className="flex-row items-center gap-3">
-          <Text className="text-xs text-copy-muted">{day.key.slice(5)}</Text>
-          <View className="h-1.5 flex-1 overflow-hidden rounded-full bg-line">
-            {day.calories.total != null && <View className="h-full rounded-full bg-brand-fill"
-              style={{ width: `${day.calories.total / max * 100}%` }} />}
-          </View>
-          <Text className="text-xs text-ink">
-            {day.count === 0 ? "未记录" : day.calories.total == null ? "热量未知" : formatNutritionSummary(day.calories, " kcal")}
-          </Text>
-        </View>
-      ))}
-      {days.some(day => day.calories.incomplete) && (
-        <Text className="text-xs text-copy-muted">部分餐次热量未知，“已知”仅为小计</Text>
-      )}
-    </View>
   );
 }

@@ -27,6 +27,7 @@ const sections = [
 ] as const;
 
 const shortcuts = [
+  ["饮食记录", "book-open", "/diet-record"],
   ["我的餐单", "calendar-days", "/meal-plans"],
   ["共餐忌口", "users", "/household-dining"],
   ["库存周报", "chart-line", "/inventory-insights"],

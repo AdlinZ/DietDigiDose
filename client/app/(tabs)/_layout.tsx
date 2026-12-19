@@ -12,6 +12,7 @@ export default function TabLayout() {
         screenOptions={{ headerShown: false }}
       >
         <Tabs.Screen name="index" options={{ title: "厨房" }} />
+        <Tabs.Screen name="recipes" options={{ title: "食谱" }} />
         <Tabs.Screen name="community" options={{ title: "寻味" }} />
         <Tabs.Screen name="profile" options={{ title: "我的" }} />
         <Tabs.Screen name="inventory" options={{ href: null, title: "保鲜库" }} />

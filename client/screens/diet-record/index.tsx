@@ -20,6 +20,7 @@ import { useSafeRouter, useSafeSearchParams } from "@/hooks/useSafeRouter";
 import FontAwesome6 from "@/components/ThemedFontAwesome6";
 import { addLocalDays, parseDateKey, toLocalDateKey } from "@/utils/date";
 import { formatNutritionSummary, summarizeNutrition } from "@/utils/nutritionSummary";
+import { WeeklyTrend, type WeekDayMeals } from "./WeeklyTrend";
 import { aiApi, ApiError, dietApi, waitForAgentRun, type DietRecord } from "@/services/api";
 
 import * as ImagePicker from "expo-image-picker";
@@ -94,15 +95,16 @@ export default function DietRecordScreen() {
   const mounted = useRef(true);
   const formRevision = useRef(0);
   const [recordState, setRecordState] = useState({ scope: recordScope, records: [] as DietRecord[], loading: true });
-  const [weekState, setWeekState] = useState({ scope: weekScope, counts: {} as Record<string, number> });
+  const [weekState, setWeekState] = useState({ scope: weekScope, days: [] as WeekDayMeals[] });
   // Scope the rendered data too: a date/account change must hide old rows before effects run.
   const records = recordState.scope === recordScope ? recordState.records : [];
-  const weeklyRecordCounts = weekState.scope === weekScope ? weekState.counts : {};
+  const weeklyMeals = weekState.scope === weekScope ? weekState.days : [];
   const loading = recordState.scope !== recordScope || recordState.loading;
   const [modalVisible, setModalVisible] = useState(false);
   const [formAccountScope, setFormAccountScope] = useState(accountScope);
   const [calendarVisible, setCalendarVisible] = useState(false);
   const [timelineExpanded, setTimelineExpanded] = useState(false);
+  const [trendExpanded, setTrendExpanded] = useState(false);
   const [calendarMonth, setCalendarMonth] = useState(() => {
     const now = new Date();
     return new Date(now.getFullYear(), now.getMonth(), 1);
@@ -260,7 +262,7 @@ export default function DietRecordScreen() {
     if (!mounted.current || currentWeekScope.current !== weekScope) return;
     const request = ++weekRequest.current;
     if (!accountScope.isAuthenticated || !accountScope.userId) {
-      setWeekState({ scope: weekScope, counts: {} });
+      setWeekState({ scope: weekScope, days: [] });
       return;
     }
 
@@ -270,12 +272,10 @@ export default function DietRecordScreen() {
     );
     const results = await Promise.allSettled(days.map((date) => dietApi.list(authFetch, date)));
     if (!mounted.current || currentWeekScope.current !== weekScope || weekRequest.current !== request) return;
-    setWeekState({ scope: weekScope, counts: Object.fromEntries(results.map((result, index) => [
-      days[index],
-      result.status === "fulfilled" && Array.isArray(result.value)
-        ? result.value.length
-        : 0,
-    ])) });
+    setWeekState({ scope: weekScope, days: results.map((result, index) => ({
+      key: days[index],
+      records: result.status === "fulfilled" && Array.isArray(result.value) ? result.value : null,
+    })) });
   }, [accountScope, authFetch, weekOffset, weekScope]);
 
   useFocusEffect(
@@ -603,7 +603,7 @@ export default function DietRecordScreen() {
             <View className="flex-row p-1.5">
               {pastSevenDays.map((item) => {
                 const isSelected = item.dateStr === selectedDate;
-                const hasRecord = (weeklyRecordCounts[item.dateStr] || 0) > 0;
+                const hasRecord = (weeklyMeals.find(day => day.key === item.dateStr)?.records?.length ?? 0) > 0;
                 return (
                   <TouchableOpacity
                     key={item.dateStr}
@@ -720,6 +720,17 @@ export default function DietRecordScreen() {
                 </TouchableOpacity>
               </View>
             )}
+          </View>
+
+          <View className="mx-5 mt-3 overflow-hidden rounded-xl border border-line bg-surface">
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel="7 日热量趋势"
+              accessibilityState={{ expanded: trendExpanded }} onPress={() => setTrendExpanded(value => !value)}
+              className="min-h-11 flex-row items-center justify-between px-3.5">
+              <Text className="text-xs font-bold text-ink">7 日热量趋势</Text>
+              <FontAwesome6 name={trendExpanded ? "chevron-up" : "chevron-down"} size={10} colorClassName="accent-copy-muted" />
+            </TouchableOpacity>
+            {trendExpanded ? weeklyMeals.length ? <WeeklyTrend days={weeklyMeals} />
+              : <Text className="px-4 pb-4 text-xs text-copy-muted">正在读取这 7 天的记录…</Text> : null}
           </View>
 
           <View className="mx-5 mt-3 overflow-hidden rounded-xl border border-line bg-surface">

@@ -331,3 +331,31 @@ test("returning to the journal gets fresh records and weekly counts from another
     expect(mockInvalidateLists.mock.invocationCallOrder[0]).toBeLessThan(mockList.mock.invocationCallOrder[0]);
   } finally { act(() => tree.unmount()); }
 });
+
+
+test("history expands the seven-day trend with separate unknown, zero and failed states", async () => {
+  const { addLocalDays, toLocalDateKey } = require("@/utils/date") as typeof import("@/utils/date");
+  const current = toLocalDateKey();
+  const yesterday = toLocalDateKey(addLocalDays(-1));
+  const twoDaysAgo = toLocalDateKey(addLocalDays(-2));
+  const threeDaysAgo = toLocalDateKey(addLocalDays(-3));
+  mockList.mockImplementation(async (_fetch: unknown, date: string) => {
+    if (date === threeDaysAgo) throw new Error("isolated offline day");
+    if (date === current) return [{ ...record("未知份量", date), calories: null }];
+    if (date === yesterday) return [{ ...record("无热量", date), calories: 0 }];
+    if (date === twoDaysAgo) return [{ ...record("测试餐", date), calories: 200 }];
+    return [];
+  });
+  const tree = await renderScreen();
+  try {
+    expect(output(tree)).not.toContain("热量齐全的");
+    act(() => press(tree, "7 日热量趋势"));
+    const labels = tree.root.findAllByType(Text).map(node =>
+      React.Children.toArray(node.props.children).filter(child => typeof child === "string" || typeof child === "number").join(""));
+    expect(labels).toContain("热量齐全的 2 天均值 100 kcal");
+    expect(labels).toContain("0 kcal");
+    expect(labels).toContain("热量未知");
+    expect(labels).toContain("未读取");
+    expect(labels).toContain("未记录");
+  } finally { act(() => tree.unmount()); }
+});

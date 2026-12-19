@@ -32,11 +32,10 @@ export function InventorySegmentTabs({ active, counts, onChange, onAdd, onHistor
   onLibraryChange: (library: Library) => void;
   signedIn: boolean;
 }) {
-  const label = { inventory: "食材", recipes: "食谱", kitchenware: "厨具" }[active];
-  useScreenDockAction({ route: "inventory", label: `存${label}`, onPress: onAdd });
   const recipes = active === "recipes";
   return (
     <View className="flex-row flex-wrap items-center gap-x-3 bg-canvas px-4 py-1">
+      {!recipes && <PantryDockAction label={active === "inventory" ? "存食材" : "存厨具"} onPress={onAdd} />}
       <SectionChoice label={recipes ? "官方库" : "食材"} count={recipes ? counts.official : counts.inventory}
         selected={recipes ? library === "official" : active === "inventory"}
         onPress={() => recipes ? onLibraryChange("official") : onChange("inventory")} />
@@ -54,4 +53,9 @@ export function InventorySegmentTabs({ active, counts, onChange, onAdd, onHistor
       ) : null}
     </View>
   );
+}
+
+function PantryDockAction({ label, onPress }: { label: string; onPress: () => void }) {
+  useScreenDockAction({ route: "inventory", label, onPress });
+  return null;
 }

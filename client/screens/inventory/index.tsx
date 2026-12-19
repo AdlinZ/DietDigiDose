@@ -1,3 +1,4 @@
+import { songti } from "@/utils/typography";
 import { SavedInventoryEvidence } from "./SavedInventoryEvidence";
 import { useKitchenwareAttributesForm } from "./useKitchenwareAttributesForm";
 import { useState, useEffect, useCallback, useRef } from "react";
@@ -21,7 +22,8 @@ import { useAppThemeColors } from "@/hooks/useAppThemeColors";
 import { KitchenHeader } from "@/components/KitchenHeader";
 import { Screen } from "@/components/Screen";
 import { RecipeCover } from "@/components/RecipeCover";
-import { useFocusEffect } from "expo-router";
+import { Redirect, useFocusEffect } from "expo-router";
+import { useIsFocused } from "@react-navigation/native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuth, useAuthFetch } from "@/contexts/AuthContext";
 import { useSafeRouter, useSafeSearchParams } from "@/hooks/useSafeRouter";
@@ -87,6 +89,17 @@ const KITCHENWARE_STARTER_KITS = [
 ] as const;
 
 export default function InventoryScreen() {
+  const { action, highlightItemId, segment } = useSafeSearchParams<{ action?: string; highlightItemId?: number; segment?: InventorySegment }>();
+  if (segment === "recipes" && action !== "add" && !highlightItemId) return <Redirect href="/recipes" />;
+  return <PantryAndRecipes />;
+}
+
+export function RecipeLibraryScreen() {
+  return <PantryAndRecipes recipeLibraryOnly />;
+}
+
+function PantryAndRecipes({ recipeLibraryOnly = false }: { recipeLibraryOnly?: boolean }) {
+  const focused = useIsFocused();
   const insets = useSafeAreaInsets();
   const colors = useAppThemeColors();
   const [refreshing, setRefreshing] = useState(false);
@@ -98,7 +111,7 @@ export default function InventoryScreen() {
   const router = useSafeRouter();
   const { action, highlightItemId, segment } = useSafeSearchParams<{ action?: string; highlightItemId?: number; segment?: InventorySegment }>();
   const { isAuthenticated, token, user } = useAuth();
-  const inventoryScanJobStorageKey = getUserStorageKey(
+  const inventoryScanJobStorageKey = recipeLibraryOnly ? null : getUserStorageKey(
     INVENTORY_SCAN_JOB_STORAGE_KEY,
     user?.id,
   );
@@ -122,7 +135,7 @@ export default function InventoryScreen() {
     refresh: fetchData,
     reloadRecipes,
     loadMoreRecipes,
-  } = useInventoryData(authFetch, isAuthenticated, user?.id);
+  } = useInventoryData(authFetch, isAuthenticated, user?.id, recipeLibraryOnly ? "recipes" : "pantry");
   const inventoryMutations = useInventoryMutations(authFetch, user?.id);
   const [healthProfile, setHealthProfile] = useState<HealthProfile | null>(null);
 
@@ -134,8 +147,8 @@ export default function InventoryScreen() {
     void healthApi.profile<HealthProfile>(authFetch).then(setHealthProfile).catch(() => setHealthProfile(null));
   }, [authFetch, isAuthenticated]);
 
-  const activeSegment: InventorySegment = !highlightItemId && action !== "add" && (segment === "recipes" || segment === "kitchenware")
-    ? segment : "inventory";
+  const activeSegment: InventorySegment = recipeLibraryOnly ? "recipes"
+    : !highlightItemId && action !== "add" && segment === "kitchenware" ? "kitchenware" : "inventory";
   const setActiveSegment = (next: InventorySegment) => router.setParams({ segment: next, action: undefined, highlightItemId: undefined });
   const scrollRef = useRef<ScrollView>(null);
   useEffect(() => { scrollRef.current?.scrollTo({ y: 0, animated: false }); }, [activeSegment]);
@@ -262,7 +275,7 @@ export default function InventoryScreen() {
     setSavingDetectedFoods(false);
     setBatchReviewVisible(Boolean(value.foods.length || value.pending));
     setPendingScanJobId(value.jobId);
-  });
+  }, !recipeLibraryOnly);
   const detectedFoods = review.value.foods;
   const setDetectedFoods = review.setFoods;
   const [savingDetectedFoods, setSavingDetectedFoods] = useState(false);
@@ -296,14 +309,14 @@ export default function InventoryScreen() {
   const [activeHousehold, setActiveHousehold] = useState<Household | null>(null);
 
   const refreshHouseholds = useCallback(async () => {
-    if (!isAuthenticated) return;
+    if (recipeLibraryOnly || !isAuthenticated) return;
     try {
       const list = await householdApi.mine(authFetch);
       setHouseholds(list);
     } catch {
       // ignore
     }
-  }, [authFetch, isAuthenticated]);
+  }, [authFetch, isAuthenticated, recipeLibraryOnly]);
 
   useEffect(() => {
     void refreshHouseholds();
@@ -345,19 +358,19 @@ export default function InventoryScreen() {
   useEffect(() => {
     let active = true;
     setExpiringAlertsEnabled(false);
-    if (!token || !user?.id) return () => { active = false; };
+    if (recipeLibraryOnly || !token || !user?.id) return () => { active = false; };
     void authApi.notificationPreferences<NotificationPreferences>(token)
       .then((preferences) => {
         if (active) setExpiringAlertsEnabled(preferences.expiring_alert);
       })
       .catch(() => undefined);
     return () => { active = false; };
-  }, [token, user?.id]);
+  }, [recipeLibraryOnly, token, user?.id]);
 
   useEffect(() => {
-    if (!user?.id) return;
+    if (recipeLibraryOnly || !user?.id) return;
     void scheduleExpiringStockAlerts(items, user.id, expiringAlertsEnabled);
-  }, [expiringAlertsEnabled, items, user?.id]);
+  }, [expiringAlertsEnabled, items, recipeLibraryOnly, user?.id]);
 
   const openHistoryModal = async () => {
     if (activeHousehold) {
@@ -708,7 +721,7 @@ export default function InventoryScreen() {
   };
 
   useEffect(() => {
-    if (!review.ready) return;
+    if (recipeLibraryOnly || !review.ready) return;
     if (review.value.foods.length || review.value.pending) return;
     setPendingScanJobId(null);
     if (!isAuthenticated || !inventoryScanJobStorageKey) return;
@@ -739,7 +752,7 @@ export default function InventoryScreen() {
     };
     void restorePendingScan();
     return () => { active = false; };
-  }, [isAuthenticated, inventoryScanJobStorageKey, review.ready]);
+  }, [isAuthenticated, inventoryScanJobStorageKey, recipeLibraryOnly, review.ready]);
 
   const presentRecognition = (recognized: DetectedFood[], _openManualForm = false, jobId = pendingScanJobId) => {
     if (recognized.length === 0) {
@@ -950,6 +963,7 @@ export default function InventoryScreen() {
   }, [activeRecipeCategory, activeRecipeLibrary, cookTimeLimit, matchStatusFilter, recipeSearchQuery]);
 
   useEffect(() => {
+    if (!recipeLibraryOnly || !focused) return;
     const timer = setTimeout(() => {
       void reloadRecipes({
         category: activeRecipeCategory === "全部" || activeRecipeCategory === "冰箱可做"
@@ -961,10 +975,12 @@ export default function InventoryScreen() {
       });
     }, 300);
     return () => clearTimeout(timer);
-  }, [activeRecipeCategory, activeRecipeLibrary, cookTimeLimit, isAuthenticated, recipeSearchQuery, reloadRecipes]);
+  }, [activeRecipeCategory, activeRecipeLibrary, cookTimeLimit, focused, isAuthenticated, recipeLibraryOnly, recipeSearchQuery, reloadRecipes]);
 
   useEffect(() => {
-    if (!isAuthenticated) {
+    if (!recipeLibraryOnly || !focused) return;
+    if (!isAuthenticated || activeRecipeLibrary !== "official") {
+      setLoadingRecommendations(false);
       setRecommendationItems([]);
       setRecommendationRequestId(null);
       setRecommendationCursor(null);
@@ -1015,7 +1031,7 @@ export default function InventoryScreen() {
       });
     }, 300);
     return () => { active = false; clearTimeout(timer); };
-  }, [activeRecipeCategory, authFetch, cookTimeLimit, isAuthenticated, matchStatusFilter, recipeSearchQuery]);
+  }, [activeRecipeCategory, activeRecipeLibrary, authFetch, cookTimeLimit, focused, isAuthenticated, matchStatusFilter, recipeLibraryOnly, recipeSearchQuery]);
 
   const inventoryCategories = ["全部", "家庭共享", "蔬菜", "肉食", "水果", "乳制品", "粮油干货"];
   const recipeCategories = ["全部", "减脂", "增肌", "营养餐单", "快手菜"];
@@ -1047,10 +1063,10 @@ export default function InventoryScreen() {
   }, [isAuthenticated, router]);
 
   useEffect(() => {
-    if (action !== "add") return;
+    if (recipeLibraryOnly || action !== "add") return;
     openAddModal();
     router.setParams({ action: undefined, segment: "inventory" });
-  }, [action, openAddModal]);
+  }, [action, openAddModal, recipeLibraryOnly]);
 
   const openEditModal = (item: InventoryItem) => {
     setEditingItem(item);
@@ -1286,7 +1302,11 @@ export default function InventoryScreen() {
 
   return (
     <Screen safeAreaEdges={["top", "left", "right"]}>
-      <KitchenHeader active={activeSegment === "recipes" ? "recipes" : "inventory"} onSegment={setActiveSegment} />
+      {recipeLibraryOnly ? (
+        <View className="border-b border-line bg-canvas px-5 pb-3 pt-4">
+          <Text accessibilityRole="header" style={songti} className="text-3xl font-black text-ink">食谱</Text>
+        </View>
+      ) : <KitchenHeader active="inventory" onSegment={setActiveSegment} />}
       <ScrollView
         ref={scrollRef}
         keyboardShouldPersistTaps="handled"

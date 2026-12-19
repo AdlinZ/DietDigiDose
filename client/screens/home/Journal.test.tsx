@@ -9,7 +9,7 @@ const mockSave = jest.fn();
 const mockPush = jest.fn();
 const mockAuthFetch = jest.fn();
 jest.mock("@/services/api", () => ({
-  dietApi: { list: () => mockList() },
+  dietApi: { list: (...args: unknown[]) => mockList(...args) },
   healthApi: { list: async () => [{ recorded_date: require("@/utils/date").toLocalDateKey(), water_ml: 250 }], saveLog: (...args: unknown[]) => mockSave(...args) },
 }));
 jest.mock("@/contexts/AuthContext", () => ({
@@ -44,24 +44,19 @@ test("journal distinguishes unknown from zero calories and totals every recorded
   }
 });
 
-test("seven-day trend excludes unknown and unrecorded days from the mean, retaining zero", async () => {
+test("journal reads today only and never displays yesterday as current", async () => {
   mockList.mockResolvedValue([
-    { id: 1, calories: null, recorded_at: toLocalDateKey() },
-    { id: 2, calories: 0, recorded_at: toLocalDateKey(addLocalDays(-1)) },
-    { id: 3, calories: 200, recorded_at: toLocalDateKey(addLocalDays(-2)) },
-    { id: 4, calories: null, recorded_at: toLocalDateKey(addLocalDays(-3)) },
-    { id: 5, calories: 50, recorded_at: toLocalDateKey(addLocalDays(-3)) },
+    { id: 1, food_name: "今天的汤", calories: 90, recorded_at: toLocalDateKey() },
+    { id: 2, food_name: "昨天的汤", calories: 100, recorded_at: toLocalDateKey(addLocalDays(-1)) },
   ]);
   let tree!: renderer.ReactTestRenderer;
   try {
     await act(async () => { tree = renderer.create(<Journal />); });
-    const labels = tree.root.findAllByType(Text).map(node =>
-      React.Children.toArray(node.props.children).filter(child => typeof child === "string" || typeof child === "number").join(""));
-    expect(labels).toContain("热量齐全的 2 天均值 100 kcal");
-    expect(labels).toContain("已知 50 kcal");
-    expect(labels).toContain("0 kcal");
-    expect(labels).toContain("热量未知");
-    expect(labels).toContain("未记录");
+    expect(mockList).toHaveBeenLastCalledWith(mockAuthFetch, toLocalDateKey());
+    expect(JSON.stringify(tree.toJSON())).not.toContain("昨天的汤");
+    expect(JSON.stringify(tree.toJSON())).not.toContain("7 日热量趋势");
+    act(() => tree.root.findByProps({ accessibilityLabel: "查看今天的汤的记录" }).props.onPress());
+    expect(mockPush).toHaveBeenLastCalledWith("/diet-record", { view_date: toLocalDateKey(), view_record_id: 1 });
   } finally { if (tree) act(() => tree.unmount()); }
 });
 
@@ -79,7 +74,7 @@ test("new meals appear on return and the history button stays separate from addi
     mockFocused = true;
     await act(async () => tree.update(<Journal />));
     expect(tree.root.findAllByType(Text).some(node => node.props.children === "90 kcal")).toBe(true);
-    act(() => { tree.root.findByProps({ accessibilityLabel: "全部记录" }).props.onPress(); });
+    act(() => { tree.root.findByProps({ accessibilityLabel: "历史记录" }).props.onPress(); });
     expect(mockPush).toHaveBeenLastCalledWith("/diet-record");
   } finally {
     mockFocused = true;

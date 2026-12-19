@@ -12,11 +12,13 @@ let mockRecords: unknown[] = [];
 const mockInventory: unknown[] = [];
 let mockRecommendations: unknown;
 const mockQueue: unknown[] = [];
+let mockPreparedMeals: unknown[] = [];
+let mockFailures: string[] = [];
 const mockRecipes = [{ id: 1, title: "未知营养菜谱", calories: null, protein: null, carbs: null, fat: null,
   nutrition_basis: "unknown", tags: [], ingredients: [], category: "其他" }];
 jest.mock("./useHomeData", () => ({ useHomeData: () => ({
   todayRecords: mockRecords, recipes: mockRecipes, inventoryItems: mockInventory,
-  expiringItems: [], failures: [], recommendations: mockRecommendations, queue: mockQueue, preparedMeals: [], healthLogs: [], loading: false, error: null, refresh: mockRefresh,
+  expiringItems: [], failures: mockFailures, recommendations: mockRecommendations, queue: mockQueue, preparedMeals: mockPreparedMeals, healthLogs: [], loading: false, error: null, refresh: mockRefresh,
 }) }));
 jest.mock("@/contexts/AuthContext", () => ({
   useAuth: () => ({ user: mockAuthenticated ? { id: 1 } : null, isAuthenticated: mockAuthenticated }), useAuthFetch: () => mockAuthFetch,
@@ -197,15 +199,15 @@ test("recommendations and kitchen notes stay together above shortcuts, and swipe
   }
 });
 
-test("kitchen starts with five section tabs and no second title row", async () => {
+test("kitchen keeps four section tabs without duplicating the recipe library", async () => {
   let tree!: renderer.ReactTestRenderer;
   await act(async () => { tree = renderer.create(<HomeScreen />); });
   try {
     const tabs = tree.root.findAllByType(TouchableOpacity).filter(node => node.props.accessibilityRole === "tab");
-    expect(tabs.map(node => node.props.accessibilityLabel)).toEqual(["今日", "保鲜库", "菜谱", "备餐", "手记"]);
+    expect(tabs.map(node => node.props.accessibilityLabel)).toEqual(["今日", "保鲜库", "备餐", "手记"]);
     expect(tree.root.findAllByType(Text).some(node => node.props.children === "我的厨房")).toBe(false);
     act(() => tabs[2].props.onPress());
-    expect(mockNavigate).toHaveBeenLastCalledWith("/inventory", { segment: "recipes" });
+    expect(mockNavigate).toHaveBeenLastCalledWith("/prep");
   } finally {
     act(() => tree.unmount());
   }
@@ -232,5 +234,57 @@ test("direct cooking can resume from home even after the recipe leaves recommend
   } finally {
     mockLocalRows.length = 0;
     if (tree) act(() => tree.unmount());
+  }
+});
+
+test("ongoing queue entries stay visible without swiping; overlapping local progress is not duplicated", async () => {
+  const progress = JSON.stringify({ version: 1, signature: JSON.stringify(["备料", "下锅"]), step: 1,
+    completed: [0], title: "重复本机进度", touchedAt: 100 });
+  mockLocalRows.push(["cooking-progress:recipe:1:user:1", progress]);
+  mockQueue.push(
+    { id: "a", version: 3, recipeId: 1, status: "cooking", recipeAvailable: true, title: "队列的汤" },
+    { id: "b", version: 4, recipeId: 7, status: "cooking", recipeAvailable: true, title: "队列的面" },
+    { id: "c", version: 1, recipeId: 8, status: "waiting", recipeAvailable: true, title: "尚未开做" },
+  );
+  let tree!: renderer.ReactTestRenderer;
+  try {
+    await act(async () => { tree = renderer.create(<HomeScreen />); });
+    const resume = tree.root.findAllByType(TouchableOpacity).filter(node => node.props.accessibilityLabel === "继续做饭");
+    expect(resume.map(node => node.props.accessibilityHint)).toEqual(["队列的汤", "队列的面"]);
+    act(() => resume[1].props.onPress());
+    expect(mockPush).toHaveBeenLastCalledWith("/cooking-mode", { recipeId: 7, queueItemId: "b", queueVersion: 4, fromQueue: true });
+    expect(tree.root.findAllByProps({ accessibilityLabel: "查看未知营养菜谱做法" })).toHaveLength(0);
+    const browse = tree.root.findAllByType(TouchableOpacity).find(node => node.props.accessibilityLabel === "浏览其他菜谱");
+    act(() => browse!.props.onPress());
+    expect(mockNavigate).toHaveBeenLastCalledWith("/recipes");
+    mockQueue.length = 0;
+    mockLocalRows.length = 0;
+    await act(async () => { tree.unmount(); });
+    await act(async () => { tree = renderer.create(<HomeScreen />); });
+    expect(tree.root.findAllByProps({ accessibilityLabel: "查看未知营养菜谱做法" }).length).toBeGreaterThan(0);
+    expect(tree.root.findAllByType(TouchableOpacity).filter(node => node.props.accessibilityLabel === "继续做饭")).toHaveLength(0);
+  } finally {
+    if (tree) act(() => tree.unmount());
+    mockQueue.length = 0;
+    mockLocalRows.length = 0;
+  }
+});
+
+test.each([false, true])("pending meal shortcut does not open stale portions on a failed refresh (%s)", async failed => {
+  mockPreparedMeals = [{ id: 12, food_name: "豆腐汤", remaining_servings: 1.5 }];
+  mockFailures = failed ? ["待吃餐"] : [];
+  let tree!: renderer.ReactTestRenderer;
+  try {
+    await act(async () => { tree = renderer.create(<HomeScreen />); });
+    const label = failed ? "查看待吃餐" : "记录食用";
+    const btn = tree.root.findAllByType(TouchableOpacity).find(node =>
+      node.findAllByType(Text).some(text => text.props.children === label));
+    expect(btn).toBeDefined();
+    act(() => btn!.props.onPress());
+    expect(mockPush).toHaveBeenLastCalledWith("/prepared-meals", failed ? {} : { eatMealId: 12 });
+  } finally {
+    if (tree) act(() => tree.unmount());
+    mockPreparedMeals = [];
+    mockFailures = [];
   }
 });

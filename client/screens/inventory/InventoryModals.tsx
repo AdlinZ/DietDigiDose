@@ -144,7 +144,7 @@ export function BatchReviewModal({ visible, foods, saving, locked = false, error
           <View className="flex-row items-start justify-between border-b border-line pb-4">
             <View className="flex-1 pr-3">
               <Text className="text-lg font-black text-ink" accessibilityRole="header">批量确认识别结果</Text>
-              <Text className="mt-1 text-caption leading-4 text-copy-muted">已添加 {foods.length} 种食材；取消勾选不需要入库的项目。</Text>
+              <Text className="mt-1 text-caption leading-4 text-copy-muted">共 {foods.length} 项待核对，点确认前不会入库。</Text>
             </View>
             <TouchableOpacity onPress={onClose} accessibilityRole="button" accessibilityLabel="关闭识别结果" className="min-h-touch min-w-touch items-center justify-center rounded-full bg-canvas">
               <FontAwesome6 name="xmark" size={17} color={muted} />

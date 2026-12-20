@@ -1,3 +1,4 @@
+import { KitchenCardStamp } from "./KitchenCardStamp";
 import { Text, TouchableOpacity, View, useWindowDimensions } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import Svg, { Circle } from "react-native-svg";
@@ -77,7 +78,8 @@ export function TodaySummary({ records, water, health }: { records: DietRecord[]
   ];
   return (
     <View className="overflow-hidden rounded-[20px] border border-line bg-kitchen-paper">
-      <TouchableOpacity accessibilityRole="button" accessibilityLabel="查看饮食记录" onPress={() => router.navigate("/recipes", { section: "records" })} className="gap-4 p-4 active:opacity-70">
+      <TouchableOpacity accessibilityRole="button" accessibilityLabel="查看饮食记录" onPress={() => router.navigate("/recipes", { section: "records" })} className="gap-4 overflow-hidden p-4 active:opacity-70">
+        <KitchenCardStamp glyph="记" />
         <SummaryHeading title="今日饮食" detail={records.length ? `${records.length} 笔 · 查看记录` : "查看记录"} />
         {records.length === 0 ? <Text className="text-sm text-copy-muted">今天还没记录饮食</Text> : (
           <>

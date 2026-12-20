@@ -1,10 +1,11 @@
+import { shiyuError } from "./errorCopy";
 import type { AgentResponse, AgentRunEvent, AgentRunSummary, Message } from "./types";
 const finalRunStatuses = new Set<AgentRunSummary["status"]>(["completed", "cancelled", "expired"]);
 function runTimestamp(value: string) {
   return Date.parse(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(value) ? `${value.replace(" ", "T")}Z` : value);
 }
 export function agentMessageText(run: AgentRunSummary, reply?: string) {
-  if (run.status === "failed") return run.error?.message || "任务执行失败，请重试。";
+  if (run.status === "failed") return shiyuError(run.error, "这项任务没完成，可以点下方重试。");
   if (run.status === "awaiting_input") return run.pendingInput?.question || "请补充信息以继续当前任务。";
   if (run.status === "awaiting_approval") return "方案已经准备好，请检查并确认下方操作。";
   if (run.status === "cancelled") return "任务已取消；已提交的操作不会自动撤销，请查看操作记录。";

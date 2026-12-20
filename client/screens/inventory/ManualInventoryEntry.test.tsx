@@ -121,3 +121,41 @@ test("legacy structured quantity and defaults are restored without inventing evi
   expect(item.quantity_value).toBe(500); expect(item.field_evidence).toBeUndefined();
   act(() => tree.unmount());
 });
+
+test("adding another ingredient keeps both drafts and commits them as one retryable batch", async () => {
+  mockSave.mockRejectedValueOnce(new Error("收不到回执"));
+  const first = await render();
+  await act(async () => { mockForm.onFoodNameChange("番茄"); mockForm.onQuantityChange("300g"); });
+  act(() => mockForm.secondaryAction.props.onPress());
+  expect(mockForm.foodName).toBe("");
+  expect(mockSave).not.toHaveBeenCalled();
+  await act(async () => { mockForm.onFoodNameChange("土豆"); mockForm.onStorageLocationChange("常温"); });
+  expect(mockForm.saveLabel).toBe("全部入库");
+  await act(async () => { mockForm.onSave(); });
+  const batch = mockSave.mock.calls[0][0];
+  expect(batch.items).toMatchObject([
+    { food_name: "番茄", quantity_value: 300 },
+    { food_name: "土豆", storage_location: "常温", quantity_value: null, expiration_date: "" },
+  ]);
+  act(() => first.unmount());
+  const restored = await render();
+  expect(mockForm.locked).toBe(true);
+  expect(mockForm.secondaryAction).toBeUndefined();
+  await act(async () => { mockForm.onSave(); });
+  expect(mockSave.mock.calls[1][0]).toEqual(batch);
+  expect(mockDone).toHaveBeenCalledTimes(1);
+  act(() => restored.unmount());
+});
+
+test("an unused blank row never writes, but a nameless partly filled row blocks confirmation", async () => {
+  const tree = await render();
+  await act(async () => { mockForm.onFoodNameChange("番茄"); });
+  act(() => mockForm.secondaryAction.props.onPress());
+  await act(async () => { mockForm.onQuantityChange("200g"); mockForm.onSave(); });
+  expect(mockSave).not.toHaveBeenCalled();
+  expect(JSON.stringify(tree.toJSON())).toContain("请补全这项的食材名称");
+  await act(async () => { mockForm.onQuantityChange(""); mockForm.onSave(); });
+  expect(mockSave.mock.calls[0][0].items).toHaveLength(1);
+  expect(mockSave.mock.calls[0][0].items[0].food_name).toBe("番茄");
+  act(() => tree.unmount());
+});

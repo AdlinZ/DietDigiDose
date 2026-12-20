@@ -1,3 +1,4 @@
+import { KitchenCardStamp } from "./KitchenCardStamp";
 import { Text, TouchableOpacity, View, useWindowDimensions } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useAppThemeColors } from "@/hooks/useAppThemeColors";
@@ -42,7 +43,8 @@ export function KitchenResumeSection({ entries }: { entries: ResumeEntry[] }) {
             onPress={() => router.push("/cooking-mode", entry.kind === "queue" ? {
               recipeId: entry.recipeId, queueItemId: entry.item.id, queueVersion: entry.item.version, fromQueue: true,
             } : { recipeId: entry.recipeId })}
-            className={["min-h-12 gap-3 px-4 py-3.5", stacked ? "items-start" : "flex-row items-center", index > 0 ? "border-t border-line" : ""].join(" ")}>
+            className={["min-h-12 gap-3 overflow-hidden px-4 py-3.5", stacked ? "items-start" : "flex-row items-center", index > 0 ? "border-t border-line" : ""].join(" ")}>
+            {index === 0 && <KitchenCardStamp glyph="烹" />}
             <View className={stacked ? "w-full" : "min-w-0 flex-1"}>
               <Text style={index === 0 ? songti : undefined} className={index === 0 ? "text-2xl font-black text-ink" : "text-lg font-bold text-ink"}>{title}</Text>
               <Text className="mt-1 text-sm text-copy-muted">{detail}</Text>

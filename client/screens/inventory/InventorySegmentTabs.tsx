@@ -19,17 +19,18 @@ function SectionChoice({ label, count, selected, onPress }: {
   );
 }
 
-export function InventorySegmentTabs({ active, counts, onChange, onAdd, onHistory, signedIn }: {
+export function InventorySegmentTabs({ active, counts, onChange, onAdd, onHistory, signedIn, hideDockAdd = false }: {
   active: Exclude<InventorySegment, "recipes">;
   counts: Record<"inventory" | "kitchenware", number>;
   onChange: (segment: InventorySegment) => void;
   onAdd: () => void;
   onHistory: () => void;
   signedIn: boolean;
+  hideDockAdd?: boolean;
 }) {
   return (
     <View className="flex-row flex-wrap items-center gap-x-3 bg-canvas px-4 py-1">
-      <PantryDockAction label={active === "inventory" ? "存食材" : "存厨具"} onPress={onAdd} />
+      {!hideDockAdd && <PantryDockAction label={active === "inventory" ? "存食材" : "存厨具"} onPress={onAdd} />}
       <SectionChoice label="食材" count={counts.inventory} selected={active === "inventory"}
         onPress={() => onChange("inventory")} />
       <View className="h-3.5 w-px bg-line" />

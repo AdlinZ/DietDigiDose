@@ -76,7 +76,7 @@ function readServings(value: string) {
   const servings = Number(clean);
   return servings > 0 && servings <= 1000 ? servings : null;
 }
-export default function DietRecordScreen({ embedded = false, historyTarget }: { embedded?: boolean; historyTarget?: HistoryTarget }) {
+export default function DietRecordScreen({ embedded = false, historyTarget, panel = "records" }: { embedded?: boolean; historyTarget?: HistoryTarget; panel?: "records" | "stats" }) {
   const router = useSafeRouter();
   const params = useSafeSearchParams<any>();
   const { isAuthenticated, user, sessionGeneration } = useAuth();
@@ -84,13 +84,19 @@ export default function DietRecordScreen({ embedded = false, historyTarget }: { 
   const pendingSave = usePendingDietSave(user?.id, authFetch);
   const { targetCalories: targetCal, targetLabel } = useHealthSummary();
 
-  const todayStr = toLocalDateKey();
+  const isStats = embedded && panel === "stats";
+  const [todayStr, setTodayStr] = useState(() => toLocalDateKey());
   const target = historyTarget ?? params;
   const viewDate = typeof target.view_date === "string" && target.view_date <= todayStr && parseDateKey(target.view_date)
     ? target.view_date : null;
   const rawRecordId = Number(target.view_record_id);
   const viewRecordId = Number.isSafeInteger(rawRecordId) && rawRecordId > 0 ? rawRecordId : null;
   const [selectedDate, setSelectedDate] = useState(viewDate ?? todayStr);
+  const followsToday = useRef(!viewDate);
+  const selectDay = (date: string, follow = false) => {
+    followsToday.current = follow;
+    setSelectedDate(date);
+  };
   const [weekOffset, setWeekOffset] = useState(() => viewDate
     ? weekOffsetForDate(parseDateKey(viewDate)!, parseDateKey(todayStr)!) : 0);
   const accountScope = useMemo(() => ({ userId: user?.id, isAuthenticated, authFetch, sessionGeneration }), [user?.id, isAuthenticated, authFetch, sessionGeneration]);
@@ -166,6 +172,7 @@ export default function DietRecordScreen({ embedded = false, historyTarget }: { 
   // Receipt links select a saved day without starting a new-entry form.
   useEffect(() => {
     if (!viewDate) return;
+    followsToday.current = false;
     setSelectedDate(viewDate);
     setWeekOffset(weekOffsetForDate(parseDateKey(viewDate)!, addLocalDays(0)));
   }, [viewDate, viewRecordId]);
@@ -191,7 +198,10 @@ export default function DietRecordScreen({ embedded = false, historyTarget }: { 
       if (params.prefill_fat !== undefined) setFat(String(params.prefill_fat));
       if (params.prefill_amount) setAmount(String(params.prefill_amount));
       if (params.prefill_meal_type) setMealType(String(params.prefill_meal_type));
-      if (params.recorded_at) setSelectedDate(String(params.recorded_at));
+      if (params.recorded_at) {
+        followsToday.current = false;
+        setSelectedDate(String(params.recorded_at));
+      }
       setModalVisible(true);
       // 预填数据已经进入本地表单状态，立即消费掉一次性路由参数。
       router.setParams({});
@@ -227,12 +237,12 @@ export default function DietRecordScreen({ embedded = false, historyTarget }: { 
   const changeWeek = (delta: -1 | 1) => {
     const nextOffset = Math.min(0, weekOffset + delta);
     setWeekOffset(nextOffset);
-    setSelectedDate(toLocalDateKey(addLocalDays(nextOffset * 7)));
+    selectDay(toLocalDateKey(addLocalDays(nextOffset * 7)), nextOffset === 0);
   };
 
   const goToToday = () => {
     setWeekOffset(0);
-    setSelectedDate(todayStr);
+    selectDay(todayStr, true);
   };
 
   const openCalendar = () => {
@@ -256,7 +266,7 @@ export default function DietRecordScreen({ embedded = false, historyTarget }: { 
     if (selectedStart > todayStart) return;
 
     setWeekOffset(weekOffsetForDate(selectedStart, todayStart));
-    setSelectedDate(toLocalDateKey(selectedStart));
+    selectDay(toLocalDateKey(selectedStart), toLocalDateKey(selectedStart) === todayStr);
     setCalendarVisible(false);
   };
 
@@ -313,7 +323,17 @@ export default function DietRecordScreen({ embedded = false, historyTarget }: { 
     }, [fetchWeeklyRecordCounts])
   );
 
+  // Let the default embedded journal follow the calendar, never retarget an
+  // explicitly opened day, visible form or pending write.
+  useEffect(() => {
+    if (!embedded || !followsToday.current || selectedDate === todayStr
+      || modalVisible || calendarVisible || saving || pendingSave.pending) return;
+    setWeekOffset(0);
+    setSelectedDate(todayStr);
+  }, [embedded, selectedDate, todayStr, modalVisible, calendarVisible, saving, pendingSave.pending]);
+
   useRefreshOnResume(useCallback(() => {
+    setTodayStr(toLocalDateKey());
     if (!accountScope.isAuthenticated || !accountScope.userId) return;
     dietApi.invalidateLists(authFetch);
     void fetchRecords();
@@ -571,7 +591,7 @@ export default function DietRecordScreen({ embedded = false, historyTarget }: { 
             登录后精准管理每日卡路里、记录三餐摄入与三大营养素分配。
           </Text>
           <TouchableOpacity
-            onPress={() => router.push("/login", { returnTo: embedded ? { pathname: "/recipes", params: { section: "records" } } : { pathname: "/diet-record", ...(params.action === "add" ? { params: { action: "add" } } : {}) } })}
+            onPress={() => router.push("/login", { returnTo: embedded ? { pathname: "/recipes", params: { section: panel } } : { pathname: "/diet-record", ...(params.action === "add" ? { params: { action: "add" } } : {}) } })}
             className="bg-brand-fill px-8 py-3.5 rounded-2xl active:opacity-90 shadow-sm"
           >
             <Text className="text-sm font-bold text-white">立即登录</Text>
@@ -587,7 +607,7 @@ export default function DietRecordScreen({ embedded = false, historyTarget }: { 
         <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: embedded ? 130 : 32, width: "100%", maxWidth: 780, alignSelf: "center" }}>
           {pendingSave.pending ? <View className="mx-5 mb-4 gap-3 rounded-2xl bg-warm-soft p-4"><Text className="font-bold text-ink">上次记录尚未确认保存</Text><Text className="text-copy-muted">{pendingSave.pending.recorded_at} · {pendingSave.pending.food_name} · {pendingSave.pending.amount}</Text><TouchableOpacity accessibilityRole="button" disabled={saving} onPress={() => {
             const scope = accountScope; setSaving(true);
-            void pendingSave.save().then(record => { if (mounted.current && currentAccountScope.current === scope) { setSelectedDate(record.recorded_at); refreshAfterMutation(); } }).catch(reason => { if (mounted.current && currentAccountScope.current === scope) Alert.alert("保存失败", reason instanceof Error ? reason.message : "请重试"); }).finally(() => { if (mounted.current && currentAccountScope.current === scope) setSaving(false); });
+            void pendingSave.save().then(record => { if (mounted.current && currentAccountScope.current === scope) { selectDay(record.recorded_at, record.recorded_at === todayStr); refreshAfterMutation(); } }).catch(reason => { if (mounted.current && currentAccountScope.current === scope) Alert.alert("保存失败", reason instanceof Error ? reason.message : "请重试"); }).finally(() => { if (mounted.current && currentAccountScope.current === scope) setSaving(false); });
           }}><Text className="font-bold text-brand">重试保存上次记录</Text></TouchableOpacity></View> : null}
           {pendingSave.error ? <Text accessibilityRole="alert" className="mx-5 mb-3 text-critical">{pendingSave.error}</Text> : null}
           {/* 顶部 Header */}
@@ -601,15 +621,15 @@ export default function DietRecordScreen({ embedded = false, historyTarget }: { 
               <FontAwesome6 name="chevron-left" size={13} colorClassName="accent-ink" />
             </TouchableOpacity>}
             <View className={embedded ? "flex-1" : "ml-3 flex-1"}>
-              <Text className="text-lg font-black text-ink">饮食记录</Text>
-              <Text className="mt-0.5 text-[11px] font-medium text-copy-muted">{formattedSelectedDateText()}</Text>
+              <Text className="text-lg font-black text-ink">{embedded ? `${isSelectedToday ? "今天 · " : ""}${formattedSelectedDateText()}` : "饮食记录"}</Text>
+              {!embedded && <Text className="mt-0.5 text-[11px] font-medium text-copy-muted">{formattedSelectedDateText()}</Text>}
             </View>
             {selectedDate !== todayStr ? (
               <TouchableOpacity onPress={goToToday} className="mr-2 rounded-full bg-brand/10 px-3 py-2 active:opacity-80">
                 <Text className="text-[11px] font-bold text-brand">今天</Text>
               </TouchableOpacity>
             ) : null}
-            <TouchableOpacity
+            {!isStats && <TouchableOpacity
               onPress={() => openAddModal()}
               accessibilityRole="button"
               accessibilityLabel="记录一餐"
@@ -617,7 +637,7 @@ export default function DietRecordScreen({ embedded = false, historyTarget }: { 
             >
               <FontAwesome6 name="plus" size={11} colorClassName="accent-on-brand" />
               <Text className="text-xs font-bold text-white">记一餐</Text>
-            </TouchableOpacity>
+            </TouchableOpacity>}
           </View>
 
           {/* 日期切换 */}
@@ -660,7 +680,7 @@ export default function DietRecordScreen({ embedded = false, historyTarget }: { 
                 return (
                   <TouchableOpacity
                     key={item.dateStr}
-                    onPress={() => setSelectedDate(item.dateStr)}
+                    onPress={() => selectDay(item.dateStr, item.dateStr === todayStr)}
                     accessibilityRole="button"
                     accessibilityState={{ selected: isSelected }}
                     accessibilityLabel={`${item.isToday ? "今天" : `周${item.dayName}`} ${item.dayNum}日`}
@@ -730,7 +750,7 @@ export default function DietRecordScreen({ embedded = false, historyTarget }: { 
             </View>
           ) : null}
 
-          <View className="px-5 pt-3">
+          {!isStats && <View className="px-5 pt-3">
             <View className="flex-row flex-wrap items-center justify-between gap-x-2">
               <Text className="text-base font-black text-ink">{isSelectedToday ? "今天吃了什么" : "这天吃了什么"}{loading ? "" : ` · ${sortedRecords.length}`}</Text>
               <View className="flex-row items-center gap-3">
@@ -776,19 +796,21 @@ export default function DietRecordScreen({ embedded = false, historyTarget }: { 
                 </TouchableOpacity>
               </View>
             )}
-          </View>
+          </View>}
 
-          {embedded && isSelectedToday && <TodayWaterCard key={`${user?.id}:${sessionGeneration}:${todayStr}`} date={todayStr} />}
-          {embedded && <RecordHistoryTotals key={`${user?.id}:${sessionGeneration}`} today={todayStr} recordCount={sortedRecords.length} />}
+          {isStats && <TodayWaterCard key={`${user?.id}:${sessionGeneration}:${todayStr}`} date={todayStr} />}
+          {isStats && <RecordHistoryTotals key={`${user?.id}:${sessionGeneration}`} today={todayStr} recordCount={sortedRecords.length} />}
 
+          {(!embedded || isStats) && <>
           <View className="mx-5 mt-3 overflow-hidden rounded-xl border border-line bg-surface">
-            <TouchableOpacity accessibilityRole="button" accessibilityLabel="7 日热量趋势"
+            {isStats ? <Text className="px-4 pb-2 pt-3 text-xs font-bold text-ink">7 日热量趋势</Text>
+            : <TouchableOpacity accessibilityRole="button" accessibilityLabel="7 日热量趋势"
               accessibilityState={{ expanded: trendExpanded }} onPress={() => setTrendExpanded(value => !value)}
               className="min-h-11 flex-row items-center justify-between px-3.5">
               <Text className="text-xs font-bold text-ink">7 日热量趋势</Text>
               <FontAwesome6 name={trendExpanded ? "chevron-up" : "chevron-down"} size={10} colorClassName="accent-copy-muted" />
-            </TouchableOpacity>
-            {trendExpanded ? weeklyMeals.length ? <WeeklyTrend days={weeklyMeals} />
+            </TouchableOpacity>}
+            {isStats || trendExpanded ? weeklyMeals.length ? <WeeklyTrend days={weeklyMeals} />
               : <Text className="px-4 pb-4 text-xs text-copy-muted">正在读取这 7 天的记录…</Text> : null}
           </View>
 
@@ -869,6 +891,7 @@ export default function DietRecordScreen({ embedded = false, historyTarget }: { 
             </View>
             ) : null}
           </View>
+          </>}
         </ScrollView>
 
         {/* 月历日期选择器 */}

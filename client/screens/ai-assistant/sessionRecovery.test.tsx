@@ -212,8 +212,8 @@ test.each([
     if (navigation === "returned") await act(async () => { select(tree, "A"); });
   }
 
-  const errorText = navigation === "unmounted" ? "网络连接中断，无法确认创建结果" : "任务服务暂不可用";
-  await act(async () => { pending.reject(new Error(errorText)); });
+  const errorText = "这次没能回复。你的消息还在，可以稍后再发一次。";
+  await act(async () => { pending.reject(new Error("upstream internal error")); });
   await flush();
   const saved: ChatSession[] = JSON.parse(mockStorage.get(key())!);
   const failed = saved.find(item => item.id === "A")!.messages.at(-1);

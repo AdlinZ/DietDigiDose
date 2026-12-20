@@ -20,6 +20,7 @@ import {
 } from "react-native";
 import { useAppThemeColors } from "@/hooks/useAppThemeColors";
 import { KitchenHeader } from "@/components/KitchenHeader";
+import { FoodIntakeActions } from "@/components/FoodIntakeActions";
 import { Screen } from "@/components/Screen";
 import { RecipeCover } from "@/components/RecipeCover";
 import { Redirect, useFocusEffect } from "expo-router";
@@ -284,6 +285,7 @@ function PantryAndRecipes({ recipeLibraryOnly = false, embedded = false }: { rec
   const setDetectedFoods = review.setFoods;
   const [savingDetectedFoods, setSavingDetectedFoods] = useState(false);
   const [pendingScanJobId, setPendingScanJobId] = useState<string | null>(null);
+  const reviewOnlyScan = useRef<string | null>(null);
   const intakeBatchKey = review.value.batchKey;
   const pendingIntakeSource = review.value.source;
   const setPendingIntakeSource = (source: "barcode" | "receipt" | "image") => { void review.update({ source }).catch(() => undefined); };
@@ -693,23 +695,39 @@ function PantryAndRecipes({ recipeLibraryOnly = false, embedded = false }: { rec
     throw new Error("识别仍在后台进行。你可以关闭窗口或退出 App，稍后回到库存页即可继续查看结果。");
   };
 
-  const startScanConversation = async (base64: string, imageUri: string) => {
+  const presentReadyScan = async (items: DetectedFood[], jobId: string, isActive = () => true) => {
+    if (reviewOnlyScan.current !== jobId) return presentScanRecognition(items, jobId, isActive);
+    if (isActive() && review.canPresent(jobId)) presentRecognition(items, true, jobId, "image");
+  };
+
+  const startScanConversation = async (base64: string, imageUri: string, directReview = false) => {
     if (!review.ready || review.value.pending) throw new Error("请先恢复并重试上次入库，再开始新识别");
     if (base64.length > MAX_AI_IMAGE_BASE64_LENGTH) {
       throw new Error("图片文件过大，请裁剪到只保留订单或商品区域后重试。");
     }
 
+    const startOwner = recognitionOwner.current;
+    const isActive = () => recognitionOwner.current === startOwner && Boolean(startOwner);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 20000);
     try {
       const data = await aiApi.createInventoryScan<{ jobId?: string }>(authFetch, base64, controller.signal);
       if (!data.jobId) throw new Error("AI 识别任务创建失败，请稍后重试");
 
+      if (!isActive()) return;
+      reviewOnlyScan.current = directReview ? data.jobId : null;
       setPendingScanJobId(data.jobId);
       if (inventoryScanJobStorageKey) {
-        await AsyncStorage.setItem(inventoryScanJobStorageKey, data.jobId);
+        await AsyncStorage.setItem(inventoryScanJobStorageKey, directReview ? "review:" + data.jobId : data.jobId);
       }
+      if (!isActive()) return;
       setModalVisible(false);
+      if (directReview) {
+        setScanningReceipt(true);
+        try { await presentReadyScan(await waitForScanJob(data.jobId), data.jobId, isActive); }
+        finally { if (isActive()) setScanningReceipt(false); }
+        return;
+      }
       router.push("/ai-assistant", {
         inventory_scan_job_id: data.jobId,
         inventory_scan_image_uri: imageUri,
@@ -731,22 +749,24 @@ function PantryAndRecipes({ recipeLibraryOnly = false, embedded = false }: { rec
     if (!isAuthenticated || !inventoryScanJobStorageKey) return;
     let active = true;
     const restorePendingScan = async () => {
-      const jobId = await AsyncStorage.getItem(inventoryScanJobStorageKey);
-      if (!jobId || !active) return;
+      const stored = await AsyncStorage.getItem(inventoryScanJobStorageKey);
+      if (!stored || !active) return;
+      const jobId = stored.startsWith("review:") ? stored.slice(7) : stored;
+      reviewOnlyScan.current = stored.startsWith("review:") ? jobId : null;
       setPendingScanJobId(jobId);
       setScanningReceipt(true);
       try {
         const job = await getScanJob(jobId);
         if (!active) return;
         if (job.status === "completed") {
-          await presentScanRecognition(normalizeDetectedFoods(job.items, jobId), jobId, () => active);
+          await presentReadyScan(normalizeDetectedFoods(job.items, jobId), jobId, () => active);
         } else if (job.status === "failed") {
           await AsyncStorage.removeItem(inventoryScanJobStorageKey);
           setPendingScanJobId(null);
           Alert.alert("上次图片识别失败", job.error || "请换一张更清晰的图片重试。");
         } else {
           const recognized = await waitForScanJob(jobId);
-          if (active) await presentScanRecognition(recognized, jobId, () => active);
+          if (active) await presentReadyScan(recognized, jobId, () => active);
         }
       } catch {
         // Keep the job id: a temporary network failure must not discard a recoverable result.
@@ -758,17 +778,17 @@ function PantryAndRecipes({ recipeLibraryOnly = false, embedded = false }: { rec
     return () => { active = false; };
   }, [isAuthenticated, inventoryScanJobStorageKey, recipeLibraryOnly, review.ready]);
 
-  const presentRecognition = (recognized: DetectedFood[], _openManualForm = false, jobId = pendingScanJobId) => {
+  const presentRecognition = (recognized: DetectedFood[], _openManualForm = false, jobId = pendingScanJobId, source = pendingIntakeSource) => {
     if (recognized.length === 0) {
       Alert.alert("暂未识别到食材", "请确认图片清晰、商品名称可见；你也可以改为手动录入。");
       return;
     }
     const prepared = recognized.map((item) => ({
       ...item,
-      source: item.source || pendingIntakeSource,
+      source: item.source || source,
       expirationDate: item.expirationDate || (item.estimatedExpireDays == null ? "" : suggestedDate(item.estimatedExpireDays)),
     }));
-    void review.update({ foods: prepared, batchKey: `inventory-intake-${jobId || Date.now()}`, source: pendingIntakeSource, jobId }).catch(() => undefined);
+    void review.update({ foods: prepared, batchKey: `inventory-intake-${jobId || Date.now()}`, source, jobId }).catch(() => undefined);
     setModalVisible(false);
     setBatchReviewVisible(true);
   };
@@ -835,7 +855,7 @@ function PantryAndRecipes({ recipeLibraryOnly = false, embedded = false }: { rec
     try {
       const job = await getScanJob(pendingScanJobId);
       if (job.status === "completed") {
-        await presentScanRecognition(normalizeDetectedFoods(job.items, pendingScanJobId), pendingScanJobId);
+        await presentReadyScan(normalizeDetectedFoods(job.items, pendingScanJobId), pendingScanJobId);
       } else if (job.status === "failed") {
         if (inventoryScanJobStorageKey) {
           await AsyncStorage.removeItem(inventoryScanJobStorageKey);
@@ -843,7 +863,7 @@ function PantryAndRecipes({ recipeLibraryOnly = false, embedded = false }: { rec
         setPendingScanJobId(null);
         Alert.alert("图片识别失败", job.error || "请换一张更清晰的图片重试。");
       } else {
-        await presentScanRecognition(await waitForScanJob(pendingScanJobId), pendingScanJobId);
+        await presentReadyScan(await waitForScanJob(pendingScanJobId), pendingScanJobId);
       }
     } catch (error) {
       Alert.alert("识别仍在处理中", error instanceof Error ? error.message : "请稍后再查看结果。");
@@ -863,8 +883,10 @@ function PantryAndRecipes({ recipeLibraryOnly = false, embedded = false }: { rec
       const request = review.current.current.pending ?? buildRecognitionIntake(detectedFoods, intakeBatchKey, pendingIntakeSource, review.value.jobId);
       await review.submit(request, async value => {
         await inventoryMutations.bulkIntake.mutateAsync(value);
-        if (current() && review.value.jobId && inventoryScanJobStorageKey
-          && await AsyncStorage.getItem(inventoryScanJobStorageKey) === review.value.jobId) await AsyncStorage.removeItem(inventoryScanJobStorageKey);
+        if (current() && review.value.jobId && inventoryScanJobStorageKey) {
+          const stored = await AsyncStorage.getItem(inventoryScanJobStorageKey);
+          if (current() && (stored === review.value.jobId || stored === "review:" + review.value.jobId)) await AsyncStorage.removeItem(inventoryScanJobStorageKey);
+        }
       }, current);
       if (!current()) return;
       await Promise.allSettled(request.items.map(item => addInventoryLog({ foodName: item.food_name, action: "add", quantity: item.quantity, storageLocation: item.storage_location }, owner)));
@@ -880,14 +902,14 @@ function PantryAndRecipes({ recipeLibraryOnly = false, embedded = false }: { rec
     }
   };
 
-  const selectFoodPhoto = async (source: "camera" | "library", useAiAssist = false): Promise<void> => {
+  const selectFoodPhoto = async (source: "camera" | "library", useAiAssist = false, directReview = false): Promise<void> => {
     try {
       if (source === "camera") {
         const permission = await ImagePicker.requestCameraPermissionsAsync();
         if (!permission.granted) {
           Alert.alert("相机权限未开启", "不用开启相机权限，也可以选照片或手动存食材。", [
             { text: "取消", style: "cancel" },
-            { text: "从相册选", onPress: () => void selectFoodPhoto("library", useAiAssist) },
+            { text: "从相册选", onPress: () => void selectFoodPhoto("library", useAiAssist, directReview) },
             { text: "手动录入", onPress: () => setEntryMode("manual") },
           ]);
           return;
@@ -901,11 +923,14 @@ function PantryAndRecipes({ recipeLibraryOnly = false, embedded = false }: { rec
       if (result.canceled || !asset?.base64) return;
 
       const imageData = `data:${asset.mimeType || "image/jpeg"};base64,${asset.base64}`;
-      setImageUrl(imageData);
-      if (!useAiAssist) return;
+      // Recognition has its own review flow; do not attach its image to the manual draft.
+      if (!useAiAssist) {
+        setImageUrl(imageData);
+        return;
+      }
 
       setAiAssisting(true);
-      await startScanConversation(asset.base64, asset.uri);
+      await startScanConversation(asset.base64, asset.uri, directReview);
     } catch (error) {
       Alert.alert("图片识别失败", error instanceof Error ? error.message : "请检查网络或重新拍摄一张清晰的食材照片。");
     } finally {
@@ -913,18 +938,25 @@ function PantryAndRecipes({ recipeLibraryOnly = false, embedded = false }: { rec
     }
   };
 
-  const openAiFoodAssist = () => {
+  const openAiFoodAssist = (direct = false) => {
+    if (activeHousehold) {
+      Alert.alert("请切回个人保鲜库", "家庭食材请先使用手动录入，不会把识别结果写到另一个库存。");
+      return;
+    }
     if (!review.ready || review.value.pending) {
       setBatchReviewVisible(true);
       Alert.alert("请先处理上次入库", "确认上次入库结果后再开始新的录入。");
       return;
     }
+    if (aiAssisting || scanningReceipt) return;
+    if (direct && pendingScanJobId) { void openPendingScanResult(); return; }
     setPendingIntakeSource("image");
     // React Native 的 Alert 在 Web 端没有稳定的操作按钮支持；浏览器里直接打开相册选择器。
     if (Platform.OS === "web") {
-      void selectFoodPhoto("library", true);
+      void selectFoodPhoto("library", true, direct);
       return;
     }
+    if (direct) { void selectFoodPhoto("camera", true, true); return; }
     Alert.alert("AI 辅助录入", "单个食材、购物清单或订单截图都可以。识别出多项时，你可以逐项确认后批量入库。", [
       { text: "取消", style: "cancel" },
       { text: "相册选择", onPress: () => selectFoodPhoto("library", true) },
@@ -1066,7 +1098,7 @@ function PantryAndRecipes({ recipeLibraryOnly = false, embedded = false }: { rec
     setExpirationDate(dateKeyAfterDays(5));
     setStorageLocation("冷藏");
     setImageUrl("");
-    setEntryMode("choose");
+    setEntryMode("manual");
     setModalVisible(true);
   }, [isAuthenticated, router]);
 
@@ -1075,6 +1107,15 @@ function PantryAndRecipes({ recipeLibraryOnly = false, embedded = false }: { rec
     openAddModal();
     router.setParams({ action: undefined, segment: "inventory" });
   }, [action, openAddModal, recipeLibraryOnly]);
+
+  const photoActionHandled = useRef(false);
+  useEffect(() => {
+    if (action !== "photo") { photoActionHandled.current = false; return; }
+    if (recipeLibraryOnly || !isAuthenticated || !review.ready || photoActionHandled.current) return;
+    photoActionHandled.current = true;
+    router.setParams({ segment: "inventory" }, ["action"]);
+    openAiFoodAssist(true);
+  }, [action, isAuthenticated, recipeLibraryOnly, review.ready, router, openAiFoodAssist]);
 
   const openEditModal = (item: InventoryItem) => {
     setEditingItem(item);
@@ -1308,6 +1349,7 @@ function PantryAndRecipes({ recipeLibraryOnly = false, embedded = false }: { rec
     setVisibleRecipeCount((count) => count + 12);
   };
 
+  const quickIntake = !editingItem && !activeHousehold && entryMode === "manual";
   return (
     <Screen safeAreaEdges={embedded ? ["left", "right"] : ["top", "left", "right"]}>
       {recipeLibraryOnly ? (!embedded && (
@@ -1341,6 +1383,7 @@ function PantryAndRecipes({ recipeLibraryOnly = false, embedded = false }: { rec
             active={activeSegment}
             counts={{ inventory: items.length, kitchenware: kitchenware.length }}
             signedIn={isAuthenticated}
+            hideDockAdd={activeSegment === "inventory" && isAuthenticated && !activeHousehold}
             onHistory={openHistoryModal}
             onChange={setActiveSegment}
             onAdd={() => {
@@ -1430,6 +1473,7 @@ function PantryAndRecipes({ recipeLibraryOnly = false, embedded = false }: { rec
                   <Text className="flex-1 text-sm font-semibold text-brand-strong">库存周报</Text>
                   <FontAwesome6 name="chevron-right" size={10} colorClassName="accent-brand" />
                 </TouchableOpacity>
+                {!activeHousehold && <View className="mx-4 mb-2"><FoodIntakeActions onManual={openAddModal} onPhoto={() => openAiFoodAssist(true)} photoBusy={aiAssisting || !review.ready} /></View>}
                 <InventoryFilters category={activeInventoryCategory} onChange={setActiveInventoryCategory} />
 
                 <View className="px-4">
@@ -1439,7 +1483,7 @@ function PantryAndRecipes({ recipeLibraryOnly = false, embedded = false }: { rec
                     </View>
                   ) : inventoryUnavailable || filteredItems.length === 0 ? (
                     <BrowseEmptyState kind="inventory" unavailable={inventoryUnavailable} hasItems={items.length > 0}
-                      onRetry={() => void retryInventory()} onPrimary={openAddModal}
+                      onRetry={() => void retryInventory()} onPrimary={openAddModal} hideEmptyAdd={!activeHousehold}
                       onReset={() => setActiveInventoryCategory("全部")} />
                   ) : (
                     <View>
@@ -1596,6 +1640,7 @@ function PantryAndRecipes({ recipeLibraryOnly = false, embedded = false }: { rec
           <View className="flex-1">
             <RecipeFilters
               scope={activeRecipeLibrary} onScope={setRecipeLibrary} canViewPersonal={isAuthenticated}
+              onFavorites={embedded ? () => router.push("/favorites") : undefined}
               search={recipeSearchQuery} onSearch={setRecipeSearchQuery}
               category={activeRecipeCategory} onCategory={setActiveRecipeCategory}
               time={cookTimeLimit} onTime={setCookTimeLimit}
@@ -1841,19 +1886,45 @@ function PantryAndRecipes({ recipeLibraryOnly = false, embedded = false }: { rec
           })}
         />
 
-        {/* 全屏录入页：避免小屏设备上的底部弹层拥挤，底部主操作始终可达。 */}
+        {/* 个人快录用底部卡片；编辑、家庭库存及其他录入方式保留全屏。 */}
         <Modal
           visible={modalVisible && isAuthenticated}
           animationType="slide"
-          presentationStyle="fullScreen"
+          transparent
+          presentationStyle="overFullScreen"
           onRequestClose={() => setModalVisible(false)}
         >
           <KeyboardAvoidingView
             behavior={Platform.OS === "ios" ? "padding" : undefined}
-            className="flex-1 bg-canvas"
-            style={{ paddingTop: insets.top }}
+            className={quickIntake ? "flex-1 items-center justify-end bg-black/40" : "flex-1 bg-canvas"}
           >
-            <View className="border-b border-line bg-surface">
+          <View
+            accessibilityViewIsModal
+            accessibilityLabel={quickIntake ? "存食材快录卡" : undefined}
+            className={quickIntake ? "w-full max-w-[560px] overflow-hidden rounded-t-[28px] bg-canvas" : "flex-1 bg-canvas"}
+            style={quickIntake ? { height: 416 + insets.bottom, maxHeight: "96%" } : { paddingTop: insets.top }}
+          >
+            {quickIntake ? (
+              <View className="px-5 pb-2 pt-3">
+                <View className="mb-2 h-1 w-8 self-center rounded-full bg-line" />
+                <View className="flex-row items-center gap-1">
+                  <TouchableOpacity onPress={() => setModalVisible(false)} accessibilityRole="button" accessibilityLabel="关闭食材录入页面"
+                    className="-ml-2 h-11 w-11 items-center justify-center">
+                    <FontAwesome6 name="xmark" size={16} colorClassName="accent-copy-muted" />
+                  </TouchableOpacity>
+                  <Text className="flex-1 text-lg font-bold text-ink">存食材</Text>
+                  <TouchableOpacity onPress={() => openAiFoodAssist(true)} disabled={aiAssisting} accessibilityRole="button" accessibilityLabel="拍照识别"
+                    className="h-11 flex-row items-center gap-1.5 px-2">
+                    <FontAwesome6 name="camera" size={15} colorClassName="accent-brand" />
+                    <Text className="text-xs font-bold text-brand">拍照</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={() => setEntryMode("choose")} accessibilityRole="button" accessibilityLabel="更多录入方式"
+                    className="h-11 w-11 items-center justify-center">
+                    <FontAwesome6 name="ellipsis" size={16} colorClassName="accent-brand" />
+                  </TouchableOpacity>
+                </View>
+              </View>
+            ) : <View className="border-b border-line bg-surface">
               <View className="h-14 w-full max-w-[720px] self-center flex-row items-center px-4">
                 <View className="w-[84px] items-start">
                   <TouchableOpacity
@@ -1873,18 +1944,18 @@ function PantryAndRecipes({ recipeLibraryOnly = false, embedded = false }: { rec
                   {!editingItem && entryMode === "manual" ? (
                     <TouchableOpacity
                       onPress={() => setEntryMode("choose")}
-                      accessibilityLabel="切换到智能录入"
+                      accessibilityLabel="更多录入方式"
                       className="h-9 flex-row items-center gap-1.5 px-1 active:opacity-70"
                     >
                       <FontAwesome6 name="wand-magic-sparkles" size={10} colorClassName="accent-brand" />
-                      <Text className="text-[11px] font-black text-brand">AI 录入</Text>
+                      <Text className="text-[11px] font-black text-brand">更多方式</Text>
                     </TouchableOpacity>
                   ) : (
                     <View className="h-9" />
                   )}
                 </View>
               </View>
-            </View>
+            </View>}
 
             {!editingItem && entryMode === "choose" ? (
               <ScrollView
@@ -1899,7 +1970,7 @@ function PantryAndRecipes({ recipeLibraryOnly = false, embedded = false }: { rec
                   </View>
 
                   <TouchableOpacity
-                    onPress={openAiFoodAssist}
+                    onPress={() => openAiFoodAssist()}
                     disabled={aiAssisting}
                     className="min-h-[190px] overflow-hidden rounded-[28px] bg-brand-fill p-6 active:opacity-90 disabled:opacity-60"
                   >
@@ -2001,6 +2072,7 @@ function PantryAndRecipes({ recipeLibraryOnly = false, embedded = false }: { rec
                 onSave={() => void handleSaveItem()}
               />
             )}
+          </View>
           </KeyboardAvoidingView>
         </Modal>
 

@@ -26,8 +26,8 @@ export function validateAuthReturnTo(value: unknown): AuthReturnTo | null {
     ? candidate.params as Record<string, unknown>
     : {};
   if (candidate.pathname === "/recipes") {
-    return params.section === "records"
-      ? { pathname: "/recipes", params: { section: "records" } }
+    return params.section === "records" || params.section === "stats"
+      ? { pathname: "/recipes", params: { section: params.section } }
       : { pathname: "/recipes" };
   }
   if (candidate.pathname === "/community") {
@@ -67,6 +67,9 @@ export function validateAuthReturnTo(value: unknown): AuthReturnTo | null {
   if (candidate.pathname === "/cooking-plan") {
     const planId = typeof params.planId === "string" && /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(params.planId) ? params.planId : null;
     return planId ? { pathname: "/cooking-plan", params: { planId } } : { pathname: "/cooking-plan" };
+  }
+  if (candidate.pathname === "/inventory" && params.action === "photo") {
+    return { pathname: "/inventory", params: { action: "photo" } };
   }
   if (candidate.pathname === "/inventory" && params.action !== "add") {
     if (params.segment === "recipes") return { pathname: "/recipes" };

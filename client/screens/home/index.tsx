@@ -1,19 +1,16 @@
 import { useCallback, useState } from "react";
 import { RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
 import { useFocusEffect } from "expo-router";
-import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { KitchenHeader } from "@/components/KitchenHeader";
 import { OnboardingProgressCard } from "@/components/OnboardingProgressCard";
 import { Screen } from "@/components/Screen";
 import { useAuth, useAuthFetch } from "@/contexts/AuthContext";
 import { useHealthSummary } from "@/hooks/useHealthSummary";
-import { useSafeRouter } from "@/hooks/useSafeRouter";
 import { useAppThemeColors } from "@/hooks/useAppThemeColors";
 import { toLocalDateKey } from "@/utils/date";
 import { readLatestDirectCooking, type DirectCookingResume } from "@/utils/cookingProgress";
 import { getPrivateStorageGeneration } from "@/utils/userStorage";
-import { InventorySummary } from "./InventorySummary";
 import { useHomeData } from "./useHomeData";
 import { KitchenShortcuts } from "./KitchenShortcuts";
 import { KitchenCarousel } from "./KitchenCarousel";
@@ -27,7 +24,6 @@ export default function HomeScreen() {
 }
 
 function KitchenToday() {
-  const router = useSafeRouter();
   const { isAuthenticated, user } = useAuth();
   const userId = user?.id;
   const [directResume, setDirectResume] = useState<DirectCookingResume | null>(null);
@@ -54,7 +50,6 @@ function KitchenToday() {
   }, [today, refresh]));
 
   const resumes = isAuthenticated ? getCookingResumeEntries(queue, directResume) : [];
-  const question = new Date().getHours() >= 17 ? "今晚还能做什么？" : "这顿吃点什么？";
 
   return (
     <Screen safeAreaEdges={["top", "left", "right"]}>
@@ -69,30 +64,21 @@ function KitchenToday() {
               <Text className="text-sm text-ink">{error} · 点击重试</Text>
             </TouchableOpacity>
           )}
-          {resumes.length > 0 ? (
-            <KitchenResumeSection entries={resumes} />
-          ) : (
-            <KitchenCarousel recipes={recipes} recommendations={recommendations} queue={queue}
-              servings={health.profile?.kitchen_constraints?.servings} loading={loading}
-              failed={failures.includes("菜谱")} retry={refresh} />
-          )}
-          <KitchenPantryNotes inventoryItems={inventoryItems} expiringItems={expiringItems} preparedMeals={preparedMeals}
-            loading={loading} failures={failures} isAuthenticated={isAuthenticated} />
-          <View className="mt-5">
+          <View className="gap-5">
+            {resumes.length > 0 ? (
+              <KitchenResumeSection entries={resumes} />
+            ) : (
+              <KitchenCarousel recipes={recipes} recommendations={recommendations} queue={queue}
+                servings={health.profile?.kitchen_constraints?.servings} loading={loading}
+                failed={failures.includes("菜谱")} retry={refresh} />
+            )}
+            <KitchenPantryNotes inventoryItems={inventoryItems} expiringItems={expiringItems} preparedMeals={preparedMeals}
+              loading={loading} failures={failures} isAuthenticated={isAuthenticated} />
             <KitchenShortcuts isAuthenticated={isAuthenticated} queueCount={queue.length} />
-          </View>
-          <TouchableOpacity accessibilityRole="button" onPress={() => router.push("/shiyu", { kitchenQuestion: question })}
-            className="my-4 min-h-11 flex-row items-center gap-2 rounded-full bg-kitchen-sage px-4 py-2.5">
-            <Ionicons name="sparkles" size={18} color={colors["brand-strong"]} />
-            <Text className="flex-1 text-sm font-bold text-brand-strong">问食语，{question}</Text>
-            <Ionicons name="arrow-forward" size={19} color={colors["brand-strong"]} />
-          </TouchableOpacity>
-          {isAuthenticated && (
-            <>
+            {isAuthenticated && (
               <TodaySummary health={health} records={todayRecords} water={healthLogs.find(log => log.recorded_date === today)?.water_ml} />
-              <InventorySummary items={inventoryItems} />
-            </>
-          )}
+            )}
+          </View>
         </View>
       </ScrollView>
     </Screen>

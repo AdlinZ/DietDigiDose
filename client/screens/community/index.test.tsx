@@ -82,15 +82,15 @@ test("community keeps the search field collapsed until opened and restores the a
   try {
     const channel = (name: string) => tree.root.findByProps({ accessibilityRole: "tab", accessibilityLabel: name });
     expect([...new Set(tree.root.findAllByProps({ accessibilityRole: "tab" }).map(tab => tab.props.accessibilityLabel))])
-      .toEqual(["关注", "推荐", "食记", "菜谱"]);
+      .toEqual(["关注", "推荐", "晒饭", "菜谱"]);
     expect(channel("推荐").props.accessibilityState.selected).toBe(true);
-    await act(async () => { channel("食记").props.onPress(); });
+    await act(async () => { channel("晒饭").props.onPress(); });
     const control = (accessibilityLabel: string) => tree.root.findByProps({ accessibilityLabel });
     for (const accessibilityLabel of ["搜索社区内容", "发布社区动态", "更多寻味分区"]) {
       expect(tree.root.findAllByProps({ accessibilityLabel })).toHaveLength(0);
     }
     act(() => control("打开社区搜索").props.onPress());
-    expect(channel("食记").props.accessibilityState.selected).toBe(true);
+    expect(channel("晒饭").props.accessibilityState.selected).toBe(true);
     expect(channel("榜单")).toBeTruthy();
     expect(channel("活动")).toBeTruthy();
     await act(async () => { channel("问答").props.onPress(); });
@@ -99,7 +99,7 @@ test("community keeps the search field collapsed until opened and restores the a
     act(() => control("搜索社区内容").props.onChangeText("早餐"));
     expect(control("搜索社区内容").props.value).toBe("早餐");
     await act(async () => { control("取消搜索").props.onPress(); });
-    expect(channel("食记").props.accessibilityState.selected).toBe(true);
+    expect(channel("晒饭").props.accessibilityState.selected).toBe(true);
     expect(tree.root.findAllByProps({ accessibilityLabel: "问答" })).toHaveLength(0);
     act(() => control("打开社区搜索").props.onPress());
     expect(control("搜索社区内容").props.value).toBe("");
@@ -153,7 +153,8 @@ test("the new sections show followed authors, daily notes and available recipes 
       tree.root.findByProps({ accessibilityRole: "tab", accessibilityLabel }).props.onPress();
     });
     await select("关注"); expect(labels()).toEqual(["今日食记"]);
-    await select("食记"); expect(labels()).toEqual(["今日食记"]);
+    await select("晒饭"); expect(labels()).toEqual(["今日食记"]);
+    expect(mockPostPage.mock.calls.at(-1)?.[0]).toContain("category=" + encodeURIComponent("寻味"));
     await select("菜谱"); expect(labels()).toEqual(["今日菜谱"]);
   } finally { act(() => tree.unmount()); }
 });
@@ -175,5 +176,55 @@ test("guests can return to following after sign-in or keep browsing recommendati
     await act(async () => { tree.update(<CommunityScreen />); });
     expect(channel("关注").props.accessibilityState.selected).toBe(true);
     expect(tree.root.findAllByProps({accessibilityLabel: "登录后查看关注动态"})).toHaveLength(0);
+  } finally { act(() => tree.unmount()); }
+});
+
+test.each([
+  ["关注", false, "登录后查看已关注食友的动态"],
+  ["关注", true, "暂时没有已关注食友的动态"],
+  ["菜谱", true, "暂时没有关联菜谱的帖子"],
+] as const)("%s shows labeled community fallback (signed in: %s)", async (tab, signedIn, hint) => {
+  mockIsAuthenticated = signedIn;
+  mockPostPage.mockResolvedValue({
+    items: [{ id: 11, user_id: 4, username: "阿青", content: "今天煮面", likes_count: 0 }],
+    nextCursor: "next",
+  });
+  let tree!: renderer.ReactTestRenderer;
+  await act(async () => { tree = renderer.create(<CommunityScreen />); });
+  try {
+    await act(async () => { tree.root.findByProps({ accessibilityRole: "tab", accessibilityLabel: tab }).props.onPress(); });
+    const labels = () => tree.root.findAllByType(Text).map(node => node.props.children);
+    expect(labels()).toEqual(expect.arrayContaining(["社区推荐", hint, "今天煮面", "加载更多内容"]));
+    expect(tree.root.findByProps({ accessibilityRole: "tab", accessibilityLabel: tab }).props.accessibilityState.selected).toBe(true);
+    act(() => tree.root.findByProps({ accessibilityLabel: "打开社区搜索" }).props.onPress());
+    act(() => tree.root.findByProps({ accessibilityLabel: "搜索社区内容" }).props.onChangeText("找不到的菜"));
+    expect(labels()).not.toContain("今天煮面");
+    expect(labels()).not.toContain("社区推荐");
+  } finally { act(() => tree.unmount()); }
+});
+
+test("a recipe arriving on the next page replaces fallback instead of mixing the feeds", async () => {
+  mockPostPage.mockResolvedValue({
+    items: [{ id: 11, user_id: 4, username: "阿青", content: "今天煮面", likes_count: 0 }],
+    nextCursor: "next",
+  });
+  let tree!: renderer.ReactTestRenderer;
+  await act(async () => { tree = renderer.create(<CommunityScreen />); });
+  try {
+    await act(async () => { tree.root.findByProps({ accessibilityRole: "tab", accessibilityLabel: "菜谱" }).props.onPress(); });
+    mockPostPage.mockResolvedValueOnce({
+      items: [{ id: 12, user_id: 4, username: "阿青", content: "番茄炒蛋的做法", likes_count: 0, linked_recipe: { id: 8, title: "番茄炒蛋" } }],
+      nextCursor: null,
+    });
+    await act(async () => {
+      tree.root.findAllByType(ScrollView)[0].props.onScroll({
+        nativeEvent: { layoutMeasurement: { height: 600 }, contentOffset: { y: 500 }, contentSize: { height: 1200 } },
+      });
+    });
+    expect(mockPostPage.mock.calls.at(-1)?.[0]).toContain("cursor=next");
+    const labels = tree.root.findAllByType(Text).map(node => node.props.children);
+    expect(labels).toContain("番茄炒蛋的做法");
+    expect(labels).not.toContain("今天煮面");
+    expect(labels).not.toContain("社区推荐");
   } finally { act(() => tree.unmount()); }
 });

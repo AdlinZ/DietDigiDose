@@ -10,6 +10,7 @@ const mockAuthFetch = jest.fn();
 const mockRefresh = jest.fn();
 let mockRecords: unknown[] = [];
 const mockInventory: unknown[] = [];
+const mockExpiring: unknown[] = [];
 let mockRecommendations: unknown;
 const mockQueue: unknown[] = [];
 let mockPreparedMeals: unknown[] = [];
@@ -18,7 +19,7 @@ const mockRecipes = [{ id: 1, title: "未知营养菜谱", calories: null, prote
   nutrition_basis: "unknown", tags: [], ingredients: [], category: "其他" }];
 jest.mock("./useHomeData", () => ({ useHomeData: () => ({
   todayRecords: mockRecords, recipes: mockRecipes, inventoryItems: mockInventory,
-  expiringItems: [], failures: mockFailures, recommendations: mockRecommendations, queue: mockQueue, preparedMeals: mockPreparedMeals, healthLogs: [], loading: false, error: null, refresh: mockRefresh,
+  expiringItems: mockExpiring, failures: mockFailures, recommendations: mockRecommendations, queue: mockQueue, preparedMeals: mockPreparedMeals, healthLogs: [], loading: false, error: null, refresh: mockRefresh,
 }) }));
 jest.mock("@/contexts/AuthContext", () => ({
   useAuth: () => ({ user: mockAuthenticated ? { id: 1 } : null, isAuthenticated: mockAuthenticated }), useAuthFetch: () => mockAuthFetch,
@@ -77,7 +78,7 @@ test.each([
   }
 });
 
-test("home counts unconfirmed locations once and shows unknown latest-stock quantity", async () => {
+test("home counts unconfirmed locations once without displaying an invented quantity", async () => {
   jest.useFakeTimers();
   const locations = ["", "冷藏", "冷冻", "常温", null, undefined, "未知", "柜子"];
   mockInventory.push(...locations.map((storage_location, id) => ({ id, food_name: `食材${id}`, storage_location, quantity: "" })));
@@ -87,13 +88,9 @@ test("home counts unconfirmed locations once and shows unknown latest-stock quan
   try {
     await act(async () => { tree = renderer.create(<HomeScreen />); });
     const storage = labels();
-    const heading = storage.indexOf("库存分布");
-    expect(storage.slice(heading + 1, heading + 10)).toEqual([
-      "共 8 样", "冷藏", "1", "冷冻", "1", "常温", "1", "位置待确认", "5",
-    ]);
-    expect(labels()).toContain("8 样食材");
-    expect(labels().join(" ")).toContain("位置待确认 · 数量未知");
-    expect(labels().join(" ")).not.toContain("1份");
+    expect(storage).toEqual(expect.arrayContaining(["8 样食材", "冷藏 1", "冷冻 1", "常温 1", "位置待确认 5"]));
+    expect(storage).not.toContain("库存分布");
+    expect(storage.join(" ")).not.toContain("1份");
     expect(mockInventory.map(item => (item as { storage_location?: string | null }).storage_location)).toEqual(locations);
   } finally {
     if (tree) act(() => tree.unmount());
@@ -124,6 +121,7 @@ test.each([true, false])("kitchen shortcuts preserve the intended destination (s
     await act(async () => { tree = renderer.create(<HomeScreen />); });
     for (const [label, target] of [
       ["录入食材", { pathname: "/inventory", params: { action: "add" } }],
+      ["拍照入库", { pathname: "/inventory", params: { action: "photo" } }],
       ["采购清单", { pathname: "/shopping-list" }],
       ["烹饪队列", { pathname: "/cooking-queue" }],
       ["记一餐", { pathname: "/diet-record", params: { action: "add" } }],
@@ -133,7 +131,7 @@ test.each([true, false])("kitchen shortcuts preserve the intended destination (s
       if (signedIn) expect(mockPush).toHaveBeenLastCalledWith(target);
       else expect(mockPush).toHaveBeenLastCalledWith("/login", { returnTo: target });
     }
-    expect(mockPush).toHaveBeenCalledTimes(4);
+    expect(mockPush).toHaveBeenCalledTimes(5);
   } finally {
     if (tree) act(() => tree.unmount());
     mockAuthenticated = true;
@@ -179,8 +177,10 @@ test("recommendations and kitchen notes stay together above shortcuts, and swipe
   try {
     await act(async () => { tree = renderer.create(<HomeScreen />); });
     const labels = tree.root.findAllByType(Text).map(node => node.props.children);
-    expect(labels.filter(label => ["未知营养菜谱", "查看库存", "查看待吃餐", "录入食材", "记一餐"].includes(label)))
-      .toEqual(["未知营养菜谱", "查看库存", "查看待吃餐", "录入食材", "记一餐"]);
+    expect(labels.filter(label => ["未知营养菜谱", "记一餐"].includes(label)))
+      .toEqual(["未知营养菜谱", "记一餐"]);
+    expect(labels.filter(label => ["做饭", "库存", "下一餐", "家里还有什么", "常用操作"].includes(label))).toEqual([]);
+    expect(labels).not.toContain("问食语：");
     expect(tree.root.findAllByProps({ accessibilityLabel: "切换到未知营养菜谱" })).toHaveLength(0);
 
     mockRecipes.push({ ...mockRecipes[0], id: 2, title: "番茄面" });
@@ -284,6 +284,30 @@ test.each([false, true])("pending meal shortcut does not open stale portions on 
   } finally {
     if (tree) act(() => tree.unmount());
     mockPreparedMeals = [];
+    mockFailures = [];
+  }
+});
+
+test("home prioritizes expiring names but hides stale stock on failure", async () => {
+  mockInventory.push({ id: 7, food_name: "豆腐", storage_location: "冷藏" });
+  mockExpiring.push(...mockInventory);
+  let tree!: renderer.ReactTestRenderer;
+  try {
+    await act(async () => { tree = renderer.create(<HomeScreen />); });
+    const priority = tree.root.findByProps({ accessibilityRole: "button", accessibilityLabel: "查看临期食材" });
+    expect(priority.findAllByType(Text).some(node => React.Children.toArray(node.props.children).join("").includes("豆腐"))).toBe(true);
+    mockNavigate.mockClear();
+    act(() => priority.props.onPress());
+    expect(mockNavigate).toHaveBeenLastCalledWith("/inventory", { segment: "inventory" });
+    mockFailures = ["库存"];
+    await act(async () => { tree.update(<HomeScreen />); });
+    expect(tree.root.findAllByProps({ accessibilityLabel: "查看临期食材" })).toHaveLength(0);
+    expect(tree.root.findAllByType(Text).map(node => node.props.children)).toContain("库存未更新 · 打开保鲜库重试");
+    expect(tree.root.findAllByType(Text).map(node => node.props.children)).not.toContain("1 样食材");
+  } finally {
+    if (tree) act(() => tree.unmount());
+    mockInventory.length = 0;
+    mockExpiring.length = 0;
     mockFailures = [];
   }
 });

@@ -46,7 +46,7 @@ test("recipe shortcuts highlight the selected key and collapsed filters keep the
     const [scope, setScope] = useState<"official" | "personal">("official");
     return <RecipeFilters search="豆腐" onSearch={update} category={category} onCategory={setCategory}
       time={time} onTime={setTime} match={match} onMatch={setMatch}
-      scope={scope} onScope={setScope} canViewPersonal />;
+      scope={scope} onScope={setScope} canViewPersonal onFavorites={() => update("favorites")} />;
   }
   const { press, button, unmount } = mount(<Filters />);
   for (const label of ["增肌", "减脂", "快手菜", "库存匹配"]) {
@@ -74,7 +74,9 @@ test("recipe shortcuts highlight the selected key and collapsed filters keep the
   press("重置食谱筛选");
   expect(button("筛选")!.props.accessibilityState.selected).toBe(false);
   expect(button("库存匹配")!.props.accessibilityState.selected).toBe(true);
-  press("清空搜索");
+  press('收藏菜谱');
+  expect(update).toHaveBeenCalledWith('favorites');
+  press('清空搜索');
   expect(update).toHaveBeenCalledWith("");
   unmount();
 });

@@ -30,7 +30,8 @@ import { DiscoveryCard } from "./DiscoveryCard";
 
 const PAGE_SIZE = 12;
 
-const sections = ["关注", "推荐", "食记", "菜谱"].map(title => ({ key: title, title }));
+const MEAL_SHARE_CHANNEL = "晒饭";
+const sections = ["关注", "推荐", MEAL_SHARE_CHANNEL, "菜谱"].map(title => ({ key: title, title }));
 const extraSections = ["榜单", "活动", "问答"];
 
 export default function CommunityScreen() {
@@ -55,7 +56,7 @@ export default function CommunityScreen() {
   }, [returnTab, isAuthenticated]);
   const guestFollowing = activeTab === "关注" && !isAuthenticated;
   const extraActive = extraSections.includes(activeTab);
-  const category = extraActive ? activeTab : activeTab === "食记" ? "寻味" : "";
+  const category = extraActive ? activeTab : activeTab === MEAL_SHARE_CHANNEL ? "寻味" : "";
   const composerCategory = extraActive ? activeTab : "寻味";
   const scroll = useRef<ScrollView>(null);
   const [searchFocused, setSearchFocused] = useState(false);
@@ -227,7 +228,7 @@ export default function CommunityScreen() {
       const matchCategory = extraActive ? pCat === activeTab
         : activeTab === "关注" ? p.author_is_followed === true
         : activeTab === "菜谱" ? Boolean(p.linked_recipe)
-        : activeTab === "食记" ? pCat === "寻味" && !p.linked_recipe
+        : activeTab === MEAL_SHARE_CHANNEL ? pCat === "寻味" && !p.linked_recipe
         : true;
       const matchSearch = !searchQuery || p.content.includes(searchQuery) || p.username?.includes(searchQuery);
       return matchCategory && matchSearch;
@@ -294,11 +295,14 @@ export default function CommunityScreen() {
     return String(heat);
   };
 
+  const showingRecommendations = searchScope === null && !fetchError && posts.length > 0
+    && (guestFollowing || ((activeTab === "关注" || activeTab === "菜谱") && filteredPosts.length === 0));
+  const displayedPosts = showingRecommendations ? posts : filteredPosts;
   const columns = useMemo(() => {
     const result: [Post[], Post[]] = [[], []];
-    filteredPosts.forEach((post, index) => result[index % 2].push(post));
+    displayedPosts.forEach((post, index) => result[index % 2].push(post));
     return result;
-  }, [filteredPosts]);
+  }, [displayedPosts]);
 
   const renderRanking = (post: Post, index: number) => {
     const rank = index + 1;
@@ -497,38 +501,54 @@ export default function CommunityScreen() {
         contentContainerStyle={{ paddingBottom: insets.bottom + 140 }}
         scrollEventThrottle={100}
         onScroll={({ nativeEvent: { layoutMeasurement, contentOffset, contentSize } }) => {
-          if (!guestFollowing && hasMore && !loading && !fetchError && contentOffset.y + layoutMeasurement.height >= contentSize.height - 280) {
+          if ((!guestFollowing || showingRecommendations) && hasMore && !loading && !fetchError && contentOffset.y + layoutMeasurement.height >= contentSize.height - 280) {
             void fetchPosts(false, true);
           }
         }}
         className="bg-canvas"
       >
-        {fetchError && !guestFollowing ? (
+        {fetchError ? (
           <TouchableOpacity onPress={() => void fetchPosts()} className="mx-5 my-2 rounded-2xl border border-critical/40 bg-danger-soft p-3">
             <Text className="text-xs font-bold text-critical">{fetchError} · 点击重试</Text>
           </TouchableOpacity>
         ) : null}
 
-        {guestFollowing ? (
-          <View className="mx-4 mt-1 items-center px-5 py-12">
-            <FontAwesome6 name="user-plus" size={20} colorClassName="accent-brand" />
-            <Text className="mt-3 text-sm font-black text-ink">登录后查看已关注食友的动态</Text>
+        {guestFollowing && (
+          <View className={showingRecommendations
+            ? "mx-4 mt-2 flex-row items-center justify-between gap-2 px-1"
+            : "mx-4 mt-1 items-center px-5 py-12"}>
+            <Text className={showingRecommendations ? "flex-1 text-sm text-ink" : "text-sm font-black text-ink"}>
+              登录后查看已关注食友的动态
+            </Text>
             <TouchableOpacity accessibilityRole="button" accessibilityLabel="登录后查看关注动态"
               onPress={() => router.push("/login", { returnTo: { pathname: "/community", params: { tab: "following" } } })}
-              className="mt-4 rounded-xl bg-brand-soft px-5 py-3">
+              className="min-h-11 justify-center rounded-xl bg-brand-soft px-4">
               <Text className="text-sm font-bold text-brand">去登录</Text>
             </TouchableOpacity>
-            <TouchableOpacity accessibilityRole="button" accessibilityLabel="先看推荐内容"
-              onPress={() => selectChannel("推荐")} className="mt-1 px-5 py-3">
-              <Text className="text-sm text-copy-muted">先看推荐</Text>
-            </TouchableOpacity>
+            {!showingRecommendations && (
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel="先看推荐内容"
+                onPress={() => selectChannel("推荐")} className="mt-1 px-5 py-3">
+                <Text className="text-sm text-copy-muted">先看推荐</Text>
+              </TouchableOpacity>
+            )}
           </View>
-        ) : loading && posts.length === 0 ? (
+        )}
+        {showingRecommendations && (
+          <View className="mx-auto w-full max-w-[720px] px-4 pb-1 pt-3">
+            <Text accessibilityRole="header" className="text-sm font-bold text-ink">社区推荐</Text>
+            {!guestFollowing && (
+              <Text className="mt-1 text-xs text-copy-muted">
+                {activeTab === "关注" ? "暂时没有已关注食友的动态" : "暂时没有关联菜谱的帖子"}
+              </Text>
+            )}
+          </View>
+        )}
+        {loading && posts.length === 0 ? (
           <View className="py-20 items-center">
             <ActivityIndicator size="large" colorClassName="accent-brand" />
           </View>
-        ) : filteredPosts.length === 0 ? (
-          <View className="mx-4 mt-1 items-center px-5 py-12">
+        ) : displayedPosts.length === 0 || (guestFollowing && !showingRecommendations) ? (
+          guestFollowing ? null : <View className="mx-4 mt-1 items-center px-5 py-12">
             <View className="h-12 w-12 items-center justify-center rounded-2xl bg-background-secondary">
               <FontAwesome6
                 name={activeTab === "榜单" ? "ranking-star" : "note-sticky"}
@@ -608,8 +628,8 @@ export default function CommunityScreen() {
           </View>
         )}
 
-        {!guestFollowing && loading && posts.length > 0 && !refreshing ? <ActivityIndicator className="py-4" color={colors.brand} /> : null}
-        {!guestFollowing && hasMore && !loading ? (
+        {(!guestFollowing || showingRecommendations) && loading && posts.length > 0 && !refreshing ? <ActivityIndicator className="py-4" color={colors.brand} /> : null}
+        {(!guestFollowing || showingRecommendations) && hasMore && !loading && !fetchError ? (
           <View className="items-center px-4 py-4">
             <TouchableOpacity onPress={() => void fetchPosts(false, true)} className="rounded-full border border-brand bg-surface px-5 py-2.5 active:opacity-80">
               <Text className="text-xs font-bold text-brand">加载更多内容</Text>

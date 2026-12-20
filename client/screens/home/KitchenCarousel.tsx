@@ -1,3 +1,4 @@
+import { KitchenCardStamp } from "./KitchenCardStamp";
 import { useEffect, useRef, useState } from "react";
 import { randomUUID } from "expo-crypto";
 import { Image, ScrollView, Text, TouchableOpacity, View, useWindowDimensions } from "react-native";
@@ -5,6 +6,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { songti } from "@/utils/typography";
 import { RecipeCover } from "@/components/RecipeCover";
 import { useSafeRouter } from "@/hooks/useSafeRouter";
+import { useAppThemeColors } from "@/hooks/useAppThemeColors";
 import { useAuthFetch } from "@/contexts/AuthContext";
 import { recommendationsApi, type CookingQueueItem, type RecipeRecommendationItem, type RecipeRecommendationPage } from "@/services/api";
 import { resolveMediaUrl } from "@/utils/mediaUrl";
@@ -41,6 +43,7 @@ function mealLabel() {
 export function KitchenCarousel({ recipes, recommendations, queue, servings, loading, failed, retry }: Props) {
   const router = useSafeRouter();
   const authFetch = useAuthFetch();
+  const colors = useAppThemeColors();
   const { width, fontScale } = useWindowDimensions();
   const [size, setSize] = useState(Math.min(width, 600) - 32);
   const compact = size < 330;
@@ -97,32 +100,35 @@ export function KitchenCarousel({ recipes, recommendations, queue, servings, loa
             }
           };
           return (
-            <View key={recipe?.id ?? "empty"} style={{ width: size }} className="grow overflow-hidden rounded-[22px] bg-[#123f26]">
+            <View key={recipe?.id ?? "empty"} style={{ width: size }} className="grow overflow-hidden rounded-[22px] border border-line bg-kitchen-paper">
               <TouchableOpacity accessibilityRole="button" accessibilityLabel={intro ? action : `查看${title}做法`}
                 onPress={() => open(false)} activeOpacity={0.94} style={{ height: intro || !uri ? Math.min(104, size * 0.28) : Math.min(200, size * 0.38) }}>
                 {intro ? <Image source={require("@/assets/images/kitchen-intro.webp")} className="h-full w-full" resizeMode="cover" />
                   : <RecipeCover uri={uri ? resolveMediaUrl(uri) : null} className="h-full w-full" placeholderClassName="h-full w-full" />}
-                <Text className="absolute left-3 top-3 rounded-lg bg-[#123f26e8] px-3 py-1.5 text-xs font-bold text-white">
+                <Text className="absolute left-3 top-3 rounded-lg bg-kitchen-paper px-3 py-1.5 text-xs font-bold text-brand-strong">
                   {intro ? "厨房灵感" : mealLabel()}
                 </Text>
                 {intro && <Text className="absolute bottom-2 right-3 rounded-lg bg-black/50 px-2 py-1 text-xs text-white">AI 示意图</Text>}
               </TouchableOpacity>
-              <View className={`grow overflow-hidden px-4 py-3 ${fontScale > 1.2 ? "gap-2" : "flex-row items-center gap-2"}`}>
-                <Text accessible={false} pointerEvents="none" style={songti} className="absolute -right-1 -top-4 text-[110px] font-black text-white/5">食</Text>
-                <View className={`gap-1 ${fontScale > 1.2 ? "" : "flex-1"}`}>
-                  <Text numberOfLines={2} style={songti} className={compact ? "text-[22px] font-black text-[#fffaf1]" : "text-[27px] font-black text-[#fffaf1]"}>{title}</Text>
-                  {!!meta && <Text className={compact ? "text-xs text-[#f7ebd0]" : "text-sm text-[#f7ebd0]"}>{meta}</Text>}
-                  <View className="flex-row items-center gap-1">
-                    {ready && <Ionicons name="checkmark-circle" color="#dbe9c7" size={15} />}
-                    <Text className="flex-1 text-[13px] text-[#dbe9c7]">{recipe ? status
-                      : failed ? "菜谱暂时无法加载" : "用家里的食材找道菜"}</Text>
+              <View className="grow gap-1.5 overflow-hidden px-4 py-3">
+                <KitchenCardStamp glyph="食" />
+                <Text numberOfLines={2} style={songti}
+                  className={compact ? "text-[21px] font-black text-ink" : "text-[24px] font-black text-ink"}>{title}</Text>
+                <View className={fontScale > 1.2 ? "gap-1" : "flex-row items-center justify-between gap-2"}>
+                  <View className={fontScale > 1.2 ? "gap-1" : "min-w-0 flex-1 gap-1"}>
+                    {!!meta && <Text className="text-sm text-ink/75">{meta}</Text>}
+                    <View className="flex-row items-center gap-1">
+                      {ready && <Ionicons name="checkmark-circle" color={colors["brand-strong"]} size={15} />}
+                      <Text className="flex-1 text-[13px] text-brand-strong">{recipe ? status
+                        : failed ? "菜谱暂时无法加载" : "用家里的食材找道菜"}</Text>
+                    </View>
                   </View>
+                  <TouchableOpacity accessibilityRole="button" accessibilityLabel={action} onPress={() => open(true)}
+                    className="min-h-11 shrink-0 flex-row items-center gap-1 self-start py-1 pl-1 active:opacity-70">
+                    <Text className="text-sm font-bold text-brand-strong">{action}</Text>
+                    <Ionicons name="arrow-forward" size={16} color={colors["brand-strong"]} />
+                  </TouchableOpacity>
                 </View>
-                <TouchableOpacity accessibilityRole="button" accessibilityLabel={action} onPress={() => open(true)}
-                  className={`min-h-11 flex-row items-center justify-center gap-1 rounded-full bg-[#f9e7c5] ${compact ? "px-3" : "px-4"}`}>
-                  <Text className={compact ? "text-sm font-bold text-[#143b22]" : "text-base font-bold text-[#143b22]"}>{action}</Text>
-                  <Ionicons name="arrow-up" size={16} color="#143b22" style={{ transform: [{ rotate: "45deg" }] }} />
-                </TouchableOpacity>
               </View>
             </View>
           );

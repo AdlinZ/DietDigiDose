@@ -1,6 +1,7 @@
 import { useIsFocused } from "@react-navigation/native";
 import { createRequestGate } from "./requestGate";
 import { agentMessageText, mergeTaskResponse } from "./taskState";
+import { replyFailure, scanFailure, scanUnclear, scanWaiting, shiyuError } from "./errorCopy";
 import { useChatSessions } from "./useChatSessions";
 import * as Crypto from "expo-crypto";
 import { parseStructuredQuantity } from "@/utils/structuredQuantity";
@@ -325,10 +326,7 @@ export default function AIAssistantScreen({ draft }: { draft?: string } = {}) {
         speak(replyText);
       }
     } catch (err) {
-      const message =
-        err instanceof Error && err.message
-          ? err.message
-          : "AI 对话请求失败，请稍后重试";
+      const message = shiyuError(err, replyFailure);
       setMessages((prev) => prev.map((item) => item.id === messageId && !item.agentRun
         ? { ...item, text: message, status: "failed" } : item));
       if (!isVoiceCurrent()) return;
@@ -441,7 +439,7 @@ export default function AIAssistantScreen({ draft }: { draft?: string } = {}) {
     try {
       await aiApi.deleteConversation(authFetch, sessionId);
     } catch (error) {
-      if (scopeRef.current === deleteScope) Alert.alert("删除失败", error instanceof Error ? error.message : "无法同步删除服务端会话，请稍后重试。");
+      if (scopeRef.current === deleteScope) Alert.alert("删除失败", shiyuError(error, "对话还没删掉，请稍后再试。"));
       return;
     }
     removeSession(sessionId);
@@ -482,7 +480,7 @@ export default function AIAssistantScreen({ draft }: { draft?: string } = {}) {
         mimeType: result.assets[0].mimeType || "image/jpeg",
       });
     } catch (err) {
-      Alert.alert("提示", "选择图片失败");
+      Alert.alert("没能打开照片", "请检查相册权限，或重新选一张。");
     }
   };
 
@@ -599,8 +597,8 @@ export default function AIAssistantScreen({ draft }: { draft?: string } = {}) {
 
         setMessages((prev) => prev.map((message) => message.id === responseMessageId ? aiMsg : message));
         if (scopeRef.current === requestScope) setLastAIReplyText(responseText);
-      } catch (err: any) {
-        const errorText = err instanceof Error ? err.message : "AI 对话请求失败，请稍后重试";
+      } catch (err) {
+        const errorText = shiyuError(err, target?.agentRun ? "没能继续这项任务。请稍后查看任务状态。" : replyFailure);
         // The captured updater still belongs to the originating chat after navigation.
         // A known run remains recoverable by polling, even if a resume request fails.
         setMessages((prev) => prev.map((message) => message.id === responseMessageId && !message.agentRun
@@ -612,7 +610,7 @@ export default function AIAssistantScreen({ draft }: { draft?: string } = {}) {
         if (scopeRef.current === requestScope) setLoading(false);
       }
     } catch (error) {
-      if (scopeRef.current === requestScope) setSendError(error instanceof Error ? error.message : "无法读取发送设置，请重试。");
+      if (scopeRef.current === requestScope) setSendError("暂时没能发送。请稍后再试。");
     } finally { releaseRequest(); }
   }, [chatReady, setMessages, requestGate, aiConsentStorageKey, authFetch, inputText, selectedImage, loading, currentSessionId, router, user?.id, sessionGeneration, isSessionCurrent]);
 
@@ -665,7 +663,7 @@ export default function AIAssistantScreen({ draft }: { draft?: string } = {}) {
 
           if (data.status === "completed") {
             const items = normalizeInventoryScanFoods(data.items, jobId);
-            if (!items.length) throw new Error("没有识别到可入库的食材，请换一张更清晰的照片重试。");
+            if (!items.length) throw new Error(scanUnclear);
             if (!active) return;
             const accepted = await inventoryApi.acceptScan(authFetch, jobId);
             if (!active) return;
@@ -685,24 +683,24 @@ export default function AIAssistantScreen({ draft }: { draft?: string } = {}) {
           }
 
           if (data.status === "failed") {
-            throw new Error(data.error || "识别失败，请重新拍摄。");
+            throw new Error(scanFailure);
           }
 
           await new Promise<void>((resolve) => setTimeout(resolve, 1500));
         }
 
-        throw new Error("识别仍在后台进行。稍后重新进入食语，我会继续展示这次任务。");
+        throw new Error(scanWaiting);
       } catch (error) {
         if (!active) return;
         updateSessionMessages(sessionId, (current) => current.map((message) =>
           message.id === messageId && message.inventoryScanCard
             ? {
                 ...message,
-                text: "这次识别暂时没有完成。任务记录仍然保留，你可以稍后重试。",
+                text: "这次还没看到食材清单。",
                 inventoryScanCard: {
                   ...message.inventoryScanCard,
                   status: "failed",
-                  error: error instanceof Error ? error.message : "识别失败，请重新拍摄。",
+                  error: shiyuError(error, error instanceof Error && (error.message === scanUnclear || error.message === scanWaiting) ? error.message : scanFailure),
                 },
               }
             : message
@@ -787,7 +785,7 @@ export default function AIAssistantScreen({ draft }: { draft?: string } = {}) {
       setMessages(current => current.map(message => message.id === msgId ? { ...message, text: "本次已入库食材已撤销。",
         inventoryScanCard: { ...card, status: card.items.length && card.status === "review" ? "review" : "undone", canUndo: false } } : message));
     } catch (error) {
-      Alert.alert("未能撤销", error instanceof Error ? error.message : "请检查网络后重试");
+      Alert.alert("未能撤销", shiyuError(error, "没能确认撤销结果。请先查看保鲜库，再决定是否重试。"));
     }
   };
 
@@ -854,7 +852,7 @@ export default function AIAssistantScreen({ draft }: { draft?: string } = {}) {
           ? { ...message, inventoryScanCard: { ...message.inventoryScanCard, status: "review" } }
           : message
       ));
-      Alert.alert("入库未完成", error instanceof Error ? error.message : "网络异常，请稍后重试。");
+      Alert.alert("入库未完成", shiyuError(error, "没能确认是否已入库。请先查看保鲜库，别重复添加。"));
     }
   };
 
@@ -901,7 +899,7 @@ export default function AIAssistantScreen({ draft }: { draft?: string } = {}) {
         `已成功为您将 ${itemsStr} 加入【智能采购清单】！将在离线买菜时随时可用。`
       );
     } catch {
-      Alert.alert("提示", "加入采购清单失败");
+      Alert.alert("没能加入采购清单", "请稍后再试。");
     }
   };
 
@@ -947,7 +945,7 @@ export default function AIAssistantScreen({ draft }: { draft?: string } = {}) {
       }
     } catch (e: any) {
       console.error("[Vision AI Error]", e);
-      Alert.alert("提示", "调起识别失败，请重试");
+      Alert.alert("没能识别这张照片", shiyuError(e, "可以换一张照片，或手动记录这餐。"));
     } finally {
       setLoading(false);
     }
@@ -997,7 +995,7 @@ export default function AIAssistantScreen({ draft }: { draft?: string } = {}) {
             : `已成功将【${card.foodName}】记录为今日打卡！`
         );
     } catch (e) {
-      Alert.alert("提示", "网络异常");
+      Alert.alert("没能确认保存结果", shiyuError(e, "请先查看记录或计划，再决定是否重试。"));
     }
   };
 
@@ -1009,7 +1007,7 @@ export default function AIAssistantScreen({ draft }: { draft?: string } = {}) {
         : message));
       Alert.alert("保存成功", "已确认并保存本次操作。");
     } catch (error) {
-      Alert.alert("保存失败", error instanceof Error ? error.message : "请稍后重试");
+      Alert.alert("没能确认保存结果", shiyuError(error, "请先查看操作结果，再决定是否重试。"));
     }
   };
 
@@ -1077,7 +1075,7 @@ export default function AIAssistantScreen({ draft }: { draft?: string } = {}) {
         setEditModalVisible(false);
         Alert.alert("打卡成功", `已成功记录【${formMealType}】：${formFoodName} (${formCalories} kcal)!`);
     } catch (e) {
-      Alert.alert("提示", "网络连接失败");
+      Alert.alert("没能确认保存结果", shiyuError(e, "请先查看饮食记录，避免重复添加。"));
     } finally {
       setSavingRecord(false);
     }
@@ -1128,7 +1126,7 @@ export default function AIAssistantScreen({ draft }: { draft?: string } = {}) {
       }
     } catch (e: any) {
       console.error("[Scan Receipt Error]", e);
-      Alert.alert("提示", "小票识别失败，请确保文字清晰");
+      Alert.alert("没能识别这张小票", shiyuError(e, "如果字太小，可以拍近一点，或手动录入。"));
     } finally {
       setLoading(false);
     }
@@ -1183,7 +1181,7 @@ export default function AIAssistantScreen({ draft }: { draft?: string } = {}) {
         : message));
       Alert.alert("已保存", result.message || "方案已保存到我的菜谱，等待审核后公开。");
     } catch (error) {
-      Alert.alert("保存失败", error instanceof Error ? error.message : "请稍后重试");
+      Alert.alert("没能确认保存结果", shiyuError(error, "请先查看操作结果，再决定是否重试。"));
     }
   };
 
@@ -1287,7 +1285,7 @@ export default function AIAssistantScreen({ draft }: { draft?: string } = {}) {
         </View>
       </Modal>
       <View className="min-h-0 flex-1">
-        {sendError || chatStorageError ? <Text accessibilityRole="alert" className="px-4 py-2 text-xs text-critical">{sendError || chatStorageError}</Text> : null}
+        {sendError || chatStorageError ? <Text accessibilityRole="alert" className="px-4 py-2 text-xs text-critical">{sendError || "暂时没能同步这段对话，请稍后再试。"}</Text> : null}
         <View className="flex-row items-center px-4 pt-2">
           <TouchableOpacity onPress={handleSafeGoBack} accessibilityRole="button" accessibilityLabel="返回"
             className="mr-11 h-11 w-11 justify-center">

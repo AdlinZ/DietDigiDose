@@ -36,6 +36,8 @@ jest.mock("@/components/Screen", () => ({ Screen: ({ children }: { children: Rea
 jest.mock("@/components/ThemedFontAwesome6", () => "Icon");
 jest.mock("expo-image-picker", () => ({ MediaTypeOptions: { Images: "images" }, launchImageLibraryAsync: (...args: unknown[]) => mockPick(...args) }));
 
+jest.mock("./TodayWaterCard", () => ({ __esModule: true, default: ({date}: {date: string}) => "WATER_DAY_" + date }));
+jest.mock("./RecordHistoryTotals", () => ({ __esModule: true, default: () => null }));
 import DietRecordScreen from "./index";
 
 function deferred<T>() {
@@ -414,4 +416,56 @@ test("web deletion presents explicit cancel and delete choices", async () => {
     Object.defineProperty(Platform, "OS", { value: original, configurable: true });
     Object.defineProperty(globalThis, "window", { value: originalWindow, configurable: true });
   }
+});
+
+
+test.each([{mode:"default", expected:"NEW_DAY_MEAL"}, {mode:"history", expected:"HISTORY_MEAL"}, {mode:"draft", expected:"OLD_DAY_MEAL"}])("embedded journal across midnight: $mode", async ({mode, expected}) => {
+  jest.setSystemTime(new Date(2026, 11, 19, 23, 59));
+  if (mode === "history") mockParams = { view_date: "2026-12-18", view_record_id: "1" };
+  const listener = jest.spyOn(AppState, "addEventListener");
+  mockList.mockImplementation((_fetch, date) => Promise.resolve(date === "2026-12-19" ? [record("OLD_DAY_MEAL", date)] : date === "2026-12-20" ? [record("NEW_DAY_MEAL", date)] : date === "2026-12-18" ? [record("HISTORY_MEAL", date)] : []));
+  let tree!: renderer.ReactTestRenderer;
+  await act(async () => { tree = renderer.create(<DietRecordScreen embedded />); });
+  try {
+    expect(output(tree)).toContain(mode === "history" ? "HISTORY_MEAL" : "OLD_DAY_MEAL");
+    if (mode === "draft") {
+      await act(async () => { press(tree, "编辑OLD_DAY_MEAL"); });
+      expect(tree.root.findAllByType(Modal).some(m => m.props.visible)).toBe(true);
+    }
+    jest.setSystemTime(new Date(2026, 11, 20, 0, 1));
+    await act(async () => {
+      for (const [event, handler] of [...listener.mock.calls]) if (event === "change") handler("active");
+    });
+    expect(output(tree)).toContain(expected);
+    expect(output(tree)).not.toContain("WATER_DAY_");
+    if (mode === "draft") {
+      const openModal = tree.root.findAllByType(Modal).find(m => m.props.visible)!;
+      expect(openModal).toBeDefined();
+      await act(async () => { openModal.props.onRequestClose(); });
+      expect(output(tree)).toContain("NEW_DAY_MEAL");
+    }
+    expect(mockCreate).not.toHaveBeenCalled();
+    expect(mockUpdate).not.toHaveBeenCalled();
+  } finally { act(() => tree.unmount()); }
+});
+
+test("journal statistics owns water and trends; record editing remains on records for the same selected date", async () => {
+  mockList.mockImplementation((_auth, date) => Promise.resolve(date === "2026-09-19" ? [record("统计测试餐", date)] : []));
+  let tree!: renderer.ReactTestRenderer;
+  await act(async () => { tree = renderer.create(<DietRecordScreen embedded />); });
+  try {
+    await act(async () => press(tree, "周六 19日"));
+    expect(output(tree)).toContain("统计测试餐");
+    expect(output(tree)).not.toContain("WATER_DAY_");
+    expect(output(tree)).not.toContain("7 日热量趋势");
+    await act(async () => tree.update(<DietRecordScreen embedded panel="stats" />));
+    expect(output(tree)).toContain("WATER_DAY_2026-09-20");
+    expect(output(tree)).toContain("7 日热量趋势");
+    expect(output(tree)).toContain("24 小时饮食时间图");
+    expect(output(tree)).not.toContain("编辑统计测试餐");
+    await act(async () => tree.update(<DietRecordScreen embedded panel="records" />));
+    expect(output(tree)).toContain("编辑统计测试餐");
+    expect(output(tree)).not.toContain("WATER_DAY_");
+    expect(mockCreate).not.toHaveBeenCalled();
+  } finally { act(() => tree.unmount()); }
 });

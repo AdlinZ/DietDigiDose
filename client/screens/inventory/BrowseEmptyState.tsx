@@ -5,6 +5,7 @@ type Props = {
   kind: "inventory" | "recipes";
   unavailable: boolean;
   hasItems?: boolean;
+  hideEmptyAdd?: boolean;
   hasMore?: boolean;
   loadingMore?: boolean;
   hasFilters?: boolean;
@@ -21,7 +22,7 @@ export function BrowseEmptyState(props: Props) {
     : inventory
       ? props.hasItems
         ? { title: "这个分类暂无食材", hint: "切回全部可以查看保鲜库里的食材。", action: "查看全部食材", run: props.onReset }
-        : { title: "保鲜库还没有食材", hint: "先存一份手边的食材，做饭时就能查看。", action: "存食材", run: props.onPrimary }
+        : { title: "保鲜库还没有食材", hint: "先存一份手边的食材，做饭时就能查看。", action: props.hideEmptyAdd ? undefined : "存食材", run: props.onPrimary }
       : props.hasMore
         ? { title: "已加载的食谱没有匹配", hint: "还有食谱没加载，可以继续查找。", action: props.loadingMore ? "加载中…" : "继续加载食谱", run: props.onPrimary }
         : props.hasFilters

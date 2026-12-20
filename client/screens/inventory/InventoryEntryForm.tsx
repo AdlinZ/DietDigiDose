@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Image, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
 
 import { SmartDateInput } from "@/components/SmartDateInput";
@@ -21,6 +21,9 @@ export function InventoryEntryForm({
   suggestions,
   saving,
   locked = false,
+  compact = false,
+  secondaryAction,
+  saveLabel,
   bottomInset,
   onFoodNameChange,
   onApplySuggestion,
@@ -48,6 +51,9 @@ export function InventoryEntryForm({
   suggestions: Array<{ name: string; category?: string }>;
   saving: boolean;
   locked?: boolean;
+  compact?: boolean;
+  secondaryAction?: ReactNode;
+  saveLabel?: string;
   bottomInset: number;
   onFoodNameChange: (value: string) => void;
   onApplySuggestion: (value: string) => void;
@@ -63,18 +69,33 @@ export function InventoryEntryForm({
   onDelete: (id: number) => void;
   onSave: () => void;
 }) {
+  const [showDetails, setShowDetails] = useState(false);
+  const [showLocations, setShowLocations] = useState(false);
+  const quantityRef = useRef<TextInput>(null);
+  const showExtraFields = !compact || showDetails;
+  const visibleSuggestions = compact
+    ? foodName.trim() ? suggestions.filter(item => item.name !== foodName.trim()).slice(0, 4) : []
+    : suggestions;
+  const quantityField = (
+    <View className={compact ? "mt-4" : "w-[42%]"}>
+      <Text className={compact ? "mb-2 text-sm font-semibold text-ink" : "mb-1.5 text-xs font-bold text-copy-muted"}>数量 <Text className="text-xs font-normal text-copy-muted">（选填）</Text></Text>
+      <TextInput ref={quantityRef} nativeID="inventory-quantity" accessibilityLabel="数量" editable={!locked && !saving} value={quantity}
+        onChangeText={onQuantityChange} placeholder={compact ? "如 2 个、300g" : "不确定可留空"}
+        className={compact ? "min-h-12 rounded-xl border border-line bg-surface px-4 text-base text-ink outline-none" : "rounded-2xl border border-line bg-canvas px-4 py-3 text-sm font-semibold text-ink outline-none"} />
+    </View>
+  );
   return (
     <>
       <ScrollView pointerEvents={locked || saving ? "none" : "auto"} className="flex-1" showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 16 }}>
         <View className="w-full max-w-[720px] self-center px-5 pb-4 pt-4">
           {evidencePanel}
-          <View className="rounded-[24px] border border-line bg-surface p-4 shadow-xs">
+          <View className={compact ? "py-1" : "rounded-[24px] border border-line bg-surface p-4 shadow-xs"}>
             <View className="mb-2 flex-row items-center justify-between">
-              <Text className="text-xs font-black text-ink">食材名称 <Text className="text-critical">*</Text></Text>
-              <Text className="text-[10px] text-copy-muted">输入后自动推荐分类和保质期</Text>
+              <Text className={compact ? "text-sm font-semibold text-ink" : "text-xs font-black text-ink"}>食材名称{!compact && <Text className="text-critical"> *</Text>}</Text>
+              {!compact && <Text className="text-[10px] text-copy-muted">输入后自动推荐分类和保质期</Text>}
             </View>
-            <View className="flex-row items-center rounded-2xl border border-line bg-canvas px-4">
-              <View className="mr-3 h-8 w-8 items-center justify-center rounded-xl bg-brand-soft"><FontAwesome6 name="leaf" size={12} colorClassName="accent-brand" /></View>
+            <View className={compact ? "flex-row items-center rounded-xl border border-line bg-surface px-4" : "flex-row items-center rounded-2xl border border-line bg-canvas px-4"}>
+              {!compact && <View className="mr-3 h-8 w-8 items-center justify-center rounded-xl bg-brand-soft"><FontAwesome6 name="leaf" size={12} colorClassName="accent-brand" /></View>}
               <TextInput
                 nativeID="inventory-food-name"
                 value={foodName}
@@ -82,22 +103,54 @@ export function InventoryEntryForm({
                 onChangeText={onFoodNameChange}
                 placeholder="输入食材名称"
                 autoFocus={!editingItem}
+                accessibilityLabel="食材名称"
                 returnKeyType="next"
-                className="min-h-14 flex-1 py-3.5 text-[17px] font-bold text-ink outline-none"
+                onSubmitEditing={() => quantityRef.current?.focus()}
+                className={compact ? "min-h-12 flex-1 text-base text-ink outline-none" : "min-h-14 flex-1 py-3.5 text-[17px] font-bold text-ink outline-none"}
               />
             </View>
-            {suggestions.length > 0 && (
+            {visibleSuggestions.length > 0 && (
               <View className="mt-2 flex-row flex-wrap gap-1.5 rounded-2xl bg-brand-soft p-2.5">
-                {suggestions.map((suggestion) => (
+                {visibleSuggestions.map((suggestion) => (
                   <TouchableOpacity key={suggestion.name} onPress={() => onApplySuggestion(suggestion.name)} className="flex-row items-center gap-1 rounded-xl bg-brand/10 px-2.5 py-1.5 active:bg-brand/20">
                     <FontAwesome6 name="plus" size={10} colorClassName="accent-brand" />
                     <Text className="text-xs font-bold text-brand">{suggestion.name}</Text>
-                    {suggestion.category && <Text className="text-[10px] text-copy-muted">({suggestion.category})</Text>}
+                    {!compact && suggestion.category && <Text className="text-[10px] text-copy-muted">({suggestion.category})</Text>}
                   </TouchableOpacity>
                 ))}
               </View>
             )}
 
+            {compact && quantityField}
+            {compact && (
+              <View className="mt-4 border-t border-line">
+                <View className="flex-row items-center justify-between gap-2">
+                  <TouchableOpacity accessibilityRole="button" accessibilityLabel="选择存放位置"
+                    accessibilityState={{ expanded: showLocations }} onPress={() => setShowLocations(value => !value)}
+                    className="min-h-11 flex-row items-center gap-2 pr-2">
+                    <Text className="text-sm font-medium text-brand">{storageLocation || "存放位置"}</Text>
+                    <FontAwesome6 name={showLocations ? "chevron-up" : "chevron-down"} size={11} colorClassName="accent-brand" />
+                  </TouchableOpacity>
+                  <TouchableOpacity accessibilityRole="button" accessibilityLabel="补充信息"
+                    accessibilityState={{ expanded: showDetails }} onPress={() => setShowDetails(value => !value)}
+                    className="min-h-11 flex-row items-center gap-2 pl-2">
+                    <Text className="text-xs font-medium text-copy-muted">{expirationDate || (imageUrl ? "已附图 · 补充信息" : "补充信息")}</Text>
+                    <FontAwesome6 name={showDetails ? "chevron-up" : "chevron-right"} size={11} colorClassName="accent-brand" />
+                  </TouchableOpacity>
+                </View>
+                {showLocations && <View className="flex-row gap-2 pb-2">
+                  {(["冷藏", "冷冻", "常温"] as const).map(location => (
+                    <TouchableOpacity key={location} accessibilityRole="button" accessibilityLabel={location}
+                      accessibilityState={{ selected: storageLocation === location }}
+                      onPress={() => { onStorageLocationChange(location); setShowLocations(false); }}
+                      className="min-h-11 flex-1 items-center justify-center rounded-xl border border-line bg-surface">
+                      <Text className={storageLocation === location ? "text-sm font-bold text-brand" : "text-sm text-ink"}>{location}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>}
+              </View>
+            )}
+            {showExtraFields && <>
             <View className="mt-4 border-t border-line pt-4">
               <Text className="mb-1.5 text-xs font-bold text-copy-muted">分类</Text>
               <TouchableOpacity
@@ -128,18 +181,15 @@ export function InventoryEntryForm({
             </View>
 
             <View className="mt-4 border-t border-line pt-4">
-              <View className="mb-3 flex-row items-center justify-between">
+              {!compact && <View className="mb-3 flex-row items-center justify-between">
                 <View className="flex-row items-center gap-2">
                   <View className="h-7 w-7 items-center justify-center rounded-xl bg-brand-soft"><FontAwesome6 name="box" size={11} colorClassName="accent-brand" /></View>
                   <Text className="text-sm font-black text-ink">库存信息</Text>
                 </View>
                 <Text className="text-[10px] text-copy-muted">数量与保存方式</Text>
-              </View>
+              </View>}
               <View className="flex-row items-end gap-3">
-                <View className="w-[42%]">
-                  <Text className="mb-1.5 text-xs font-bold text-copy-muted">数量（可不填）</Text>
-                  <TextInput nativeID="inventory-quantity" editable={!locked && !saving} value={quantity} onChangeText={onQuantityChange} placeholder="不确定可留空" className="rounded-2xl border border-line bg-canvas px-4 py-3 text-sm font-semibold text-ink outline-none" />
-                </View>
+                {!compact && quantityField}
                 <View className="flex-1">
                   <Text className="mb-1.5 text-xs font-bold text-copy-muted">存放位置</Text>
                   <View className="flex-row rounded-2xl border border-line bg-canvas p-1">
@@ -151,13 +201,13 @@ export function InventoryEntryForm({
                   </View>
                 </View>
               </View>
-              <View className="mt-2 flex-row gap-1.5">
+              {!compact && <View className="mt-2 flex-row gap-1.5">
                 {["100g", "1份", "2盒", "500g"].map((value) => (
                   <TouchableOpacity key={value} onPress={() => onQuantityChange(value)} className={`flex-1 items-center rounded-full border py-1.5 ${quantity === value ? "border-brand/20 bg-brand-soft" : "border-line bg-canvas"}`}>
                     <Text className={`text-[10px] font-bold ${quantity === value ? "text-brand" : "text-copy-muted"}`}>{value}</Text>
                   </TouchableOpacity>
                 ))}
-              </View>
+              </View>}
 
               <View className="mt-4 border-t border-line pt-4">
                 <View className="mb-2.5 flex-row items-center justify-between">
@@ -198,6 +248,7 @@ export function InventoryEntryForm({
                 </View>
               </View>
             </View>
+            </>}
           </View>
 
           {editingItem && (
@@ -214,12 +265,13 @@ export function InventoryEntryForm({
         </View>
       </ScrollView>
 
-      <View className="border-t border-line bg-surface px-5 pt-3" style={{ paddingBottom: Math.max(bottomInset, 12) }}>
-        <TouchableOpacity onPress={onSave} disabled={saving} className="w-full max-w-[680px] self-center items-center rounded-2xl bg-brand-fill py-4 shadow-sm active:opacity-90 disabled:opacity-60">
+      <View className={secondaryAction ? "flex-row items-center gap-3 border-t border-line bg-surface px-5 pt-3" : "border-t border-line bg-surface px-5 pt-3"} style={{ paddingBottom: Math.max(bottomInset, 12) }}>
+        {secondaryAction}
+        <TouchableOpacity onPress={onSave} disabled={saving} className={secondaryAction ? "min-h-12 flex-1 items-center justify-center rounded-2xl bg-brand-fill px-2 active:opacity-90 disabled:opacity-60" : "w-full max-w-[680px] self-center items-center rounded-2xl bg-brand-fill py-4 shadow-sm active:opacity-90 disabled:opacity-60"}>
           {saving ? <ActivityIndicator colorClassName="accent-on-brand" /> : (
             <View className="flex-row items-center gap-2">
               <FontAwesome6 name="check" size={13} colorClassName="accent-on-brand" />
-              <Text className="text-base font-bold text-white">{editingItem ? "保存修改" : "加入食材库"}</Text>
+              <Text className="text-base font-bold text-white">{saveLabel ?? (editingItem ? "保存修改" : compact ? "加入保鲜库" : "加入食材库")}</Text>
             </View>
           )}
         </TouchableOpacity>

@@ -83,3 +83,14 @@ test("returns to real food-journal sections, never external input", () => {
   expect(validateAuthReturnTo({ pathname: "/recipes", params: { section: "other" } }))
     .toEqual({ pathname: "/recipes" });
 });
+
+test("food journal statistics can resume after sign-in", () => {
+  expect(validateAuthReturnTo({ pathname: "/recipes", params: { section: "stats" } }))
+    .toEqual({ pathname: "/recipes", params: { section: "stats" } });
+});
+test("only the inventory route may resume its direct photo action after sign-in", () => {
+  expect(validateAuthReturnTo({ pathname: "/inventory", params: { action: "photo", other: "discard" } }))
+    .toEqual({ pathname: "/inventory", params: { action: "photo" } });
+  expect(validateAuthReturnTo({ pathname: "/diet-record", params: { action: "photo" } }))
+    .toEqual({ pathname: "/diet-record" });
+});

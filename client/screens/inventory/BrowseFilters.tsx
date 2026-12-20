@@ -61,10 +61,11 @@ const matchFilters = ["全部", "完全可做", "缺1-2样", "优先临期"];
 
 type RecipeScope = "official" | "personal";
 
-export function RecipeFilters({ search, onSearch, category, onCategory, time, onTime, match, onMatch, scope, onScope, canViewPersonal }: {
+export function RecipeFilters({ search, onSearch, category, onCategory, time, onTime, match, onMatch, scope, onScope, canViewPersonal, onFavorites }: {
   scope: RecipeScope;
   onScope: (scope: RecipeScope) => void;
   canViewPersonal: boolean;
+  onFavorites?: () => void;
   search: string;
   onSearch: (value: string) => void;
   category: string;
@@ -93,6 +94,10 @@ export function RecipeFilters({ search, onSearch, category, onCategory, time, on
             </TouchableOpacity>
           )}
         </View>
+        {onFavorites && <TouchableOpacity accessibilityRole="button" accessibilityLabel="收藏菜谱"
+          onPress={onFavorites} className="min-h-11 min-w-11 items-center justify-center rounded-xl">
+          <FontAwesome6 name="bookmark" size={16} colorClassName="accent-brand-strong" />
+        </TouchableOpacity>}
         <TouchableOpacity accessibilityRole="button" accessibilityLabel={personal ? `筛选，当前为我的食谱${count ? `，已选 ${count} 项` : ""}` : count ? `筛选，已选 ${count} 项` : "筛选"}
           accessibilityState={{ expanded, selected: personal || count > 0 }} onPress={() => setExpanded(!expanded)}
           className={`min-h-11 flex-row items-center gap-1.5 rounded-xl px-2 ${expanded || personal || count ? "bg-kitchen-sage" : ""}`}>

@@ -1,7 +1,7 @@
-import { KitchenCardStamp } from "./KitchenCardStamp";
+
 import { useEffect, useRef, useState } from "react";
 import { randomUUID } from "expo-crypto";
-import { Image, ScrollView, Text, TouchableOpacity, View, useWindowDimensions } from "react-native";
+import { ScrollView, Text, TouchableOpacity, View, useWindowDimensions } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { songti } from "@/utils/typography";
 import { RecipeCover } from "@/components/RecipeCover";
@@ -100,48 +100,56 @@ export function KitchenCarousel({ recipes, recommendations, queue, servings, loa
             }
           };
           return (
-            <View key={recipe?.id ?? "empty"} style={{ width: size }} className="grow overflow-hidden rounded-[22px] border border-line bg-kitchen-paper">
-              <TouchableOpacity accessibilityRole="button" accessibilityLabel={intro ? action : `查看${title}做法`}
-                onPress={() => open(false)} activeOpacity={0.94} style={{ height: intro || !uri ? Math.min(104, size * 0.28) : Math.min(200, size * 0.38) }}>
-                {intro ? <Image source={require("@/assets/images/kitchen-intro.webp")} className="h-full w-full" resizeMode="cover" />
-                  : <RecipeCover uri={uri ? resolveMediaUrl(uri) : null} className="h-full w-full" placeholderClassName="h-full w-full" />}
-                <Text className="absolute left-3 top-3 rounded-lg bg-kitchen-paper px-3 py-1.5 text-xs font-bold text-brand-strong">
+            <View key={recipe?.id ?? "empty"} style={{ width: size }} className="grow overflow-hidden rounded-[22px] border border-line bg-kitchen-paper p-4">
+              <View className="mb-3 flex-row flex-wrap items-center justify-between gap-2">
+                <Text className="rounded-full bg-kitchen-sage px-3 py-1 text-xs font-bold text-brand-strong">
                   {intro ? "厨房灵感" : mealLabel()}
                 </Text>
-                {intro && <Text className="absolute bottom-2 right-3 rounded-lg bg-black/50 px-2 py-1 text-xs text-white">AI 示意图</Text>}
-              </TouchableOpacity>
-              <View className="grow gap-1.5 overflow-hidden px-4 py-3">
-                <KitchenCardStamp glyph="食" />
-                <Text numberOfLines={2} style={songti}
-                  className={compact ? "text-[21px] font-black text-ink" : "text-[24px] font-black text-ink"}>{title}</Text>
-                <View className={fontScale > 1.2 ? "gap-1" : "flex-row items-center justify-between gap-2"}>
-                  <View className={fontScale > 1.2 ? "gap-1" : "min-w-0 flex-1 gap-1"}>
-                    {!!meta && <Text className="text-sm text-ink/75">{meta}</Text>}
-                    <View className="flex-row items-center gap-1">
-                      {ready && <Ionicons name="checkmark-circle" color={colors["brand-strong"]} size={15} />}
-                      <Text className="flex-1 text-[13px] text-brand-strong">{recipe ? status
-                        : failed ? "菜谱暂时无法加载" : "用家里的食材找道菜"}</Text>
-                    </View>
+                {!!meta && <Text className="text-xs font-medium text-copy-muted">{meta}</Text>}
+              </View>
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel={intro ? action : `查看${title}做法`}
+                onPress={() => open(false)} activeOpacity={0.85} className="min-h-11 flex-row items-center gap-3">
+                <View className="min-w-0 flex-1 gap-2">
+                  <Text numberOfLines={2} style={songti}
+                    className={compact ? "text-[24px] font-black text-ink" : "text-[28px] font-black text-ink"}>{title}</Text>
+                  <View className="flex-row items-center gap-1">
+                    {ready && <Ionicons name="checkmark-circle" color={colors["brand-strong"]} size={15} />}
+                    <Text className="flex-1 text-sm text-copy-muted">{recipe ? status
+                      : failed ? "菜谱暂时无法加载" : "用家里的食材找道菜"}</Text>
                   </View>
-                  <TouchableOpacity accessibilityRole="button" accessibilityLabel={action} onPress={() => open(true)}
-                    className="min-h-11 shrink-0 flex-row items-center gap-1 self-start py-1 pl-1 active:opacity-70">
-                    <Text className="text-sm font-bold text-brand-strong">{action}</Text>
-                    <Ionicons name="arrow-forward" size={16} color={colors["brand-strong"]} />
-                  </TouchableOpacity>
                 </View>
+                {!!uri && fontScale <= 1.2 && (
+                  <View className="h-20 w-20 overflow-hidden rounded-xl">
+                    <RecipeCover uri={resolveMediaUrl(uri)} className="h-full w-full" placeholderClassName="h-full w-full" />
+                  </View>
+                )}
+              </TouchableOpacity>
+              <View className="mt-4 flex-row flex-wrap gap-2">
+                <TouchableOpacity accessibilityRole="button" accessibilityLabel={action} onPress={() => open(true)}
+                  className="min-h-11 min-w-[120px] grow flex-row items-center justify-center gap-2 rounded-xl bg-brand-fill px-3 py-2 active:opacity-70">
+                  <Text className="text-sm font-bold text-on-brand">{action}</Text>
+                  <Ionicons name="arrow-forward" size={17} color={colors["on-brand"]} />
+                </TouchableOpacity>
+                {cards.length > 1 && (
+                  <TouchableOpacity accessibilityRole="button" accessibilityLabel="换一道"
+                    onPress={() => scroll.current?.scrollTo({ x: ((page + 1) % cards.length) * size, animated: true })}
+                    className="min-h-11 grow items-center justify-center rounded-xl border border-line px-4 py-2 active:opacity-70">
+                    <Text className="text-sm font-bold text-brand-strong">换一道</Text>
+                  </TouchableOpacity>
+                )}
               </View>
             </View>
           );
         })}
       </ScrollView>
       {cards.length > 1 && (
-        <View className="absolute right-3 top-3 flex-row rounded-full bg-black/50 px-1">
+        <View className="mt-1 flex-row items-center justify-center gap-1">
           {cards.map((card, index) => (
             <TouchableOpacity key={index} accessibilityRole="button" accessibilityLabel={`切换到${card?.title}`}
               accessibilityState={{ selected: page === index }}
               onPress={() => scroll.current?.scrollTo({ x: index * size, animated: true })}
-              className="h-7 w-6 items-center justify-center" hitSlop={{ top: 8, bottom: 8 }}>
-              <View className={page === index ? "h-1.5 w-5 rounded-full bg-white" : "h-1.5 w-1.5 rounded-full bg-white/55"} />
+              className="h-9 w-10 items-center justify-center" hitSlop={{ top: 8, bottom: 8 }}>
+              <View className={page === index ? "h-1.5 w-5 rounded-full bg-brand" : "h-1.5 w-1.5 rounded-full bg-line"} />
             </TouchableOpacity>
           ))}
         </View>

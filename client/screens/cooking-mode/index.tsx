@@ -6,6 +6,7 @@ import { useCookingTimer } from "@/hooks/useCookingTimer";
 import { emptyCookingProgress, persistCookingProgress, readCookingProgress, readCookingRecommendationStart, type CookingProgress, type CookingRecommendationStart } from "@/utils/cookingProgress";
 import { getPrivateStorageGeneration } from "@/utils/userStorage";
 import { exactStepSeconds } from "@/utils/cookingTimer";
+import { cookingIngredientKey, recipeDefaultServings, stepIngredientIndexes } from "@/utils/cookingJourney";
 import { getStepActionTag } from "@/utils/cookingStepPresentation";
 import type { CookingQueueItem } from "@/services/api/cookingQueue";
 
@@ -66,13 +67,15 @@ type CookingAgentRun = {
 export default function CookingModeScreen() {
   const focused = useIsFocused();
   const insets = useSafeAreaInsets();
-  const { recipeId, fromQueue, queueItemId, queueVersion, recommendationStart } = useSafeSearchParams<{
+  const { recipeId, fromQueue, queueItemId, queueVersion, recommendationStart, initialPreparedKeys } = useSafeSearchParams<{
     recipeId: number;
     fromQueue?: boolean;
     queueItemId?: string;
     queueVersion?: number;
     recommendationStart?: CookingRecommendationStart;
+    initialPreparedKeys?: string[];
   }>();
+  const initialPreparedSignature = JSON.stringify(Array.isArray(initialPreparedKeys) ? initialPreparedKeys.filter(key => typeof key === "string") : []);
   const sourceRequest = recommendationStart?.requestId;
   const sourceVersion = recommendationStart?.scoringVersion;
   const sourceKey = recommendationStart?.key;
@@ -121,11 +124,12 @@ export default function CookingModeScreen() {
 
   // Timer State
   const timer = useCookingTimer(user?.id, taskKey, recipeLoading ? undefined : 0);
-  const { timerSeconds, timerMode, isTimerRunning, setTimerSeconds, configureTimer, setIsTimerRunning } = timer;
+  const { timerSeconds, timerMode, isTimerRunning, timerOriginStep, setTimerSeconds, configureTimer, setIsTimerRunning } = timer;
   const [showTimerModal, setShowTimerModal] = useState(false);
 
   // View Controls
   const [viewMode, setViewMode] = useState<"hero" | "timeline">("hero");
+  const [farText, setFarText] = useState(false);
   const [showIngredientsDrawer, setShowIngredientsDrawer] = useState(false);
   const [reportedMinutes,setReportedMinutes] = useState("");
   useEffect(() => setReportedMinutes(""),[recipeId,queueItemId,user?.id]);
@@ -228,7 +232,7 @@ export default function CookingModeScreen() {
       const queued = queueItemId ? queue.find(item => item.id === queueItemId && item.recipeId === id) : null;
       if (queueItemId && !queued) throw new Error("队列项目已变化，请返回队列重新开始");
       setQueueContext(queued ?? null);
-      setProducedServings(String(queued?.plannedServings ?? 1));
+      const defaultServings = queued?.plannedServings ?? recipeDefaultServings(latestRecipe) ?? 1;
       setEatenServings("0");
       const parsedSteps: CookingStep[] = (latestRecipe.steps || []).map((s: string) => ({
         text: s,
@@ -252,6 +256,15 @@ export default function CookingModeScreen() {
           startedRecommendation.current = sendRecommendationStart(id, source);
         }
       }
+      const prepared = resolvePreparedNames(materials, queued?.preparedIngredientNames ?? []);
+      const incoming = new Set<string>(JSON.parse(initialPreparedSignature));
+      const restoredKeys = restored.checkedIngredientKeys !== undefined ? new Set(restored.checkedIngredientKeys) : null;
+      const actualKeys = materials.flatMap((item, index) => {
+        const key = cookingIngredientKey(item, index);
+        return (restoredKeys ? restoredKeys.has(key) : prepared.has(item.name) || incoming.has(key)) ? [key] : [];
+      });
+      restored = { ...restored, checkedIngredientKeys: actualKeys, producedServings: restored.producedServings ?? defaultServings };
+      setProducedServings(String(restored.producedServings));
       progressRef.current = restored;
       setProgress(restored);
       setProgressStorage(storageReadFailed ? null : { generation, steps });
@@ -265,11 +278,7 @@ export default function CookingModeScreen() {
       setLoadedVoiceScopeKey(voiceScopeKey);
       setRecipe(latestRecipe);
       setCookingSteps(parsedSteps);
-      const prepared = resolvePreparedNames(materials, queued?.preparedIngredientNames ?? []);
-      setIngredients(materials.map(item => ({
-        ...item,
-        checked: prepared.has(item.name),
-      })));
+      setIngredients(materials.map((item,index) => ({ ...item, checked: actualKeys.includes(cookingIngredientKey(item,index)) })));
 
     }).catch((error) => {
       if (!active) return;
@@ -279,7 +288,7 @@ export default function CookingModeScreen() {
       setRecipeError(error instanceof Error ? error.message : "菜谱读取失败");
     }).finally(() => { if (active) setRecipeLoading(false); });
     return () => { active = false; };
-  }, [recipeId, queueItemId, authFetch, voiceScopeKey, taskKey, user?.id, sourceRequest, sourceVersion, sourceKey, sendRecommendationStart]);
+  }, [recipeId, queueItemId, authFetch, voiceScopeKey, taskKey, user?.id, sourceRequest, sourceVersion, sourceKey, sendRecommendationStart, initialPreparedSignature]);
 
   // Speech preferences never mutate the task timer.
   useEffect(() => {
@@ -330,7 +339,7 @@ export default function CookingModeScreen() {
             actionDoneText = "已为您返回上一步";
           }
         } else if (data.action === "TOGGLE_TIMER") {
-          setIsTimerRunning((prev) => !prev);
+          setIsTimerRunning((prev) => !prev, currentStep);
           actionDoneText = isTimerRunning ? "已为您暂停计时" : "已为您开启计时";
         }
 
@@ -444,7 +453,7 @@ export default function CookingModeScreen() {
         setIsTimerRunning(false);
         message = "计时已暂停";
       } else if (action === "START_TIMER") {
-        setIsTimerRunning(true);
+        setIsTimerRunning(true, currentStep);
         message = "计时已开始";
       } else if (action === "ADD_TIMER") {
         setTimerSeconds((value) => value + seconds);
@@ -527,26 +536,32 @@ export default function CookingModeScreen() {
     try {
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     } catch {}
-    setIsTimerRunning((prev) => !prev);
+    setIsTimerRunning((prev) => !prev, currentStep);
   };
 
+  const guardTimerChange = (action: () => void) => {
+    if (!isTimerRunning) { action(); return; }
+    if (Platform.OS === "web") { if (typeof window !== "undefined" && window.confirm("当前计时仍在运行，确认停止并替换？")) action(); }
+    else Alert.alert("计时仍在运行", "确认停止当前计时并替换？", [{text:"保留",style:"cancel"},{text:"确认替换",onPress:action}]);
+  };
   const handleResetTimer = () => {
     try {
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     } catch {}
-    configureTimer(timerMode, 0);
+    guardTimerChange(() => configureTimer(timerMode, 0));
   };
 
   const handleAddMinutes = (mins: number) => {
     try {
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     } catch {}
-    setTimerSeconds((prev) => prev + mins * 60);
+    if (!isTimerRunning && timerMode === "countdown" && timerSeconds === 0 && mins > 0) configureTimer("countdown", mins * 60, false, currentStep);
+    else setTimerSeconds((prev) => Math.max(0,prev + mins * 60));
   };
 
   const toggleTimerMode = () => {
     const nextMode = timerMode === "countdown" ? "stopwatch" : "countdown";
-    configureTimer(nextMode, 0);
+    guardTimerChange(() => configureTimer(nextMode, 0));
   };
 
   const moveToStep = (step: number, completeCurrent = false) => {
@@ -587,22 +602,21 @@ export default function CookingModeScreen() {
     }
   };
 
+  const persistIngredientSelection = (nextIngredients: typeof ingredients) => {
+    const next = { ...progressRef.current, checkedIngredientKeys: nextIngredients.flatMap((item,index) => item.checked ? [cookingIngredientKey(item,index)] : []) };
+    progressRef.current = next; setProgress(next); setIngredients(nextIngredients);
+    if (user?.id && progressStorage) void persistCookingProgress(taskKey,user.id,progressStorage.generation,progressStorage.steps,next,title).catch(() => setProgressNotice("备料勾选保存失败，本次仍可继续。"));
+  };
   const handleCheckIngredient = (index: number) => {
     try {
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     } catch {}
-    setIngredients((prev) => {
-      const updated = [...prev];
-      updated[index] = { ...updated[index], checked: !updated[index].checked };
-      return updated;
-    });
+    persistIngredientSelection(ingredients.map((item,i) => i === index ? { ...item, checked: !item.checked } : item));
   };
 
   const handleToggleSelectAllIngredients = () => {
     const allChecked = ingredients.every((i) => i.checked);
-    setIngredients((prev) =>
-      prev.map((i) => ({ ...i, checked: !allChecked }))
-    );
+    persistIngredientSelection(ingredients.map(i => ({ ...i, checked: !allChecked })));
   };
 
   const getMealType = () => {
@@ -667,7 +681,7 @@ export default function CookingModeScreen() {
         // Attribution is optional; telemetry latency must not block recording a meal.
         let eventId: string | undefined;
         if (!queueItemId && source) {
-          let deadline: ReturnType<typeof setTimeout> | undefined;
+          let deadline: ReturnType<typeof setTimeout> | number | undefined;
           try {
             eventId = await Promise.race([
               (startedRecommendation.current ?? Promise.resolve(undefined))
@@ -796,6 +810,8 @@ export default function CookingModeScreen() {
   const checkedIngredientsCount = ingredients.filter((i) => i.checked).length;
   const actionTag = getStepActionTag(cookingSteps[currentStep]?.text || "");
   const targetStepDuration = cookingSteps[currentStep]?.duration;
+  const relatedIngredients = stepIngredientIndexes(cookingSteps[currentStep]?.text || "", ingredients);
+  const activeTimerFromOtherStep = timer.ready && (isTimerRunning || timerSeconds > 0) && timerOriginStep !== undefined && timerOriginStep !== currentStep && Boolean(cookingSteps[timerOriginStep]);
 
   const receiptContent = receipt && (
     <View className="w-full gap-3">
@@ -866,7 +882,7 @@ export default function CookingModeScreen() {
       {/* 🌿 Minimalist Ultra-Clean Top Header (极致清爽顶栏) */}
       <View
         style={{ paddingTop: Math.max(insets.top, 12) + 4 }}
-        className="bg-surface pb-3 px-5 border-b border-line shadow-xs relative flex-row items-center justify-between"
+        className="bg-background pb-3 px-4 relative flex-row items-center justify-between"
       >
         {/* Back Button */}
         <TouchableOpacity
@@ -893,19 +909,19 @@ export default function CookingModeScreen() {
               ]);
             }
           }}
-          className="w-9 h-9 rounded-full bg-background-secondary border border-line items-center justify-center active:bg-background-secondary"
+          accessibilityLabel="返回菜谱" className="w-11 h-11 rounded-full bg-surface border border-line items-center justify-center active:bg-background-secondary"
         >
           <FontAwesome6 name="chevron-left" size={14} colorClassName="accent-ink" />
         </TouchableOpacity>
 
         {/* Center: Title + Step Badge */}
-        <View className="flex-1 items-center mx-3">
-          <Text className="text-brand-strong text-base font-black tracking-wide" numberOfLines={1}>
+        <View className="flex-1 items-center mx-2">
+          <Text className="text-ink text-base font-black tracking-wide" numberOfLines={1}>
             {title || "做饭模式"}
           </Text>
           {resumedStep !== null ? <Text className="text-xs text-brand">已恢复到第 {resumedStep} 步</Text> : null}
           <Text className="text-brand text-[11px] font-bold mt-0.5">
-            第 {currentStep + 1}/{cookingSteps.length || 1} 步 ({Math.round(progressPercent)}%)
+            第 {currentStep + 1}/{cookingSteps.length || 1} 步 · {producedServings} 份
           </Text>
         </View>
 
@@ -951,7 +967,7 @@ export default function CookingModeScreen() {
         </View>
 
         {/* Flush 3px Progress Line attached to header bottom */}
-        <View className="absolute bottom-0 left-0 right-0 h-[3px] bg-background-secondary">
+        <View className="hidden">
           <View
             className="h-full bg-brand-fill"
             style={{ width: `${progressPercent}%` }}
@@ -959,146 +975,45 @@ export default function CookingModeScreen() {
         </View>
       </View>
 
-      {/* 🥗 Floating Ingredient Drawer Launcher Pill */}
-      {ingredients.length > 0 && (
-        <View className="px-5 pt-3 pb-1">
-          <TouchableOpacity
-            onPress={() => setShowIngredientsDrawer(true)}
-            className="bg-surface border border-line rounded-2xl px-4 py-2.5 flex-row items-center justify-between shadow-sm active:bg-background-secondary"
-          >
-            <View className="flex-row items-center gap-2.5">
-              <View className="w-6 h-6 rounded-full bg-brand-soft items-center justify-center">
-                <FontAwesome6 name="basket-shopping" size={12} colorClassName="accent-brand" />
-              </View>
-              <Text className="text-xs font-bold text-ink">
-                食材准备清单 ({checkedIngredientsCount}/{ingredients.length})
-              </Text>
-            </View>
-            <View className="flex-row items-center gap-1">
-              <Text className="text-xs font-bold text-brand">
-                {checkedIngredientsCount === ingredients.length ? "已全部备齐" : "查看/勾选 ▸"}
-              </Text>
-            </View>
-          </TouchableOpacity>
+      <View className="px-4 pb-2 flex-row items-center gap-2">
+        <View className="flex-row rounded-full bg-warm-soft p-1">
+          {(["hero","timeline"] as const).map(mode => <TouchableOpacity key={mode} accessibilityRole="button" onPress={() => setViewMode(mode)} className={"min-h-10 justify-center rounded-full px-4 "+(viewMode === mode ? "bg-brand-fill" : "")}><Text className={"font-bold "+(viewMode===mode ? "text-white" : "text-copy-muted")}>{mode==="hero" ? "灶台" : "全览"}</Text></TouchableOpacity>)}
         </View>
-      )}
-
-      {/* Main Mode Content */}
-      <ScrollView className="flex-1 px-5 pt-2" showsVerticalScrollIndicator={false}>
+        <View className="flex-1" />
+        <TouchableOpacity accessibilityRole="button" onPress={() => setFarText(value => !value)} className={"min-h-11 justify-center rounded-full border px-3 "+(farText ? "border-brand bg-brand-soft" : "border-line bg-surface")}><Text className="text-xs font-bold text-ink">远距大字</Text></TouchableOpacity>
+        <TouchableOpacity accessibilityRole="button" onPress={() => setShowIngredientsDrawer(true)} className="min-h-11 justify-center rounded-full border border-line bg-surface px-3"><Text className="text-xs font-bold text-ink">备料单</Text></TouchableOpacity>
+      </View>
+      <View className="mx-4 mb-3 flex-row gap-1.5">{cookingSteps.map((_,index) => <TouchableOpacity key={index} accessibilityLabel={"跳转第 "+(index+1)+" 步"} onPress={() => {moveToStep(index);setViewMode("hero");}} className="flex-1 py-1"><View className={"h-1.5 rounded-full "+(index===currentStep ? "bg-brand-fill" : progress.completed.includes(index) ? "bg-brand/50" : "bg-line")} /></TouchableOpacity>)}</View>
+      {activeTimerFromOtherStep && <TouchableOpacity accessibilityRole="button" onPress={() => {moveToStep(timerOriginStep!);setViewMode("hero")}} className="mx-4 mb-2 min-h-11 flex-row items-center justify-between rounded-2xl bg-brand-fill px-4"><Text className="flex-1 text-sm font-bold text-white">第 {timerOriginStep!+1} 步 · {isTimerRunning?"计时中":"计时已暂停"}</Text><Text className="font-black text-white">{formatTime(timerSeconds)}{"\u3000"}查看 ›</Text></TouchableOpacity>}
+      <ScrollView className="flex-1 px-4" contentContainerStyle={{flexGrow:1,paddingBottom:12}} showsVerticalScrollIndicator={false}>
         <KitchenwareSafetyHints recipeId={Number(recipeId)} />
         {viewMode === "hero" ? (
-          /* 📱 HERO BIG STEP CARD DECK (食光大卡片沉浸视图) */
-          <View className="pb-44">
-            {cookingSteps.length > 0 && (
-              <View className="gap-3">
-                <View className="bg-surface rounded-[24px] p-6 border border-line shadow-sm">
-                {/* Step Action Tag & Header */}
-                <View className="flex-row items-center justify-between mb-4">
-                  <View className="flex-row items-center gap-2.5">
-                    <View className="w-11 h-11 rounded-2xl bg-brand-fill items-center justify-center shadow-md">
-                      <Text className="text-white text-lg font-black">
-                        {currentStep + 1}
-                      </Text>
-                    </View>
-                    <View className={`px-3 py-1.5 rounded-full flex-row items-center gap-1.5 ${actionTag.bg}`}>
-                      <FontAwesome6 name={actionTag.icon} size={12} className={actionTag.text} color="currentColor" />
-                      <Text className={`text-xs font-bold ${actionTag.text}`}>{actionTag.label}</Text>
-                    </View>
-                  </View>
-
-                  {/* ⏱️ Compact Timer Trigger Button */}
-                  <TouchableOpacity
-                    onPress={() => setShowTimerModal(true)}
-                    className={`px-3.5 py-2 rounded-full flex-row items-center gap-1.5 border ${
-                      isTimerRunning
-                        ? "bg-critical-fill border-critical shadow-sm"
-                        : "bg-background-secondary border-line"
-                    }`}
-                  >
-                    <FontAwesome6
-                      name={isTimerRunning ? "clock" : "stopwatch"}
-                      size={12}
-                      colorClassName={isTimerRunning ? "accent-on-brand" : "accent-brand"}
-                    />
-                    <Text
-                      className={`text-xs font-bold ${
-                        isTimerRunning ? "text-white" : "text-brand"
-                      }`}
-                    >
-                      {isTimerRunning
-                        ? `${formatTime(timerSeconds)} (${timerMode === "countdown" ? "倒计时" : "正计时"})`
-                        : targetStepDuration ? `原方时长：${formatDurationText(targetStepDuration)}` : "手动计时"}
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-
-                {/* Main High-Readability Step Text */}
-                <Text className="text-2xl font-black text-brand-strong leading-9 tracking-wide mb-6">
-                  {cookingSteps[currentStep]?.text}
-                </Text>
-
-                {targetStepDuration && !isTimerRunning && timerSeconds === 0 ? (
-                  <TouchableOpacity accessibilityRole="button" onPress={() => configureTimer("countdown", targetStepDuration, true)}
-                    className="mb-3 min-h-11 self-start justify-center rounded-xl bg-brand-soft px-4">
-                    <Text className="text-xs font-bold text-brand">按原方倒计时 {formatDurationText(targetStepDuration)}</Text>
-                  </TouchableOpacity>
-                ) : null}
-
-                {/* ⏱️ Inline Compact Quick Timer Bar */}
-                <View className="bg-background-secondary rounded-2xl p-3.5 border border-line flex-row items-center justify-between">
-                  <View className="flex-row items-center gap-2.5">
-                    <View
-                      className={`w-9 h-9 rounded-xl items-center justify-center ${
-                        isTimerRunning ? "bg-critical-fill" : "bg-brand-fill"
-                      }`}
-                    >
-                      <FontAwesome6 name="clock" size={15} colorClassName="accent-on-brand" />
-                    </View>
-                    <View>
-                      <Text className="text-[10px] font-bold text-copy-muted">
-                        {!timer.ready ? "正在恢复计时…" : timerMode === "countdown" && timerSeconds === 0 ? "倒计时已结束" : timerMode === "countdown" ? "倒计时" : "正计时"}
-                      </Text>
-                      <Text className="text-xl font-black text-brand-strong tracking-wider">
-                        {formatTime(timerSeconds)}
-                      </Text>
-                    </View>
-                  </View>
-
-                  <View className="flex-row items-center gap-2">
-                    {/* Start/Pause */}
-                    <TouchableOpacity
-                      onPress={handleStartPauseTimer}
-                      className={`px-4 py-2.5 rounded-xl flex-row items-center gap-1.5 shadow-sm ${
-                        isTimerRunning ? "bg-critical-fill" : "bg-brand-fill"
-                      }`}
-                    >
-                      <FontAwesome6
-                        name={isTimerRunning ? "pause" : "play"}
-                        size={12}
-                        colorClassName="accent-on-brand"
-                      />
-                      <Text className="text-white text-xs font-bold">
-                        {isTimerRunning ? "暂停" : "开始"}
-                      </Text>
-                    </TouchableOpacity>
-
-                    {/* Open Full Timer Controls Modal */}
-                    <TouchableOpacity
-                      onPress={() => setShowTimerModal(true)}
-                      className="bg-surface p-2.5 rounded-xl border border-line active:bg-background-secondary"
-                    >
-                      <FontAwesome6 name="ellipsis" size={14} colorClassName="accent-ink" />
-                    </TouchableOpacity>
-                  </View>
-                </View>
-                </View>
-
+          <View className="flex-1 gap-2">
+            {cookingSteps.length > 0 && <View className="flex-1 rounded-[26px] border border-line bg-surface p-4">
+              <Text pointerEvents="none" className="absolute right-4 top-0 text-[72px] font-black text-brand-soft">{String(currentStep+1).padStart(2,"0")}</Text>
+              <View className="mb-3 flex-row flex-wrap items-center gap-2">
+                <Text className="rounded-full bg-brand-soft px-3 py-1.5 text-xs font-black text-brand-strong">第 {currentStep+1} / {cookingSteps.length} 步</Text>
+                <View className={"flex-row items-center gap-1.5 rounded-full px-3 py-1.5 "+actionTag.bg}><FontAwesome6 name={actionTag.icon} size={12} color="currentColor" className={actionTag.text}/><Text className={"text-xs font-bold "+actionTag.text}>{actionTag.label}</Text></View>
               </View>
-            )}
+              <Text className={farText ? "mb-4 text-[32px] font-black leading-[45px] text-ink" : "mb-4 text-2xl font-black leading-9 text-ink"}>{cookingSteps[currentStep]?.text}</Text>
+              {relatedIngredients.length > 0 ? <View className="mb-4 gap-2"><Text className="text-xs text-copy-muted">本步提及食材 · 原配方参考量</Text><View className="flex-row flex-wrap gap-2">{relatedIngredients.map(index => {const item=ingredients[index];return <TouchableOpacity key={index} accessibilityRole="checkbox" accessibilityState={{checked:item.checked}} onPress={()=>handleCheckIngredient(index)} className={"min-h-11 flex-row items-center gap-2 rounded-2xl border px-3 "+(item.checked?"bg-brand-soft border-brand":"bg-warm-soft border-line")}><FontAwesome6 name={item.checked?"check":"circle"} size={12} colorClassName={item.checked?"accent-brand":"accent-copy-muted"}/><Text className="text-sm font-bold text-ink">{item.name} {item.amount}</Text></TouchableOpacity>})}</View></View> : <TouchableOpacity onPress={()=>setShowIngredientsDrawer(true)} className="mb-4 min-h-11 self-start justify-center"><Text className="text-xs font-semibold text-copy-muted">本步食材未明确关联 · 查看全部备料 ›</Text></TouchableOpacity>}
+              <View className="flex-1" />
+              {targetStepDuration && !isTimerRunning && timerSeconds===0 ? <View className="mb-2 rounded-2xl bg-brand-soft p-3"><Text className="text-xs font-bold text-brand-strong">原方时长 · {formatDurationText(targetStepDuration)}</Text><TouchableOpacity accessibilityRole="button" onPress={()=>configureTimer("countdown",targetStepDuration,true,currentStep)} className="mt-2 min-h-11 items-center justify-center rounded-xl bg-brand-fill"><Text className="font-bold text-white">按原方倒计时 {formatDurationText(targetStepDuration)}</Text></TouchableOpacity></View> : null}
+              <View className={"rounded-2xl border p-3 "+(targetStepDuration?"border-brand/30 bg-brand-soft":"border-line bg-warm-soft")}>
+                <TouchableOpacity accessibilityRole="button" onPress={()=>setShowTimerModal(true)} className="mb-2 min-h-9 flex-row items-center justify-between gap-2"><Text className="flex-1 text-sm font-bold text-ink">{activeTimerFromOtherStep ? "当前保留第 "+(timerOriginStep!+1)+" 步计时" : targetStepDuration ? "原方时长："+formatDurationText(targetStepDuration) : "手动计时 · 按实际火候"}</Text><FontAwesome6 name="ellipsis" size={16} colorClassName="accent-ink"/></TouchableOpacity>
+                <View className="flex-row items-center gap-2">
+                  <View className="h-[70px] w-[70px] items-center justify-center rounded-full border-[5px] border-brand"><Text className="text-lg font-black text-brand-strong">{formatTime(timerSeconds)}</Text><Text className="text-[10px] font-semibold text-copy-muted">{!timer.ready?"恢复中":timerMode==="countdown"&&timerSeconds===0?"倒计时已结束":timerMode==="countdown"?"倒计时":"正计时"}</Text></View>
+                  <View className="flex-1 gap-1"><TouchableOpacity accessibilityRole="button" onPress={handleStartPauseTimer} className="min-h-11 items-center justify-center rounded-xl bg-brand-fill"><Text className="font-bold text-white">{isTimerRunning?"暂停":"开始"}</Text></TouchableOpacity>{timerMode==="countdown" && <View className="flex-row gap-1"><TouchableOpacity accessibilityLabel="减一分钟" onPress={()=>handleAddMinutes(-1)} className="flex-1 min-h-10 items-center justify-center rounded-xl border border-line bg-surface"><Text className="font-bold text-ink">-1分</Text></TouchableOpacity><TouchableOpacity accessibilityLabel="加一分钟" onPress={()=>handleAddMinutes(1)} className="flex-1 min-h-10 items-center justify-center rounded-xl border border-line bg-surface"><Text className="font-bold text-ink">+1分</Text></TouchableOpacity></View>}</View>
+                </View>
+                {activeTimerFromOtherStep && <Text className="mt-2 text-xs text-copy-muted">当前计时由第 {timerOriginStep!+1} 步启动；不会随步骤自动替换。{!targetStepDuration ? "本步需手动计时。" : ""}</Text>}
+                {(isTimerRunning || timerSeconds>0) && timerOriginStep === undefined && <Text className="mt-2 text-xs text-copy-muted">旧计时来源未记录，保留当前计时。</Text>}
+              </View>
+            </View>}
+            {cookingSteps[currentStep+1] && <TouchableOpacity onPress={handleNextStep} className="mx-2 min-h-11 flex-row items-center gap-2 rounded-2xl bg-warm-soft px-4"><Text className="font-bold text-brand">下一步</Text><Text numberOfLines={1} className="flex-1 text-xs text-copy-muted">{cookingSteps[currentStep+1].text}</Text><FontAwesome6 name="chevron-right" size={12} colorClassName="accent-brand"/></TouchableOpacity>}
           </View>
         ) : (
           /* 📋 FULL TIMELINE OVERVIEW (全部步骤总览视图) */
-          <View className="pb-44 pt-2">
+          <View className="pb-3 pt-2">
             <View className="bg-surface rounded-[24px] p-5 border border-line shadow-sm">
               <View className="flex-row items-center justify-between mb-4">
                 <Text className="text-base font-bold text-brand-strong">全部烹饪步骤</Text>
@@ -1288,59 +1203,13 @@ export default function CookingModeScreen() {
         </View>
       )}
 
-      {/* 🛠️ UNIFIED BOTTOM CONTROL CAPSULE DOCK (全合一底栏控制胶囊) */}
-      <View className="absolute bottom-6 left-4 right-4 bg-surface/95 backdrop-blur-md rounded-full p-2 flex-row items-center gap-2 shadow-2xl border border-line">
-        {/* Prev Step Button */}
-        <TouchableOpacity
-          onPress={handlePrevStep}
-          disabled={currentStep === 0}
-          className={`w-10 h-10 rounded-full items-center justify-center border ${
-            currentStep === 0
-              ? "bg-background-secondary border-line opacity-30"
-              : "bg-background-secondary border-line active:bg-background-secondary"
-          }`}
-        >
-          <FontAwesome6 name="chevron-left" size={14} colorClassName="accent-ink" />
-        </TouchableOpacity>
-
-        {/* Direct Voice Mic Button (Tap to trigger direct recording HUD) */}
-        <TouchableOpacity
-          onPress={handleToggleDirectMic}
-          className={`w-10 h-10 rounded-full items-center justify-center shadow-xs active:scale-95 ${
-            realtimeVoice.active || isVoiceRecording
-              ? "bg-critical-fill"
-              : "bg-highlight"
-          }`}
-        >
-          <FontAwesome6
-            name={realtimeVoice.active || isVoiceRecording ? "square" : "microphone"}
-            size={realtimeVoice.active || isVoiceRecording ? 12 : 14}
-            colorClassName={realtimeVoice.active || isVoiceRecording ? "accent-on-brand" : "accent-ink"}
-          />
-        </TouchableOpacity>
-
-        {/* AI Kitchen Mentor Q&A Button (Soft Mint Green) */}
-        <TouchableOpacity
-          onPress={() => setShowAIChat(true)}
-          className="w-10 h-10 rounded-full bg-brand-soft border border-brand/20 items-center justify-center active:bg-brand-soft shadow-xs"
-        >
-          <FontAwesome6 name="robot" size={14} colorClassName="accent-brand" />
-        </TouchableOpacity>
-
-        {/* Primary Step Action Button */}
-        <TouchableOpacity
-          onPress={handleNextStep}
-          className="flex-1 h-10 rounded-full bg-brand-fill items-center justify-center flex-row gap-2 shadow-md active:bg-brand-fill"
-        >
-          <Text className="text-white font-black text-sm tracking-wide" numberOfLines={1}>
-            {currentStep < cookingSteps.length - 1 ? "完成此步，下一步" : "完成烹饪!"}
-          </Text>
-          <FontAwesome6
-            name={currentStep < cookingSteps.length - 1 ? "arrow-right" : "check"}
-            size={12}
-            colorClassName="accent-on-brand"
-          />
-        </TouchableOpacity>
+      <View className="mx-4 mb-1 flex-row justify-end items-center gap-2">        <TouchableOpacity accessibilityLabel="语音助手" onPress={handleToggleDirectMic} className={"h-11 w-10 items-center justify-center rounded-full "+(realtimeVoice.active||isVoiceRecording?"bg-critical-fill":"bg-warm-soft")}><FontAwesome6 name={realtimeVoice.active||isVoiceRecording?"square":"microphone"} size={14} colorClassName={realtimeVoice.active||isVoiceRecording?"accent-on-brand":"accent-ink"}/></TouchableOpacity>
+        <TouchableOpacity accessibilityLabel="AI 烹饪导师" onPress={()=>setShowAIChat(true)} className="h-11 w-10 items-center justify-center rounded-full bg-brand-soft"><FontAwesome6 name="robot" size={14} colorClassName="accent-brand"/></TouchableOpacity>
+      </View>
+      <View className="mx-4 mb-2 flex-row items-center gap-2">
+        <TouchableOpacity accessibilityLabel="上一步" onPress={handlePrevStep} disabled={currentStep===0} className={"min-h-14 items-center justify-center rounded-2xl border border-line bg-surface px-3 "+(currentStep===0?"opacity-40":"")}><FontAwesome6 name="chevron-left" size={12} colorClassName="accent-ink"/><Text className="mt-1 text-xs font-bold text-ink">上一步</Text></TouchableOpacity>
+        <TouchableOpacity accessibilityLabel="全览" onPress={()=>setViewMode(value=>value==="hero"?"timeline":"hero")} className="min-h-14 items-center justify-center rounded-2xl border border-line bg-surface px-3"><FontAwesome6 name="list-ul" size={12} colorClassName="accent-ink"/><Text className="mt-1 text-xs font-bold text-ink">全览</Text></TouchableOpacity>
+        <TouchableOpacity accessibilityRole="button" onPress={handleNextStep} className="min-h-14 flex-1 items-center justify-center rounded-2xl bg-brand-fill px-2"><Text className="text-sm font-black text-white" numberOfLines={1}>{currentStep<cookingSteps.length-1?"完成此步，下一步":"完成烹饪!"}</Text></TouchableOpacity>
       </View>
 
       {/* ⏱️ TIMER QUICK CONTROLS MODAL */}
@@ -1509,8 +1378,9 @@ export default function CookingModeScreen() {
         transparent
         onRequestClose={() => receipt ? openReceiptDestination() : !isCompleting && setShowFinishModal(false)}
       >
-        <View className="flex-1 bg-black/70 justify-center px-6">
-          <ScrollView className="max-h-[90%] rounded-[32px] bg-surface" style={receipt || productionConflict ? { flexGrow: 0 } : undefined} contentContainerClassName="p-6 items-center" keyboardShouldPersistTaps="handled">
+        <View className="flex-1 bg-background" style={{paddingTop:Math.max(insets.top,12),paddingBottom:Math.max(insets.bottom,12)}}>
+          <View className="flex-row items-center justify-between px-4 py-2 border-b border-line"><TouchableOpacity accessibilityLabel="返回灶台" onPress={()=>receipt ? openReceiptDestination() : !isCompleting && setShowFinishModal(false)} className="min-h-11 justify-center rounded-full border border-line bg-surface px-4"><Text className="font-bold text-ink">‹ 回灶台</Text></TouchableOpacity><Text className="text-base font-black text-ink">完成确认</Text><Text className="rounded-full bg-warm-soft px-3 py-2 text-xs font-bold text-warm">{receipt ? "已确认" : "待确认"}</Text></View>
+          <ScrollView className="flex-1" contentContainerClassName="p-4 items-center" keyboardShouldPersistTaps="handled">
             {receipt ? receiptContent : productionConflict ? (
               <View className="w-full gap-4">
                 <Text accessibilityRole="alert" className="text-critical">{productionConflict}</Text>
@@ -1529,14 +1399,11 @@ export default function CookingModeScreen() {
                 </TouchableOpacity>
               </View>
             ) : (<>
-            <View className="w-20 h-20 rounded-full bg-highlight items-center justify-center mb-4 shadow-amber-glow">
-              <FontAwesome6 name="trophy" size={36} colorClassName="accent-ink" />
+            <View className="mb-3 w-full rounded-[24px] bg-brand-fill p-4">
+              <Text className="text-xl font-black text-white">出锅了！{title || "自制菜品"}</Text>
+              <Text className="mt-2 text-sm font-semibold text-white">本次制作 · 确认库存与食用</Text>
             </View>
-
-            <Text className="text-2xl font-black text-brand-strong text-center">确认制作与食用</Text>
-            <Text className="text-xs text-copy-muted mt-1 mb-5 text-center leading-5">
-              已完成「{title || "自制菜品"}」的步骤，保存后才会更新库存和待吃餐。
-            </Text>
+            <View className="w-full rounded-2xl border border-brand/30 bg-brand-soft p-4"><Text className="text-base font-black text-ink">进食记录状态 · {eatenServings || "0"} 份</Text><Text className="mt-2 text-sm leading-6 text-copy-muted">完成做饭不等于实际进食。默认 0 份，不会自动登记；确认后才会保存制作与所选库存操作。</Text></View>
 
             {(queueContext?.productionMeals?.length ?? 0) > 1 && <View className="mb-3 w-full"><Text className="font-bold text-ink">共用一次制作 · 共 {queueContext?.plannedServings} 份</Text>{queueContext?.productionMeals?.map((meal, index) => <Text key={index} className="mt-1 text-copy-muted">{meal.date} · {({ breakfast: "早餐", lunch: "午餐", dinner: "晚餐", snack: "加餐" })[meal.mealType]} · {meal.servings} 份</Text>)}</View>}
             <MealProductionFields produced={producedServings} eaten={eatenServings} onProducedChange={setProducedServings} onEatenChange={setEatenServings} />
@@ -1580,7 +1447,7 @@ export default function CookingModeScreen() {
             {/* Actions */}
             <View className="w-full gap-3">
               <View className="rounded-2xl border border-line bg-background-secondary p-3">
-                <Text className="text-[10px] font-black text-ink">库存扣减方式</Text>
+                <Text className="text-base font-black text-ink">确认库存处理</Text><Text className="mt-1 text-xs text-copy-muted">确认后才扣减；仅扣已勾选的实际使用食材</Text>
                 <View className="mt-2 flex-row gap-1.5">
                   {([
                     ["estimated", "按菜谱预计"],
@@ -1590,12 +1457,14 @@ export default function CookingModeScreen() {
                     <TouchableOpacity
                       key={value}
                       onPress={() => setInventoryConsumptionMode(value)}
-                      className={`flex-1 items-center rounded-xl px-1 py-2 ${inventoryConsumptionMode === value ? "bg-brand-fill" : "bg-surface"}`}
+                      className={`flex-1 min-h-11 items-center justify-center rounded-xl px-1 py-2 border ${inventoryConsumptionMode === value ? "bg-brand-soft border-brand" : "bg-surface border-line"}`}
                     >
-                      <Text className={`text-[9px] font-black ${inventoryConsumptionMode === value ? "text-white" : "text-copy-muted"}`}>{label}</Text>
+                      <Text className={`text-xs font-black ${inventoryConsumptionMode === value ? "text-brand-strong" : "text-ink"}`}>{label}</Text>
                     </TouchableOpacity>
                   ))}
                 </View>
+                <View className="mt-3 gap-2">{ingredients.map((ingredient,index)=><TouchableOpacity key={index} accessibilityRole="checkbox" accessibilityState={{checked:ingredient.checked}} onPress={()=>handleCheckIngredient(index)} className="min-h-12 flex-row items-center gap-3 rounded-xl border border-line bg-surface px-3 py-2"><View className={"h-6 w-6 rounded-md border items-center justify-center "+(ingredient.checked?"border-brand bg-brand-fill":"border-line")}>{ingredient.checked&&<FontAwesome6 name="check" size={11} colorClassName="accent-on-brand"/>}</View><View className="flex-1"><Text className="font-bold text-ink">{ingredient.name}</Text><Text className="text-xs text-copy-muted">{ingredient.amount || "用量未标注"}</Text></View><Text className="text-xs text-copy-muted">{ingredient.checked?"选中":"未选"}</Text></TouchableOpacity>)}</View>
+                {inventoryConsumptionMode === "all" ? <Text className="mt-2 text-xs text-warm">整项用完会扣除所选同名食材的现有库存批次，仅在确实用完时选择。</Text> : null}
                 {inventoryConsumptionMode === "actual" ? (
                   <View className="mt-2 gap-1.5">
                     {ingredients.map((ingredient, index) => ingredient.checked && (
@@ -1615,42 +1484,44 @@ export default function CookingModeScreen() {
                 <Text className="mt-2 text-[9px] leading-4 text-copy-muted">优先扣减更早到期批次；不可换算单位不会被强行扣减。</Text>
               </View>
               {!!finishError && <Text accessibilityRole="alert" className="text-sm leading-5 text-critical">{finishError}</Text>}
-              <TouchableOpacity
+            </View>
+            </>)}
+          </ScrollView>
+          {!receipt && !productionConflict && !completion.pending ? <View className="border-t border-line bg-surface px-4 pt-3 gap-2">              <TouchableOpacity
                 onPress={() => finishCooking(true)}
                 disabled={isCompleting}
-                className="bg-highlight py-4 rounded-2xl items-center justify-center flex-row gap-2 shadow-md active:opacity-90"
+                className="bg-brand-fill min-h-14 py-4 rounded-2xl items-center justify-center flex-row gap-2 shadow-sm active:opacity-90"
               >
                 {isCompleting ? (
-                  <ActivityIndicator size="small" colorClassName="accent-ink" />
+                  <ActivityIndicator size="small" colorClassName="accent-on-brand" />
                 ) : (
                   <>
-                    <FontAwesome6 name="boxes-packing" size={15} colorClassName="accent-ink" />
-                    <Text className="text-ink font-black text-sm">
+                    <FontAwesome6 name="boxes-packing" size={15} colorClassName="accent-on-brand" />
+                    <Text className="text-white font-black text-sm">
                       {inventoryConsumptionMode === "estimated" ? "按预计扣减并保存制作" : inventoryConsumptionMode === "actual" ? "按实际用量扣减并保存" : "整项用完并保存制作"}
                     </Text>
                   </>
                 )}
               </TouchableOpacity>
 
+              <View className="flex-row gap-2">
               <TouchableOpacity
                 onPress={() => finishCooking(false)}
                 disabled={isCompleting}
-                className="bg-brand-fill py-3.5 rounded-2xl items-center justify-center flex-row gap-2 shadow-md active:opacity-90"
+                className="flex-1 min-h-12 border border-line bg-surface rounded-2xl items-center justify-center flex-row gap-2"
               >
-                <FontAwesome6 name="utensils" size={14} colorClassName="accent-on-brand" />
-                <Text className="text-white font-bold text-sm">保存制作，不扣原料</Text>
+                <Text className="text-ink font-bold text-sm">保存制作，不扣原料</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
                 onPress={() => setShowFinishModal(false)}
                 disabled={isCompleting}
-                className="py-2.5 items-center justify-center active:opacity-70"
+                className="flex-1 min-h-12 border border-line bg-surface rounded-2xl items-center justify-center"
               >
                 <Text className="text-copy-muted text-xs font-semibold">稍后保存</Text>
               </TouchableOpacity>
-            </View>
-            </>)}
-          </ScrollView>
+              </View>
+</View> : null}
         </View>
       </Modal>
 

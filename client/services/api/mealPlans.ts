@@ -108,8 +108,8 @@ export const mealPlansApi = {
     requestJson<{ plan: MealPlan; repeated: boolean }>(apiFetch, `/api/v1/meal-plans/${encodeURIComponent(id)}/draft`, { method: "PATCH", body: JSON.stringify((await import("@dietdigidose/contracts")).updateCookingPlanDraftSchema.parse(input)) }),
   saveDraft: async (apiFetch: ApiFetch, input: SaveCookingPlanDraftInput) =>
     requestJson<{ plan: MealPlan; repeated: boolean }>(apiFetch, "/api/v1/meal-plans/drafts", { method: "POST", body: JSON.stringify((await import("@dietdigidose/contracts")).saveCookingPlanDraftSchema.parse(input)) }),
-  list: (apiFetch: ApiFetch, includeArchived = true) =>
-    requestJson<MealPlan[]>(apiFetch, `/api/v1/meal-plans?includeArchived=${includeArchived}`),
+  list: (apiFetch: ApiFetch, includeArchived = true, options: Pick<RequestInit, "cache"> = {}) =>
+    requestJson<MealPlan[]>(apiFetch, `/api/v1/meal-plans?includeArchived=${includeArchived}`, options),
   get: (apiFetch: ApiFetch, id: string) =>
     requestJson<MealPlan>(apiFetch, `/api/v1/meal-plans/${encodeURIComponent(id)}`),
   update: (apiFetch: ApiFetch, id: string, input: unknown) =>

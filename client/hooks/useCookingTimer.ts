@@ -83,13 +83,18 @@ export function useCookingTimer(userId: number | undefined, task: string, initia
   const seconds = timerValue(visible, now);
   return {
     ready, notice: ready ? notice : "正在恢复计时…",
-    timerSeconds: Math.ceil(seconds), timerMode: visible.mode,
+    timerSeconds: Math.ceil(seconds), timerMode: visible.mode, timerOriginStep: visible.originStep,
     isTimerRunning: visible.startedAt !== null && (visible.mode === "stopwatch" || seconds > 0),
     setTimerSeconds: (value: number | ((old: number) => number)) => update((old, time) => ({ seconds: typeof value === "function" ? value(timerValue(old, time)) : value })),
-    setIsTimerRunning: (value: boolean | ((old: boolean) => boolean)) => update((old, time) => ({ startedAt: (typeof value === "function" ? value(old.startedAt !== null && (old.mode === "stopwatch" || timerValue(old,time)>0)) : value) ? time : null })),
+    setIsTimerRunning: (value: boolean | ((old: boolean) => boolean), step?: number) => update((old, time) => {
+      const running = old.startedAt !== null && (old.mode === "stopwatch" || timerValue(old, time) > 0);
+      const start = typeof value === "function" ? value(running) : value;
+      const freshStopwatch = start && !running && old.mode === "stopwatch" && old.seconds === 0;
+      return { startedAt: start ? time : null, originStep: freshStopwatch ? old.originStep ?? step : old.originStep };
+    }),
     setTimerMode: (mode: CookingTimer["mode"]) => update({ mode, startedAt: null }),
-    configureTimer: (mode: CookingTimer["mode"], seconds: number, start = false) =>
-      update((_old, time) => ({ mode, seconds, startedAt: start ? time : null })),
-    finish: () => update({ seconds: 0, startedAt: null }),
+    configureTimer: (mode: CookingTimer["mode"], seconds: number, start = false, originStep?: number) =>
+      update((_old, time) => ({ mode, seconds, startedAt: start ? time : null, originStep })),
+    finish: () => update({ seconds: 0, startedAt: null, originStep: undefined }),
   };
 }

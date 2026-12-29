@@ -2,6 +2,8 @@ import { useCallback, useState } from "react";
 import { RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
 import { useFocusEffect } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Ionicons } from "@expo/vector-icons";
+import { useSafeRouter } from "@/hooks/useSafeRouter";
 import { KitchenHeader } from "@/components/KitchenHeader";
 import { OnboardingProgressCard } from "@/components/OnboardingProgressCard";
 import { Screen } from "@/components/Screen";
@@ -40,6 +42,7 @@ function KitchenToday() {
   const health = useHealthSummary();
   const { bottom } = useSafeAreaInsets();
   const colors = useAppThemeColors();
+  const router = useSafeRouter();
   const [today, setToday] = useState(() => toLocalDateKey());
   const { recipes, recommendations, inventoryItems, expiringItems, preparedMeals, queue, todayRecords,
     healthLogs, loading, error, failures, refresh } = useHomeData(authFetch, isAuthenticated, today);
@@ -64,7 +67,7 @@ function KitchenToday() {
               <Text className="text-sm text-ink">{error} · 点击重试</Text>
             </TouchableOpacity>
           )}
-          <View className="gap-5">
+          <View className="gap-3">
             {resumes.length > 0 ? (
               <KitchenResumeSection entries={resumes} />
             ) : (
@@ -72,6 +75,16 @@ function KitchenToday() {
                 servings={health.profile?.kitchen_constraints?.servings} loading={loading}
                 failed={failures.includes("菜谱")} retry={refresh} />
             )}
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel="打开食语"
+              onPress={() => router.push("/shiyu")}
+              className="min-h-14 flex-row items-center gap-3 rounded-2xl border border-line bg-kitchen-paper px-3 py-2 active:opacity-70">
+              <View className="flex-row items-center gap-1 rounded-lg bg-kitchen-sage px-2.5 py-2">
+                <Ionicons name="sparkles-outline" size={18} color={colors["brand-strong"]} />
+                <Text className="text-sm font-bold text-brand-strong">食语</Text>
+              </View>
+              <Text className="min-w-0 flex-1 text-sm text-ink">问火候、换食材、安排下一餐</Text>
+              <Ionicons name="chevron-forward" size={16} color={colors["brand-strong"]} />
+            </TouchableOpacity>
             <KitchenPantryNotes inventoryItems={inventoryItems} expiringItems={expiringItems} preparedMeals={preparedMeals}
               loading={loading} failures={failures} isAuthenticated={isAuthenticated} />
             <KitchenShortcuts isAuthenticated={isAuthenticated} queueCount={queue.length} />

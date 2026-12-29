@@ -1,11 +1,11 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Alert, Modal, Platform, Text, TouchableOpacity, View, type AlertButton } from "react-native";
 
 /** React Native's Alert does not render on Web. Preserve explicit choices there. */
 export function useActionAlert(scope: unknown) {
   const [pending, setPending] = useState<{ scope: unknown; title: string; message: string; buttons: AlertButton[] } | null>(null);
   const current = useRef(scope);
-  current.current = scope;
+  useLayoutEffect(() => { current.current = scope; }, [scope]);
   const show = (title: string, message: string, buttons: AlertButton[] = [{ text: "确定" }]) => {
     if (Platform.OS !== "web") {
       Alert.alert(title, message, buttons.map(button => ({ ...button, onPress: () => { if (current.current === scope) button.onPress?.(); } })));

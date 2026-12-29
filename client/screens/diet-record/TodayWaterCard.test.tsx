@@ -3,7 +3,7 @@ import renderer, { act } from "react-test-renderer";
 import { Text } from "react-native";
 import { toLocalDateKey } from "@/utils/date";
 
-let mockFocused = true;
+const mockFocused = true;
 const mockSave = jest.fn();
 const mockPush = jest.fn();
 const mockAuthFetch = jest.fn();

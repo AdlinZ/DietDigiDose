@@ -17,6 +17,7 @@ jest.mock("@/services/api", () => ({ dietApi: { preparedMeals: (...args: unknown
 jest.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: mockUser, isAuthenticated: Boolean(mockUser), sessionGeneration: mockSessionGeneration }), useAuthFetch: () => mockAuthFetch }));
 jest.mock("@/hooks/useSafeRouter", () => ({ useSafeSearchParams: () => ({ eatMealId: mockEatMealId }), useSafeRouter: () => ({ back: jest.fn(), push: mockPush }) }));
 jest.mock("expo-router", () => ({ useFocusEffect: (callback: () => void) => require("react").useEffect(callback, [callback]) }));
+jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 jest.mock("@/components/Screen", () => ({ Screen: ({ children }: { children: React.ReactNode }) => children }));
 jest.mock("expo-file-system", () => ({ Paths: { cache: { size: 0 } } }));
 jest.mock("@react-native-async-storage/async-storage", () => ({ __esModule: true, default: {
@@ -131,6 +132,38 @@ test("multiple meal allocations require explicit selection and send its version"
   await act(async () => { tree.root.findAllByType(TouchableOpacity).find(node => node.props.accessibilityLabel === "选择餐次 2099-09-11 晚餐")!.props.onPress(); });
   await act(async () => { press(tree, "确认保存"); });
   expect(mockEvent.mock.calls[0][2]).toMatchObject({ allocation_id: "two", allocation_version: 3, version: 1, servings: 1 });
+  act(() => tree.unmount());
+});
+
+test("half-portion shortcut previews the remainder and saves only after confirmation", async () => {
+  mockList.mockResolvedValue([meal(3, 2)]);
+  const tree = await renderScreen();
+  await act(async () => { press(tree, "我吃了"); });
+  await act(async () => { press(tree, "半份"); });
+  expect(button(tree, "半份").props.accessibilityState.selected).toBe(true);
+  expect(output(tree)).toContain("吃半份 · 还剩 1.5 份");
+  expect(tree.root.findAllByType(TextInput)).toHaveLength(0);
+  expect(mockEvent).not.toHaveBeenCalled();
+  await act(async () => { press(tree, "确认保存"); });
+  expect(mockEvent.mock.calls[0][2]).toMatchObject({ type: "eat", servings: 0.5 });
+  act(() => tree.unmount());
+});
+
+test("eating shortcuts can't exceed the selected allocation, and custom decimals remain available", async () => {
+  mockList.mockResolvedValue([{ ...meal(3, 2), allocations: [
+    { id: "small", plannedDate: "2026-12-21", mealType: "lunch", remainingServings: 0.25, status: "active", version: 2 },
+  ] }]);
+  const tree = await renderScreen();
+  await act(async () => { press(tree, "我吃了"); });
+  expect(output(tree)).not.toContain("半份");
+  expect(output(tree)).not.toContain("一份");
+  const input = () => tree.root.findAllByType(TextInput).find(node => node.props.accessibilityLabel === "食用或丢弃份量")!;
+  await act(async () => { input().props.onChangeText("0.5"); });
+  expect(output(tree)).not.toContain(" · 还剩");
+  await act(async () => { input().props.onChangeText("0.125"); });
+  expect(output(tree)).toContain("吃 0.125 份 · 还剩 1.875 份");
+  await act(async () => { press(tree, "确认保存"); });
+  expect(mockEvent.mock.calls[0][2]).toMatchObject({ allocation_id: "small", allocation_version: 2, servings: 0.125 });
   act(() => tree.unmount());
 });
 
@@ -415,7 +448,7 @@ test("kitchen opens only the requested portion for confirmation, without recordi
   mockList.mockResolvedValueOnce([{ ...meal(1, 2), id: "other" }, meal(3, 0.5)]);
   const tree = await renderScreen();
   expect(tree.root.findByType(Modal).props.visible).toBe(true);
-  expect(tree.root.findByProps({ accessibilityLabel: "食用或丢弃份量" }).props.value).toBe("0.5");
+  expect(button(tree, "半份").props.accessibilityState.selected).toBe(true);
   act(() => tree.root.findByType(Modal).props.onRequestClose());
   await act(async () => { press(tree, "刷新"); });
   expect(tree.root.findByType(Modal).props.visible).toBe(false);
@@ -433,10 +466,29 @@ test.each(["pending", "finished"])("kitchen does not reopen an unavailable porti
   act(() => tree.unmount());
 });
 
+test.each([
+  ["我吃了", "0x1"], ["我吃了", "0.99999999999999999"], ["丢弃", "1e-1"],
+])("%s rejects pasted non-decimal or over-precision portions (%s) before saving", async (action, raw) => {
+  mockList.mockResolvedValue([meal(1, 1)]);
+  const tree = await renderScreen();
+  await act(async () => { press(tree, action); });
+  if (action === "我吃了") await act(async () => { press(tree, "自定义"); });
+  act(() => tree.root.findByProps({ accessibilityLabel: "食用或丢弃份量" }).props.onChangeText(raw));
+  await act(async () => { press(tree, "确认保存"); });
+  expect(mockEvent).not.toHaveBeenCalled();
+  expect(mockStore.has(storageKey)).toBe(false);
+  expect(output(tree)).toContain("份量最多保留六位小数");
+  act(() => tree.root.findByProps({ accessibilityLabel: "食用或丢弃份量" }).props.onChangeText("0.000001"));
+  expect(output(tree)).not.toContain("份量最多保留六位小数");
+  expect(button(tree, "确认保存").props.disabled).toBe(false);
+  act(() => tree.unmount());
+});
+
 test("an oversized portion keeps the editor open and sends no mutation", async () => {
   mockList.mockResolvedValue([meal(1, 1)]);
   const tree = await renderScreen();
   await act(async () => { press(tree, "我吃了"); });
+  await act(async () => { press(tree, "自定义"); });
   act(() => tree.root.findByProps({ accessibilityLabel: "食用或丢弃份量" }).props.onChangeText("2"));
   await act(async () => { press(tree, "确认保存"); });
   expect(output(tree)).toContain("不超过 1 份");
@@ -475,6 +527,8 @@ test("eating a previously prepared meal opens the record on its actual eating da
   try {
     await act(async () => { press(tree, "我吃了"); });
     expect(mockEvent).not.toHaveBeenCalled();
+    expect(tree.root.findAllByType(TextInput)).toHaveLength(0);
+    act(() => tree.root.findAllByType(TouchableOpacity).find(node => node.props.accessibilityLabel === "修改食用日期")!.props.onPress());
     act(() => tree.root.findByProps({ accessibilityLabel: "日期" }).props.onChangeText("2026-12-17"));
     await act(async () => { press(tree, "确认保存"); });
     expect(mockEvent).toHaveBeenCalledWith(mockAuthFetch, "meal", expect.objectContaining({

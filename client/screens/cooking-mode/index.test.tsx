@@ -209,6 +209,22 @@ describe("CookingModeScreen", () => {
     }
   });
 
+  test.each(["direct", "realtime"])("%s voice stopwatch retains its starting step after advancing", async (voice) => {
+    mockUseRealTimer = true;
+    Platform.OS = "web";
+    mockVoiceCommand.mockResolvedValue({ type: "CONTROL", action: "TOGGLE_TIMER" });
+    await act(async () => { tree = renderer.create(<CookingModeScreen />); });
+    await act(async () => {
+      if (voice === "direct") mockVoiceRecorder.mock.calls.at(-1)![0].onSpeechFinal("开始计时");
+      else mockRealtimeVoice.mock.calls.at(-1)![0].onControl("START_TIMER", 0);
+    });
+    await pressButton("完成此步，下一步");
+    expect(extractText(tree!.root)).toContain("第 1 步 · 计时中");
+    await pressButton("暂停");
+    await pressButton("开始");
+    expect(extractText(tree!.root)).toContain("第 1 步 · 计时中");
+  });
+
   test("resumes the exact step and running timer after leaving and reopening the same recipe", async () => {
     const stored = new Map<string, string>();
     jest.mocked(AsyncStorage.getItem).mockImplementation(async key => stored.get(key) ?? null);
@@ -455,6 +471,25 @@ describe("CookingModeScreen", () => {
       expect(mockRouter.replace).toHaveBeenLastCalledWith("/cooking-queue");
     }
     expect(mockCompleteCooking).toHaveBeenCalledTimes(1);
+  });
+
+  test("offers original-recipe timing only for exact unconditional steps", async () => {
+    mockRecipeDetail.mockResolvedValue({ ...sampleRecipe, steps: [
+      "水开后煮9分钟即可。",
+      "至少再焖8分钟",
+      "如果米心仍硬，再焖3分钟",
+    ] });
+    await act(async () => { tree = renderer.create(<CookingModeScreen />); });
+    expect(extractText(tree!.root)).toContain("原方时长：9分钟");
+    for (const step of ["至少再焖8分钟", "如果米心仍硬，再焖3分钟"]) {
+      await pressButton("完成此步，下一步");
+      const text = extractText(tree!.root);
+      expect(text).toContain(step);
+      expect(text).toContain("手动计时");
+      expect(text).not.toContain("原方时长：");
+      expect(text).not.toContain("按原方倒计时");
+    }
+    expect(mockConfigureTimer).not.toHaveBeenCalled();
   });
 
   test("renders recipe steps and allows opening the kitchen timer modal", async () => {

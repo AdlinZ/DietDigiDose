@@ -5,8 +5,8 @@ import { createAuthReturnTo } from "@/utils/authReturnTo";
 import { useAppThemeColors } from "@/hooks/useAppThemeColors";
 
 const shortcuts = [
-  { label: "采购清单", icon: "basket-outline", pathname: "/shopping-list" },
   { label: "烹饪队列", icon: "timer-outline", pathname: "/cooking-queue" },
+  { label: "采购清单", icon: "basket-outline", pathname: "/shopping-list" },
   { label: "记一餐", icon: "create-outline", pathname: "/diet-record", params: { action: "add" } },
 ] as const;
 
@@ -16,7 +16,7 @@ export function KitchenShortcuts({ isAuthenticated, queueCount }: { isAuthentica
   const { width, fontScale } = useWindowDimensions();
   const twoColumns = (width - 40) / 3 < 60 * fontScale;
   return (
-    <View className="flex-row flex-wrap gap-1 rounded-2xl border border-line bg-surface px-2 py-2.5">
+    <View className="flex-row flex-wrap gap-2">
       {shortcuts.map((item, index) => (
         <TouchableOpacity key={item.pathname} accessibilityRole="button" accessibilityLabel={item.label}
           accessibilityHint={isAuthenticated ? undefined : "登录后继续"}
@@ -25,15 +25,15 @@ export function KitchenShortcuts({ isAuthenticated, queueCount }: { isAuthentica
             if (isAuthenticated) router.push({ pathname: item.pathname, params });
             else router.push("/login", { returnTo: createAuthReturnTo(item.pathname, params) });
           }}
-          className={`grow items-center justify-center gap-1.5 py-1 active:opacity-70 ${twoColumns ? "basis-2/5" : "basis-1/4"}`}
+          className={`grow gap-2 rounded-xl border border-line bg-kitchen-paper px-3 py-3 active:opacity-70 ${twoColumns ? "basis-2/5" : "basis-1/4"}`}
         >
-          <View className={`h-12 w-12 items-center justify-center rounded-full ${index < 2 ? "bg-kitchen-sage" : "bg-kitchen-sand"}`}>
+          <View className={`h-9 w-9 items-center justify-center rounded-lg ${index < 2 ? "bg-kitchen-sage" : "bg-kitchen-sand"}`}>
             <Ionicons name={item.icon} size={24} color={index < 2 ? colors["brand-strong"] : colors.warm} />
             {item.pathname === "/cooking-queue" && queueCount > 0 && (
               <Text className="absolute -right-1 -top-1 rounded-full bg-brand-fill px-1.5 text-xs text-on-brand">{queueCount}</Text>
             )}
           </View>
-          <Text className="text-center text-sm font-bold text-ink">{item.label}</Text>
+          <Text className="text-sm font-bold text-ink">{item.label}</Text>
         </TouchableOpacity>
       ))}
     </View>

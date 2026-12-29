@@ -1,10 +1,10 @@
 export type AuthReturnTo = {
-  pathname: "/" | "/journal" | "/creator-center" | "/recipe-detail" | "/post-detail" | "/community" | "/user-profile" | "/cooking-mode" | "/cooking-queue" | "/shiyu" | "/prepared-meals" | "/recipes" | "/inventory" | "/favorites" | "/shopping-list" | "/recipe-submit" | "/post-create" | "/feedback" | "/diet-record" | "/cooking-plan" | "/health-profile" | "/profile-settings";
+  pathname: "/" | "/journal" | "/creator-center" | "/recipe-detail" | "/post-detail" | "/community" | "/user-profile" | "/cooking-mode" | "/cooking-queue" | "/shiyu" | "/prepared-meals" | "/recipes" | "/inventory" | "/favorites" | "/shopping-list" | "/recipe-submit" | "/post-create" | "/feedback" | "/diet-record" | "/cooking-plan" | "/meal-plans" | "/health-profile" | "/profile-settings";
   params?: Record<string, string | number>;
 };
 
 const POSITIVE_ID_PATHS = new Set(["/recipe-detail", "/post-detail", "/user-profile", "/cooking-mode"]);
-const PARAMETERLESS_PATHS = new Set(["/", "/creator-center", "/favorites", "/shopping-list", "/recipe-submit", "/cooking-queue", "/shiyu", "/prepared-meals", "/profile-settings"]);
+const PARAMETERLESS_PATHS = new Set(["/", "/creator-center", "/favorites", "/shopping-list", "/meal-plans", "/recipe-submit", "/cooking-queue", "/shiyu", "/prepared-meals", "/profile-settings"]);
 const POST_DETAIL_ACTIONS = new Set(["like", "follow", "join", "comment", "comment-like", "collect"]);
 
 function positiveInteger(value: unknown) {

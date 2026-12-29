@@ -1,9 +1,19 @@
+const path = require('node:path');
 const { getDefaultConfig } = require('expo/metro-config');
 const { createProxyMiddleware } = require('http-proxy-middleware');
 const connect = require('connect');
 const { withUniwindConfig } = require('uniwind/metro');
 
 const config = getDefaultConfig(__dirname);
+
+const routerEntry = require.resolve('expo-router/entry');
+const entryPath = path.relative(config.server.unstable_serverRoot || path.dirname(__dirname), routerEntry);
+if (path.isAbsolute(entryPath) || entryPath.startsWith('..' + path.sep)) {
+  throw new Error(
+    `Expo Router resolves outside the Metro server root: ${routerEntry}. ` +
+    'Use a clean worktree without external node_modules links and run pnpm install --frozen-lockfile at its root.'
+  );
+}
 
 // Keep Chinese UI text as UTF-8 instead of six-byte Unicode escapes.
 // This preserves the text while keeping exports within the shared size budget.

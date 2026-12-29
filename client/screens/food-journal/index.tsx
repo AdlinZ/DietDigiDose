@@ -17,10 +17,16 @@ export default function FoodJournalTab() {
   const [active, setActive] = useState<typeof sections[number]["key"]>(section === "records" || section === "stats" ? section : "recipes");
   const [target, setTarget] = useState({ view_date, view_record_id });
   const insets = useSafeAreaInsets();
+  // Apply a new deep link before rendering the previous panel. Clearing the
+  // URL must leave the selected panel and any receipt target intact.
+  const [previous, setPrevious] = useState({ section, view_date, view_record_id });
+  if (previous.section !== section || previous.view_date !== view_date || previous.view_record_id !== view_record_id) {
+    setPrevious({ section, view_date, view_record_id });
+    if (section === "records" || section === "recipes" || section === "stats") setActive(section);
+    if (section === "records") setTarget({ view_date, view_record_id });
+  }
   useEffect(() => {
     if (section !== "records" && section !== "recipes" && section !== "stats") return;
-    setActive(section);
-    if (section === "records") setTarget({ view_date, view_record_id });
     router.setParams({}, ["section", "view_date", "view_record_id"]);
   }, [router, section, view_date, view_record_id]);
 

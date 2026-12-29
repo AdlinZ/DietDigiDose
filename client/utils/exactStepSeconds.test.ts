@@ -12,6 +12,18 @@ test.each([
   ["煮2分钟，捞出后炒匀", undefined],
   ["加热30秒再静置1分钟", undefined],
   ["加热0秒", undefined],
+  ["至少再焖8分钟", undefined],
+  ["如果米心仍硬，再焖3分钟", undefined],
+  ["大概煮8分钟", undefined],
+  ["约焖8分钟", undefined],
+  ["最多煮5分钟", undefined],
+  ["低火加热不超过8分钟", undefined],
+  ["煮2-3分钟", undefined],
+  ["若仍未熟，再烤5分钟", undefined],
+  ["将近焖8分钟", undefined],
+  ["小火煮8分钟", 480],
+  ["继续焖8分钟", 480],
+  ["如果颜色偏浅，加热30秒", undefined],
 ])("uses only a single exact duration: %s", (step, expected) => {
   expect(exactStepSeconds(step)).toBe(expected);
 });

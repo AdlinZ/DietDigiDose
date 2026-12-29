@@ -1,6 +1,7 @@
 import { useRefreshOnResume } from "@/hooks/useRefreshOnResume";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Alert, Modal, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { ActivityIndicator, Alert, KeyboardAvoidingView, Modal, Platform, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useFocusEffect } from "expo-router";
 import * as Crypto from "expo-crypto";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -80,6 +81,9 @@ function PreparedMealsAccount({ userId, generation }: { userId?: number; generat
   const [reportedMinutes,setReportedMinutes] = useState("");
   const [showHistory,setShowHistory] = useState(false);
   const [servings, setServings] = useState("1");
+  const [customPortion, setCustomPortion] = useState(false);
+  const [editingDate, setEditingDate] = useState(false);
+  const bottomInset = useSafeAreaInsets().bottom;
   const [date, setDate] = useState(toLocalDateKey());
   const [pending, setPending] = useState<Pending | null>(null);
   const [recovering, setRecovering] = useState(Boolean(userId));
@@ -157,6 +161,17 @@ function PreparedMealsAccount({ userId, generation }: { userId?: number; generat
     return () => { requestRevision.current += 1; recoveryRevision.current += 1; };
   }, [load]));
   const unallocated = selection ? unallocatedServings(selection.meal) : 0;
+  const activeAllocations = selection?.meal.allocations?.filter(row => row.status === "active") ?? [];
+  const allocation = activeAllocations.find(row => row.id === allocationId);
+  const needsAllocation = activeAllocations.length > 1 && !allocation && allocationId !== "unallocated";
+  const servingLimit = allocation?.remainingServings ?? unallocated;
+  const validServingFormat = /^\d*(?:\.\d{1,6})?$/.test(servings.trim());
+  const entered = Number(servings);
+  const isEating = selection?.type === "eat";
+  const showCustomPortion = customPortion || (entered !== 0.5 && entered !== 1);
+  const canPreviewEat = selection?.type === "eat" && !needsAllocation && validServingFormat && entered > 0 && entered <= servingLimit;
+  const portions = [{ value: 0.5, label: "半份" }, { value: 1, label: "一份" }]
+    .filter(option => option.value <= servingLimit);
   const submit = async (retry?: Pending) => {
     if (!isCurrent() || busy.current || recovering || pendingError || !userId || !key || (!retry && !selection) || (pending && retry !== pending)) return;
     busy.current = true; setSaving(true);
@@ -184,11 +199,11 @@ function PreparedMealsAccount({ userId, generation }: { userId?: number; generat
     recoveryRevision.current += 1;
     setLoading(false);
     try {
-      const allocation = selection?.meal.allocations?.find(row => row.id === allocationId && row.status === "active");
-      if (!retry && !selection?.editTime && (selection?.meal.allocations?.filter(row => row.status === "active").length ?? 0) > 1 && !allocation && allocationId !== "unallocated") throw new Error("请先选择要处理的餐次");
+      if (!retry && !selection?.editTime && needsAllocation) throw new Error("请先选择要处理的餐次");
       if (!retry && selection && selection.type !== "reschedule") {
-        const limit = allocation?.remainingServings ?? unallocated;
-        if (!Number.isFinite(Number(servings)) || Number(servings) <= 0 || Number(servings) > limit) {
+        if (!validServingFormat) throw new Error("请填写十进制数字，份量最多保留六位小数。");
+        const limit = servingLimit;
+        if (!Number.isFinite(entered) || entered <= 0 || entered > limit) {
           throw new Error(`请填写大于 0 且不超过 ${limit} 份的实际份量。`);
         }
       }
@@ -196,7 +211,7 @@ function PreparedMealsAccount({ userId, generation }: { userId?: number; generat
         ...(allocationId === "unallocated" && !selection!.editTime ? { allocation_id: null } : {}),
         ...(allocation && !selection!.editTime ? { allocation_id: allocation.id, allocation_version: allocation.version } : {}),
         idempotency_key: `prepared-meal:${Crypto.randomUUID()}`, version: selection!.meal.version, type: selection!.type,
-        ...(selection!.editTime ? { reported_cooking_minutes: reportedMinutes.trim() ? Number(reportedMinutes) : null } : selection!.type === "reschedule" ? { planned_date: date } : { servings: Number(servings), recorded_at: date }),
+        ...(selection!.editTime ? { reported_cooking_minutes: reportedMinutes.trim() ? Number(reportedMinutes) : null } : selection!.type === "reschedule" ? { planned_date: date } : { servings: entered, recorded_at: date }),
       }) };
       const ready = await withPendingStorage(userId, async () => {
         if (!await matchesStorage(pending)) return false;
@@ -256,7 +271,7 @@ function PreparedMealsAccount({ userId, generation }: { userId?: number; generat
   };
   const mutationsBlocked = saving || recovering || Boolean(pendingError) || Boolean(pending);
   const open = useCallback((meal: PreparedMeal, type: PreparedMealEventInput["type"]) => {
-    setSubmitError(""); setSavedRecord(null);
+    setSubmitError(""); setSavedRecord(null); setCustomPortion(false); setEditingDate(false);
     const allocations = meal.allocations?.filter(row => row.status === "active") ?? [];
     setAllocationId(allocations.length === 1 ? allocations[0].id : null);
     setSelection({ meal, type }); setServings(String(Math.min(1, allocations.length === 1 ? allocations[0].remainingServings : meal.remaining_servings))); setDate(type === "reschedule" ? (allocations.length === 1 ? allocations[0].plannedDate : meal.planned_date) || toLocalDateKey() : toLocalDateKey());
@@ -305,26 +320,77 @@ function PreparedMealsAccount({ userId, generation }: { userId?: number; generat
       </View>)}
     </ScrollView>
     <Modal visible={Boolean(selection)} transparent animationType="fade" onRequestClose={() => { if (!saving) { setSelection(null); setSubmitError(""); } }}>
-      <View className="flex-1 bg-black/50 justify-center px-6">
-      <ScrollView className="max-h-[90%] rounded-3xl bg-surface" style={{ flexGrow: 0 }} contentContainerClassName="p-6 gap-4" keyboardShouldPersistTaps="handled">
-      <Text className="text-xl font-bold text-ink">{selection?.editTime ? "纠正实际制作用时" : selection?.type === "eat" ? "记录我实际吃的份量" : selection?.type === "discard" ? "记录丢弃" : "调整计划"}</Text>
-      {selection && <Text className="text-ink">{selection.meal.food_name} · 剩余 {selection.meal.remaining_servings} 份</Text>}
+      <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined}
+        className={isEating ? "flex-1 justify-end bg-black/35" : "flex-1 justify-center bg-black/50 px-6"}>
+      <ScrollView className={isEating ? "max-h-[88%] rounded-t-3xl border-t border-line bg-surface" : "max-h-[90%] rounded-3xl bg-surface"}
+        style={{ flexGrow: 0 }} contentContainerClassName={isEating ? "gap-3 px-5 pt-3" : "gap-4 p-6"}
+        contentContainerStyle={isEating ? { paddingBottom: Math.max(20, bottomInset + 12) } : undefined}
+        keyboardShouldPersistTaps="handled">
+      {isEating ? <>
+        <View className="h-1 w-8 self-center rounded-full bg-line" />
+        <View className="flex-row items-center gap-3">
+          <View className="flex-1">
+            <Text className="text-xl font-bold text-ink" accessibilityRole="header">{selection?.meal.food_name}</Text>
+            <Text className="mt-0.5 text-sm text-copy-muted">当前剩 {selection?.meal.remaining_servings} 份</Text>
+          </View>
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel="关闭份量卡片" disabled={saving}
+            onPress={() => { setSelection(null); setSubmitError(""); }}
+            className="h-11 w-11 items-center justify-center rounded-full bg-background">
+            <Text className="text-xl text-copy-muted">×</Text>
+          </TouchableOpacity>
+        </View>
+      </> : <>
+        <Text className="text-xl font-bold text-ink">{selection?.editTime ? "纠正实际制作用时" : selection?.type === "discard" ? "记录丢弃" : "调整计划"}</Text>
+        {selection && <Text className="text-ink">{selection.meal.food_name} · 剩余 {selection.meal.remaining_servings} 份</Text>}
+      </>}
       {!selection?.editTime && selection?.meal.allocations?.some(row => row.status === "active") ? <View className="gap-2">
         <Text className="text-copy-muted">选择餐次安排</Text>
         {unallocated > 0 ? <TouchableOpacity accessibilityRole="radio" accessibilityState={{ checked: allocationId === "unallocated" }}
-          onPress={() => { setAllocationId("unallocated"); setServings(String(Math.min(1, unallocated))); }}>
+          onPress={() => { setAllocationId("unallocated"); setCustomPortion(false); setServings(String(Math.min(1, unallocated))); }}>
           <Text className="text-brand">未安排的份量</Text>
         </TouchableOpacity> : null}
         {selection.meal.allocations.filter(row => row.status === "active").map(row => <TouchableOpacity key={row.id} accessibilityRole="radio" accessibilityState={{ checked: allocationId === row.id }} accessibilityLabel={`选择餐次 ${row.plannedDate} ${mealLabel(row.mealType)}`} onPress={() => {
-          setAllocationId(row.id); setServings(String(Math.min(1, row.remainingServings))); if (selection.type === "reschedule") setDate(row.plannedDate);
+          setAllocationId(row.id); setCustomPortion(false); setServings(String(Math.min(1, row.remainingServings))); if (selection.type === "reschedule") setDate(row.plannedDate);
         }}><Text className={allocationId === row.id ? "text-brand font-bold" : "text-ink"}>{row.plannedDate} · {mealLabel(row.mealType)} · 剩余 {row.remainingServings} 份</Text></TouchableOpacity>)}
       </View> : null}
-      {selection?.type !== "reschedule" ? <><Text className="text-copy-muted">份量（可填 0.5）</Text><TextInput accessibilityLabel="食用或丢弃份量" value={servings} onChangeText={setServings} keyboardType="decimal-pad" className="border border-line rounded-xl p-3 text-ink" /></> : null}
-      {selection?.editTime ? <><Text className="text-copy-muted">用户报告分钟，留空清除误记</Text><TextInput accessibilityLabel="纠正实际制作分钟" value={reportedMinutes} onChangeText={setReportedMinutes} keyboardType="number-pad" className="border border-line rounded-xl p-3 text-ink" /></> : <>
-      <Text className="text-copy-muted">{selection?.type === "reschedule" ? "计划日期" : "实际日期"}（YYYY-MM-DD）</Text><TextInput accessibilityLabel="日期" value={date} onChangeText={setDate} className="border border-line rounded-xl p-3 text-ink" /></>}
+      {isEating && !needsAllocation ? <>
+        <View className="flex-row gap-2">
+          {portions.map(option => {
+            const selected = !showCustomPortion && entered === option.value;
+            return <TouchableOpacity key={option.value} accessibilityRole="button" accessibilityState={{ selected }}
+              disabled={mutationsBlocked} onPress={() => { setCustomPortion(false); setServings(String(option.value)); setSubmitError(""); }}
+              className={`min-h-11 flex-1 items-center justify-center rounded-xl border ${selected ? "border-brand bg-brand-soft" : "border-line bg-background"}`}>
+              <Text className={selected ? "font-bold text-brand" : "text-ink"}>{option.label}</Text>
+            </TouchableOpacity>;
+          })}
+          <TouchableOpacity accessibilityRole="button" accessibilityState={{ selected: showCustomPortion }}
+            disabled={mutationsBlocked} onPress={() => setCustomPortion(true)}
+            className={`min-h-11 flex-1 items-center justify-center rounded-xl border ${showCustomPortion ? "border-brand bg-brand-soft" : "border-line bg-background"}`}>
+            <Text className={showCustomPortion ? "font-bold text-brand" : "text-ink"}>自定义</Text>
+          </TouchableOpacity>
+        </View>
+        {showCustomPortion && <TextInput accessibilityLabel="食用或丢弃份量" value={servings} onChangeText={value => { setCustomPortion(true); setServings(value); setSubmitError(""); }}
+          keyboardType="decimal-pad" className="min-h-11 rounded-xl border border-line px-3 text-ink" />}
+        <TouchableOpacity accessibilityRole="button" accessibilityLabel="修改食用日期" accessibilityState={{ expanded: editingDate }}
+          disabled={mutationsBlocked} onPress={() => setEditingDate(value => !value)}
+          className="min-h-11 flex-row items-center justify-between border-b border-line">
+          <Text className="text-sm text-copy-muted">食用日期</Text>
+          <Text className="text-sm font-semibold text-ink">{(date === toLocalDateKey() ? "今天" : date) + (editingDate ? "  ▴" : "  ▾")}</Text>
+        </TouchableOpacity>
+        {editingDate && <TextInput accessibilityLabel="日期" placeholder="YYYY-MM-DD" value={date} onChangeText={setDate}
+          className="min-h-11 rounded-xl border border-line px-3 text-ink" />}
+        {canPreviewEat && selection && <Text className="text-sm text-copy-muted">
+          {`吃${entered === 0.5 ? "半份" : entered === 1 ? "一份" : " " + entered + " 份"} · 还剩 ${subtractQuantityValues(selection.meal.remaining_servings, entered)} 份`}
+        </Text>}
+      </> : null}
+      {selection?.type === "discard" ? <><Text className="text-copy-muted">份量（可填 0.5）</Text>
+        <TextInput accessibilityLabel="食用或丢弃份量" value={servings} onChangeText={value => { setServings(value); setSubmitError(""); }} keyboardType="decimal-pad" className="border border-line rounded-xl p-3 text-ink" />
+      </> : null}
+      {selection?.editTime ? <><Text className="text-copy-muted">用户报告分钟，留空清除误记</Text><TextInput accessibilityLabel="纠正实际制作分钟" value={reportedMinutes} onChangeText={setReportedMinutes} keyboardType="number-pad" className="border border-line rounded-xl p-3 text-ink" /></> : selection && !isEating ? <>
+      <Text className="text-copy-muted">{selection.type === "reschedule" ? "计划日期" : "实际日期"}（YYYY-MM-DD）</Text><TextInput accessibilityLabel="日期" value={date} onChangeText={setDate} className="border border-line rounded-xl p-3 text-ink" /></> : null}
       {!!submitError && <Text accessibilityRole="alert" className="text-critical">{submitError}</Text>}
       <TouchableOpacity disabled={mutationsBlocked} onPress={() => void submit()} className="bg-brand-fill rounded-xl p-3 items-center"><Text className="font-bold text-white">{saving ? "保存中…" : "确认保存"}</Text></TouchableOpacity>
-      <TouchableOpacity disabled={saving} onPress={() => { setSelection(null); setSubmitError(""); }}><Text className="text-copy-muted text-center">返回</Text></TouchableOpacity>
-    </ScrollView></View></Modal>
+      {!isEating && <TouchableOpacity disabled={saving} onPress={() => { setSelection(null); setSubmitError(""); }}><Text className="text-copy-muted text-center">返回</Text></TouchableOpacity>}
+    </ScrollView></KeyboardAvoidingView></Modal>
   </Screen>;
 }

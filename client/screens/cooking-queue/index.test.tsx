@@ -9,13 +9,14 @@ const mockInventory = jest.fn();
 const mockUpdate = jest.fn();
 const mockSession = { user: { id: 1 }, sessionGeneration: 1, isSessionCurrent: () => true };
 const mockFetch = jest.fn();
+const mockReplace = jest.fn();
 jest.mock("@/contexts/AuthContext", () => ({ useAuth: () => mockSession, useAuthFetch: () => mockFetch }));
 jest.mock("@/services/api", () => ({
   cookingQueueApi: { list: (...args: unknown[]) => mockList(...args), update: (...args: unknown[]) => mockUpdate(...args) },
   inventoryApi: { list: (...args: unknown[]) => mockInventory(...args) },
 }));
 jest.mock("expo-router", () => ({ useFocusEffect: (callback: () => void) => { mockFocus = callback; require("react").useEffect(callback, [callback]); } }));
-jest.mock("@/hooks/useSafeRouter", () => ({ useSafeRouter: () => ({}), useSafeSearchParams: () => ({}) }));
+jest.mock("@/hooks/useSafeRouter", () => ({ useSafeRouter: () => ({ replace: mockReplace }), useSafeSearchParams: () => ({}) }));
 jest.mock("@/components/Screen", () => ({ Screen: "View" }));
 jest.mock("@/components/ThemedFontAwesome6", () => () => null);
 jest.mock("@/components/RecipeCover", () => ({ RecipeCover: () => null }));
@@ -138,7 +139,9 @@ test("a rejected check shows a visible conflict and keeps the server selection",
 });
 
 test("foreground recovery reads new stock and prep progress without repeating an offline check", async () => {
-  const listener = jest.spyOn(AppState, "addEventListener");
+  // jest-expo already mocks this method. Restoring that mock drops its subscription implementation.
+  const alreadyMocked = jest.isMockFunction(AppState.addEventListener);
+  const listener = jest.spyOn(AppState, "addEventListener").mockClear();
   const row = { id: "q", recipeId: 10, title: "双茄", status: "waiting", recipeAvailable: true, version: 1,
     ingredients: [{ name: "番茄", amount: "120g" }], preparedIngredientNames: [] };
   mockList.mockResolvedValue([row]);
@@ -157,5 +160,24 @@ test("foreground recovery reads new stock and prep progress without repeating an
     expect(mockInventory).toHaveBeenLastCalledWith(mockFetch, true);
     expect(mockList).toHaveBeenLastCalledWith(mockFetch, false, { cache: "no-store" });
     expect(mockUpdate).toHaveBeenCalledTimes(1);
-  } finally { act(() => tree.unmount()); listener.mockRestore(); }
+  } finally {
+    act(() => tree.unmount());
+    if (alreadyMocked) listener.mockClear();
+    else listener.mockRestore();
+  }
+});
+
+test("empty queue opens recipes even when the journal previously showed records", async () => {
+  mockList.mockResolvedValueOnce([]);
+  mockInventory.mockResolvedValueOnce([]);
+  let tree!: renderer.ReactTestRenderer;
+  await act(async () => { tree = renderer.create(<CookingQueueScreen />); });
+  try {
+    const find = tree.root.findAllByType(TouchableOpacity)
+      .find(node => node.findAllByType(Text).some(t => t.props.children === "去找菜谱"))!;
+    act(() => find.props.onPress());
+    expect(mockReplace).toHaveBeenCalledWith("/recipes", { section: "recipes" });
+  } finally {
+    act(() => tree.unmount());
+  }
 });

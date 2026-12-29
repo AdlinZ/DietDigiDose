@@ -43,3 +43,23 @@ test("an older entry can open the journal directly on diet records", () => {
   expect(mockSetParams).toHaveBeenCalledWith({}, ["section", "view_date", "view_record_id"]);
   act(() => tree.unmount());
 });
+
+test("a queue request switches a mounted journal to recipes and survives clearing the route", () => {
+  mockSection = "records";
+  let tree!: renderer.ReactTestRenderer;
+  act(() => { tree = renderer.create(<FoodJournal />); });
+  try {
+    const active = () => tree.root.findByType(SectionTabs).props.active;
+    expect(active()).toBe("records");
+    mockSection = "recipes";
+    act(() => tree.update(<FoodJournal />));
+    expect(active()).toBe("recipes");
+    mockSection = undefined;
+    act(() => tree.update(<FoodJournal />));
+    expect(active()).toBe("recipes");
+    act(() => tree.root.findByType(SectionTabs).props.onSelect("stats"));
+    expect(active()).toBe("stats");
+  } finally {
+    act(() => tree.unmount());
+  }
+});

@@ -2,7 +2,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { getUserStorageKey, isPrivateStorageCurrent, removeUserPrivateStorage, writeUserPrivateStorage } from "@/utils/userStorage";
 
 export type CookingRecommendationStart = { requestId: string; scoringVersion: string; key: string };
-export type CookingProgress = { step: number; completed: number[]; recommendationStart?: CookingRecommendationStart };
+export type CookingProgress = { step: number; completed: number[]; recommendationStart?: CookingRecommendationStart; checkedIngredientKeys?: string[]; producedServings?: number };
 
 export function readCookingRecommendationStart(value: unknown): CookingRecommendationStart | undefined {
   if (!value || typeof value !== "object") return undefined;
@@ -30,10 +30,24 @@ export async function readCookingProgress(task: string, userId: number, generati
       typeof index === "number" && Number.isInteger(index) && index >= 0 && index < steps.length;
     if (record?.version !== 1 || record.signature !== JSON.stringify(steps) || !validIndex(record.step)) return emptyCookingProgress();
     return { step: record.step as number, completed: Array.isArray(record.completed) ? [...new Set<number>(record.completed.filter(validIndex))] : [],
-      recommendationStart: readCookingRecommendationStart(record.recommendationStart) };
+      recommendationStart: readCookingRecommendationStart(record.recommendationStart),
+      ...(Array.isArray(record.checkedIngredientKeys) ? { checkedIngredientKeys: record.checkedIngredientKeys.filter((key: unknown) => typeof key === "string").slice(0,200) } : {}),
+      ...(typeof record.producedServings === "number" && Number.isFinite(record.producedServings) && record.producedServings > 0 ? { producedServings: record.producedServings } : {}) };
   } catch {
     return emptyCookingProgress();
   }
+}
+
+export async function readDirectCookingForRecipe(recipeId: number, userId: number, generation: number, steps: string[]): Promise<DirectCookingResume | null> {
+  const key = getUserStorageKey(base(`recipe:${recipeId}`), userId);
+  if (!key || !isPrivateStorageCurrent(userId, generation)) return null;
+  await pending.get(key)?.catch(() => undefined);
+  const raw = await AsyncStorage.getItem(key);
+  if (!raw || !isPrivateStorageCurrent(userId, generation)) return null;
+  try { const row = JSON.parse(raw);
+    if (row.version !== 1 || row.signature !== JSON.stringify(steps) || !Number.isInteger(row.step) || row.step < 0 || row.step >= steps.length || typeof row.title !== "string") return null;
+    return { recipeId, title: row.title, step: row.step, total: steps.length };
+  } catch { return null; }
 }
 
 // The home card is independent of recommendation results. Only inspect keys owned by
@@ -88,7 +102,9 @@ export function persistCookingProgress(task: string, userId: number, generation:
           if (saved?.version !== 1 || saved.signature !== signature) return false;
           if (Number.isInteger(saved.step) && saved.step >= 0 && saved.step < steps.length && Array.isArray(saved.completed)) {
             next = { step: saved.step, completed: saved.completed,
-              recommendationStart: readCookingRecommendationStart(saved.recommendationStart) ?? progress.recommendationStart };
+              recommendationStart: readCookingRecommendationStart(saved.recommendationStart) ?? progress.recommendationStart,
+              ...(Array.isArray(saved.checkedIngredientKeys) ? { checkedIngredientKeys: saved.checkedIngredientKeys } : progress.checkedIngredientKeys ? { checkedIngredientKeys: progress.checkedIngredientKeys } : {}),
+              ...(typeof saved.producedServings === "number" ? { producedServings: saved.producedServings } : progress.producedServings ? { producedServings: progress.producedServings } : {}) };
           }
         } catch { return false; }
       }

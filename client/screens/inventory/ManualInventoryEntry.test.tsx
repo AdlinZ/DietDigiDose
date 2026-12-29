@@ -5,6 +5,10 @@ const mockGet = jest.fn(); const mockWrite = jest.fn(); const mockRemove = jest.
 let mockUser: { id: number } | null = { id: 1 };
 let mockGeneration = 0;
 let mockForm: Record<string, any>;
+let mockCatalog: Record<string, any>;let mockWheel: Record<string, any>;
+jest.mock("@/components/ThemedFontAwesome6",()=>()=>null);
+jest.mock("./IntakeCatalog",()=>({IntakeCatalog:(props:Record<string,any>)=>{mockCatalog=props;return null;}}));
+jest.mock("./QuantityWheel",()=>({QuantityWheel:(props:Record<string,any>)=>{mockWheel=props;return null;}}));
 const mockStorage = new Map<string, string>();
 jest.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 jest.mock("@react-native-async-storage/async-storage", () => ({ getItem: (...args: unknown[]) => mockGet(...args) }));
@@ -158,4 +162,19 @@ test("an unused blank row never writes, but a nameless partly filled row blocks 
   expect(mockSave.mock.calls[0][0].items).toHaveLength(1);
   expect(mockSave.mock.calls[0][0].items[0].food_name).toBe("番茄");
   act(() => tree.unmount());
+});
+
+test("catalog mode chooses real rows, edits counts in a shared draft and saves once", async ()=>{
+  let tree!:renderer.ReactTestRenderer;
+  await act(async ()=>{tree=renderer.create(<ManualInventoryEntry {...props} catalogMode/>);});
+  const pick={key:"鸡蛋",name:"鸡蛋",category:"乳制品",storage:"冷藏",unit:"个"};
+  await act(async ()=>{mockCatalog.onPick(pick);mockCatalog.onPick(pick);mockCatalog.onPick({key:"鸡胸肉",name:"鸡胸肉",category:"肉食",storage:"冷藏",unit:"克"});mockCatalog.onReview();});
+  const press=(label:string)=>{const node=tree.root.findAll(x=>x.props.accessibilityLabel===label&&typeof x.props.onPress==="function")[0];expect(node).toBeDefined();act(()=>node.props.onPress());};
+  press("修改鸡胸肉数量");expect(mockWheel.value).toBe("");
+  await act(async ()=>{mockWheel.onSave("680.25克");});
+  mockSave.mockRejectedValueOnce(new Error("网络中断"));
+  await act(async ()=>press("确认添加 2 项"));
+  const saved=mockSave.mock.calls[0][0];expect(saved.items).toMatchObject([{food_name:"鸡蛋",quantity_value:2},{food_name:"鸡胸肉",quantity_value:680.25,quantity_unit:"g"}]);act(()=>tree.unmount());
+  await act(async ()=>{tree=renderer.create(<ManualInventoryEntry {...props} catalogMode/>);});
+  await act(async ()=>press("确认添加 2 项"));expect(mockSave.mock.calls[1][0]).toEqual(saved);expect(mockDone).toHaveBeenCalledTimes(1);act(()=>tree.unmount());
 });

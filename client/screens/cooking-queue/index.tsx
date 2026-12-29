@@ -446,7 +446,7 @@ export default function CookingQueueScreen() {
           <View className="h-16 w-16 items-center justify-center rounded-[24px] bg-brand-soft"><FontAwesome6 name="list-check" size={24} colorClassName="accent-brand" /></View>
           <Text className="mt-5 text-lg font-black text-ink">队列还是空的</Text>
           <Text className="mt-2 text-center text-sm leading-6 text-copy-muted">在菜谱详情页加入想做的菜，之后可统一补齐食材、设置提醒并开始烹饪。</Text>
-          <TouchableOpacity onPress={() => router.replace("/")} className="mt-6 rounded-2xl bg-brand-fill px-6 py-3"><Text className="font-bold text-white">去找菜谱</Text></TouchableOpacity>
+          <TouchableOpacity onPress={() => router.replace("/recipes", { section: "recipes" })} className="mt-6 rounded-2xl bg-brand-fill px-6 py-3"><Text className="font-bold text-white">去找菜谱</Text></TouchableOpacity>
         </View>
       ) : (
         <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: 16, paddingBottom: 44 }}>

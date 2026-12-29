@@ -38,6 +38,10 @@ jest.mock("expo-image-picker", () => ({ MediaTypeOptions: { Images: "images" }, 
 
 jest.mock("./TodayWaterCard", () => ({ __esModule: true, default: ({date}: {date: string}) => "WATER_DAY_" + date }));
 jest.mock("./RecordHistoryTotals", () => ({ __esModule: true, default: () => null }));
+jest.mock("@/screens/inventory", () => ({ RecipeLibraryScreen: () => null }));
+jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
+import JournalRoute from "@/app/(tabs)/recipes";
+
 import DietRecordScreen from "./index";
 
 function deferred<T>() {
@@ -208,11 +212,13 @@ test("a save finishing on another date only refreshes week counts and keeps a ne
   mockCreate.mockReturnValue(save.promise);
   const tree = await renderScreen();
   await act(async () => { press(tree, "记录一餐"); });
+  await act(async () => { press(tree, "餐别、营养及其他详情"); });
   await act(async () => { press(tree, "水煮蛋"); });
   await act(async () => { press(tree, "保存这餐"); });
   expect(mockCreate.mock.calls[0][1]).toMatchObject({ recorded_at: "2026-09-20", food_name: "水煮蛋" });
   await act(async () => { press(tree, "关闭记餐弹层"); press(tree, "周六 19日"); });
   await act(async () => { press(tree, "记录一餐"); });
+  await act(async () => { press(tree, "餐别、营养及其他详情"); });
   await act(async () => { press(tree, "全麦面包"); });
   const calls = mockList.mock.calls.length;
   await act(async () => { save.resolve(record("旧日期已保存")); });
@@ -225,6 +231,7 @@ test("a save finishing on another date only refreshes week counts and keeps a ne
 test("an old delete confirmation cannot start a request after an account switch", async () => {
   mockList.mockResolvedValue([record("待删除餐食")]);
   const tree = await renderScreen();
+  await act(async () => { press(tree, "编辑待删除餐食"); });
   await act(async () => { press(tree, "删除待删除餐食"); });
   const confirm = jest.mocked(Alert.alert).mock.calls.at(-1)![2]!.find(button => button.text === "删除")!.onPress!;
   mockUser = { id: 2 };
@@ -240,6 +247,7 @@ test("a deletion finishing on another date refreshes week counts without changin
   mockRemove.mockReturnValue(removal.promise);
   mockList.mockResolvedValue([record("删除中的餐食")]);
   const tree = await renderScreen();
+  await act(async () => { press(tree, "编辑删除中的餐食"); });
   await act(async () => { press(tree, "删除删除中的餐食"); });
   const confirm = jest.mocked(Alert.alert).mock.calls.at(-1)![2]!.find(button => button.text === "删除")!.onPress!;
   await act(async () => { confirm(); });
@@ -260,11 +268,13 @@ test.each(["save", "delete"])("a completed %s refreshes its date after leaving a
   const tree = await renderScreen();
   if (action === "save") {
     await act(async () => { press(tree, "记录一餐"); });
-    await act(async () => { press(tree, "水煮蛋"); });
+    await act(async () => { press(tree, "餐别、营养及其他详情"); });
+  await act(async () => { press(tree, "水煮蛋"); });
     await act(async () => { press(tree, "保存这餐"); });
     await act(async () => { press(tree, "关闭记餐弹层"); });
   } else {
-    await act(async () => { press(tree, "删除变更前餐食"); });
+    await act(async () => { press(tree, "编辑变更前餐食"); });
+  await act(async () => { press(tree, "删除变更前餐食"); });
     const confirm = jest.mocked(Alert.alert).mock.calls.at(-1)![2]!.find(button => button.text === "删除")!.onPress!;
     await act(async () => { confirm(); });
   }
@@ -289,6 +299,7 @@ test("a late photo recognition cannot overwrite a newly opened meal form", async
   await act(async () => { press(tree, "拍照识别第一餐"); });
   await act(async () => { press(tree, "关闭记餐弹层"); });
   await act(async () => { press(tree, "记录一餐"); });
+  await act(async () => { press(tree, "餐别、营养及其他详情"); });
   await act(async () => { press(tree, "水煮蛋"); });
   await act(async () => { vision.resolve({ data: { foodName: "旧照片餐食" }, run: { id: "old", status: "completed" } }); });
   expect(mockWait).not.toHaveBeenCalled();
@@ -314,6 +325,7 @@ test("photo nutrition replaces a preset with actual zero, decimals and unknown v
   mockWait.mockResolvedValue({ id: "photo", status: "completed" });
   const tree = await renderScreen();
   await act(async () => { press(tree, "记录一餐"); });
+  await act(async () => { press(tree, "餐别、营养及其他详情"); });
   await act(async () => { press(tree, "水煮蛋"); });
   await act(async () => { press(tree, "AI 智能拍照识菜"); });
   await act(async () => { press(tree, "保存这餐"); });
@@ -390,6 +402,7 @@ test("linked intake offers a portion correction, not a manual overwrite", async 
   await act(async () => { press(tree, "保存修改"); });
   expect(mockCorrect).toHaveBeenCalledWith(mockAuthFetch, 1, 0.5, 1);
   expect(mockUpdate).not.toHaveBeenCalled();
+  await act(async () => { press(tree, "更正份量关联餐"); });
   expect(tree.root.findAllByProps({ accessibilityLabel: "删除关联餐" }).length).toBeGreaterThan(0);
   act(() => tree.unmount());
 });
@@ -403,11 +416,13 @@ test("web deletion presents explicit cancel and delete choices", async () => {
   try {
     mockList.mockResolvedValue([record("网页验收餐")]);
     tree = await renderScreen();
-    await act(async () => { press(tree!, "删除网页验收餐"); });
+    await act(async () => { press(tree!, "编辑网页验收餐"); });
+  await act(async () => { press(tree!, "删除网页验收餐"); });
     expect(output(tree)).toContain("确认删除");
     await act(async () => { press(tree!, "取消"); });
     expect(mockRemove).not.toHaveBeenCalled();
-    await act(async () => { press(tree!, "删除网页验收餐"); });
+    await act(async () => { press(tree!, "编辑网页验收餐"); });
+  await act(async () => { press(tree!, "删除网页验收餐"); });
     await act(async () => { press(tree!, "删除"); });
     expect(mockRemove).toHaveBeenCalledTimes(1);
     expect(mockRemove).toHaveBeenCalledWith(mockAuthFetch, 1, undefined);
@@ -468,4 +483,125 @@ test("journal statistics owns water and trends; record editing remains on record
     expect(output(tree)).not.toContain("WATER_DAY_");
     expect(mockCreate).not.toHaveBeenCalled();
   } finally { act(() => tree.unmount()); }
+});
+test("create form defaults to dish, amount and time; optional values remain hidden until disclosed", async () => {
+  const tree = await renderScreen();
+  try {
+    await act(async () => { press(tree, "记录一餐"); });
+    const fields = () => tree.root.findAllByType(TextInput).map(node => node.props.accessibilityLabel);
+    expect(fields()).toEqual(["食物名称","份量","进食时间"]);
+    await act(async () => { press(tree, "餐别、营养及其他详情"); });
+    expect(fields()).toEqual(expect.arrayContaining(["餐别","卡路里","蛋白质","碳水化合物","脂肪"]));
+    const calories=tree.root.findAllByType(TextInput).find(node=>node.props.accessibilityLabel==="卡路里")!;
+    act(()=>calories.props.onChangeText("0"));
+    await act(async()=>{press(tree,"餐别、营养及其他详情");});
+    const name=tree.root.findAllByType(TextInput).find(node=>node.props.accessibilityLabel==="食物名称")!;
+    act(()=>name.props.onChangeText("牛肉面"));
+    await act(async()=>{press(tree,"保存这餐");});
+    expect(mockCreate).toHaveBeenCalledWith(mockAuthFetch,expect.objectContaining({food_name:"牛肉面",calories:0,protein:null,carbs:null,fat:null,recorded_at:"2026-09-20"}));
+  }finally { act(()=>tree.unmount());}
+});
+test.each([null,"12:00"])("editing an existing time %s preserves the original time without guessing",async recordedTime=>{
+  const original={...record("老记录"),recorded_time:recordedTime,calories:null,protein:null,carbs:null,fat:null};
+  mockList.mockResolvedValue([original]);
+  mockUpdate.mockResolvedValue(original);
+  const tree=await renderScreen();
+  try{
+    await act(async()=>{press(tree,"编辑老记录");});
+    const time=tree.root.findAllByType(TextInput).find(n=>n.props.accessibilityLabel==="进食时间")!;
+    expect(time.props.value).toBe(recordedTime??"");
+    const amount=tree.root.findAllByType(TextInput).find(n=>n.props.accessibilityLabel==="份量")!;
+    act(()=>amount.props.onChangeText("2份"));
+    await act(async()=>press(tree,"保存修改"));
+    expect(mockUpdate).toHaveBeenCalledWith(mockAuthFetch,original.id,expect.objectContaining({amount:"2份",recorded_time:recordedTime,calories:null,protein:null}));
+    expect(mockCreate).not.toHaveBeenCalled();
+  }finally{act(()=>tree.unmount());}
+});
+test("quick add route always targets today even if the diary has selected yesterday",async()=>{
+  mockList.mockResolvedValue([]);
+  const tree=await renderScreen();
+  try{
+    await act(async()=>press(tree,"周六 19日"));
+    mockParams={action:"add"};
+    await act(async()=>tree.update(<DietRecordScreen/>));
+    expect(output(tree)).toContain("记入今天");
+    const name=tree.root.findAllByType(TextInput).find(n=>n.props.accessibilityLabel==="食物名称")!;
+    act(()=>name.props.onChangeText("牛肉面"));
+    await act(async()=>press(tree,"保存这餐"));
+    expect(mockCreate).toHaveBeenCalledWith(mockAuthFetch,expect.objectContaining({recorded_at:"2026-09-20",food_name:"牛肉面",calories:null}));
+  }finally{act(()=>tree.unmount());}
+});
+test("failed daily read remains distinct from empty, and retry restores records",async()=>{
+  mockList.mockRejectedValue(new Error("isolated offline"));
+  const tree=await renderScreen();
+  try{
+    expect(output(tree)).toContain("未能读取当日食记");
+    expect(output(tree)).not.toContain("还没有饮食记录");
+    mockList.mockResolvedValue([record("恢复后的记录")]);
+    await act(async()=>press(tree,"重新加载"));
+    expect(output(tree)).toContain("恢复后的记录");
+  }finally{act(()=>tree.unmount());}
+});
+
+test("web journal correction shows invalid input and network failures, then retries the same half serving", async () => {
+  const os = Platform.OS;
+  const originalWindow = globalThis.window;
+  Object.defineProperty(globalThis, "window", { value: { addEventListener: jest.fn(), removeEventListener: jest.fn() }, configurable: true });
+  Object.defineProperty(Platform, "OS", { value: "web", configurable: true });
+  let tree!: renderer.ReactTestRenderer;
+  try {
+    const linked = { ...record("待吃餐测试"), prepared_meal_id: "meal", recorded_time: null, calories: null, protein: null, carbs: null, fat: null };
+    mockList.mockResolvedValue([linked]);
+    mockCorrect.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({ ...linked, amount: "0.5份" });
+    await act(async () => { tree = renderer.create(<JournalRoute />); });
+    await act(async () => { press(tree, "饮食记录"); });
+    expect(output(tree)).toContain("时间未记");
+    expect(output(tree)).toContain("未记录营养");
+    await act(async () => { press(tree, "更正份量待吃餐测试"); });
+    const field = () => tree.root.findByType(TextInput);
+    act(() => field().props.onChangeText("0"));
+    await act(async () => { press(tree, "保存修改"); });
+    expect(mockCorrect).not.toHaveBeenCalled();
+    expect(output(tree)).toContain("份量无效");
+    act(() => press(tree, "确定"));
+    act(() => field().props.onChangeText("0.5"));
+    await act(async () => { press(tree, "保存修改"); });
+    expect(output(tree)).toContain("未能更正食用份量");
+    act(() => press(tree, "确定"));
+    expect(field().props.value).toBe("0.5");
+    mockList.mockResolvedValue([{ ...linked, amount: "0.5份" }]);
+    await act(async () => { press(tree, "保存修改"); });
+    expect(mockCorrect.mock.calls).toEqual([[mockAuthFetch, 1, 0.5, 1], [mockAuthFetch, 1, 0.5, 1]]);
+    expect(output(tree)).toContain("0.5份");
+    expect(mockCreate).not.toHaveBeenCalled();
+    expect(mockUpdate).not.toHaveBeenCalled();
+  } finally {
+    if (tree) act(() => tree.unmount());
+    Object.defineProperty(Platform, "OS", { value: os, configurable: true });
+    Object.defineProperty(globalThis, "window", { value: originalWindow, configurable: true });
+  }
+});
+
+test.each([
+  ["仅删除摄入", "delete_intake"],
+  ["撤销误记食用", "undo_eating"],
+])("journal deletion routes %s to the explicit linked-meal operation", async (choice, mode) => {
+  mockParams = { section: "records" };
+  mockList.mockResolvedValue([{ ...record("半份餐"), prepared_meal_id: "meal", amount: "0.5份" }]);
+  let tree!: renderer.ReactTestRenderer;
+  try {
+    await act(async () => { tree = renderer.create(<JournalRoute />); });
+    await act(async () => { press(tree, "操作半份餐"); });
+    await act(async () => { press(tree, "删除半份餐"); });
+    expect(mockRemove).not.toHaveBeenCalled();
+    const options = jest.mocked(Alert.alert).mock.calls.at(-1)![2]!;
+    const confirm = options.find(button => button.text === choice)!.onPress!;
+    mockList.mockResolvedValue([]);
+    await act(async () => { confirm(); });
+    expect(mockRemove).toHaveBeenCalledTimes(1);
+    expect(mockRemove).toHaveBeenCalledWith(mockAuthFetch, 1, mode);
+    expect(output(tree)).not.toContain("操作半份餐");
+  } finally {
+    if (tree) act(() => tree.unmount());
+  }
 });

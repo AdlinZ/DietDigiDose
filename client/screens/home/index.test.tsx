@@ -311,3 +311,40 @@ test("home prioritizes expiring names but hides stale stock on failure", async (
     mockFailures = [];
   }
 });
+
+test("editorial kitchen has a direct food assistant entry and a real stock preview", async () => {
+  mockInventory.push({ id: 21, food_name: "青菜", quantity: "200g", storage_location: "冷藏" });
+  let tree!: renderer.ReactTestRenderer;
+  try {
+    await act(async () => { tree = renderer.create(<HomeScreen />); });
+    const assistant = tree.root.findByProps({ accessibilityRole: "button", accessibilityLabel: "打开食语" });
+    act(() => assistant.props.onPress());
+    expect(mockPush).toHaveBeenLastCalledWith("/shiyu");
+    expect(tree.root.findAllByType(Text).map(node => React.Children.toArray(node.props.children).join(""))).toEqual(expect.arrayContaining(["青菜", "200g · 冷藏"]));
+    mockFailures = ["库存"];
+    await act(async () => { tree.update(<HomeScreen />); });
+    expect(tree.root.findAllByType(Text).map(node => node.props.children)).not.toContain("青菜");
+  } finally {
+    if (tree) act(() => tree.unmount());
+    mockInventory.length = 0;
+    mockFailures = [];
+  }
+});
+test("home counts only available batches after cooking uses up the last ingredient", async () => {
+  const egg = { id: 22, food_name: "鸡蛋", quantity: "2个", storage_location: "冷藏", is_available: true };
+  mockInventory.push(egg, { ...egg, id: 23, quantity: "0个", is_available: false });
+  let tree!: renderer.ReactTestRenderer;
+  const labels = () => tree.root.findAllByType(Text).map(t => React.Children.toArray(t.props.children).join(""));
+  try {
+    await act(async () => { tree = renderer.create(<HomeScreen />); });
+    expect(labels()).toEqual(expect.arrayContaining(["1 样食材", "冷藏 1", "鸡蛋"]));
+    mockInventory[0] = { ...egg, quantity: "0个", is_available: false };
+    await act(async () => { tree.update(<HomeScreen />); });
+    expect(labels()).toContain("还没有食材");
+    expect(labels()).not.toContain("鸡蛋");
+    expect(labels().some(value => /^冷藏 |样食材$/.test(value))).toBe(false);
+  } finally {
+    if (tree) act(() => tree.unmount());
+    mockInventory.length = 0;
+  }
+});

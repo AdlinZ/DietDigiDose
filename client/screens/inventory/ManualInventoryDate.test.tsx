@@ -17,6 +17,8 @@ jest.mock("expo-crypto", () => ({ randomUUID: () => "00000000-0000-4000-8000-000
 jest.mock("@/hooks/useAppThemeColors", () => ({ useAppThemeColors: () => ({}) }));
 jest.mock("@/contexts/ThemeContext", () => ({ useThemePreference: () => ({ resolvedTheme: "light" }) }));
 jest.mock("@/components/ThemedFontAwesome6", () => () => null);
+jest.mock("./IntakeCatalog",()=>({IntakeCatalog:()=>null}));
+jest.mock("./QuantityWheel",()=>({QuantityWheel:()=>null}));
 jest.mock("@react-native-community/datetimepicker", () => () => null);
 afterEach(() => { jest.restoreAllMocks(); mockStorage.clear(); });
 

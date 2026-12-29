@@ -1,4 +1,4 @@
-import { KitchenCardStamp } from "./KitchenCardStamp";
+
 import { Text, TouchableOpacity, View, useWindowDimensions } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useAppThemeColors } from "@/hooks/useAppThemeColors";
@@ -28,8 +28,8 @@ export function KitchenResumeSection({ entries }: { entries: ResumeEntry[] }) {
   const stacked = width < 350 || fontScale > 1.25;
   if (!entries.length) return null;
   return (
-    <View className="overflow-hidden rounded-[22px] border border-line bg-surface">
-      <View className="flex-row items-center gap-2 bg-kitchen-sage px-4 py-3">
+    <View className="overflow-hidden rounded-[22px] border border-line bg-kitchen-paper">
+      <View className="flex-row items-center gap-2 px-4 pt-3 pb-1">
         <Ionicons name="flame-outline" size={17} color={colors["brand-strong"]} />
         <Text accessibilityRole="header" className="flex-1 text-sm font-bold text-brand-strong">正在做饭</Text>
         {entries.length > 1 && <Text className="text-sm text-brand-strong">{entries.length} 道在做</Text>}
@@ -44,14 +44,19 @@ export function KitchenResumeSection({ entries }: { entries: ResumeEntry[] }) {
               recipeId: entry.recipeId, queueItemId: entry.item.id, queueVersion: entry.item.version, fromQueue: true,
             } : { recipeId: entry.recipeId })}
             className={["min-h-12 gap-3 overflow-hidden px-4 py-3.5", stacked ? "items-start" : "flex-row items-center", index > 0 ? "border-t border-line" : ""].join(" ")}>
-            {index === 0 && <KitchenCardStamp glyph="烹" />}
+
             <View className={stacked ? "w-full" : "min-w-0 flex-1"}>
               <Text style={index === 0 ? songti : undefined} className={index === 0 ? "text-2xl font-black text-ink" : "text-lg font-bold text-ink"}>{title}</Text>
               <Text className="mt-1 text-sm text-copy-muted">{detail}</Text>
+              {entry.kind === "local" && entry.progress.total > 0 && (
+                <View className="mt-2 h-1.5 overflow-hidden rounded-full bg-line">
+                  <View className="h-full rounded-full bg-brand" style={{ width: `${Math.min(100, Math.max(0, entry.progress.step / entry.progress.total * 100))}%` }} />
+                </View>
+              )}
             </View>
-            <View className="flex-row items-center gap-1.5 rounded-full bg-kitchen-sage px-3 py-2">
-              <Text className="text-sm font-bold text-brand-strong">继续做饭</Text>
-              <Ionicons name="arrow-forward" size={15} color={colors["brand-strong"]} />
+            <View className="flex-row items-center gap-1.5 min-h-11 rounded-xl bg-brand-fill px-3 py-2">
+              <Text className="text-sm font-bold text-on-brand">继续做饭</Text>
+              <Ionicons name="arrow-forward" size={15} color={colors["on-brand"]} />
             </View>
           </TouchableOpacity>
         );

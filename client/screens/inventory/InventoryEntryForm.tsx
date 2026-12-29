@@ -92,7 +92,7 @@ export function InventoryEntryForm({
           <View className={compact ? "py-1" : "rounded-[24px] border border-line bg-surface p-4 shadow-xs"}>
             <View className="mb-2 flex-row items-center justify-between">
               <Text className={compact ? "text-sm font-semibold text-ink" : "text-xs font-black text-ink"}>食材名称{!compact && <Text className="text-critical"> *</Text>}</Text>
-              {!compact && <Text className="text-[10px] text-copy-muted">输入后自动推荐分类和保质期</Text>}
+              {!compact && <Text className="text-[10px] text-copy-muted">{editingItem ? "仅保存实际修改的信息" : "输入后自动推荐分类和保质期"}</Text>}
             </View>
             <View className={compact ? "flex-row items-center rounded-xl border border-line bg-surface px-4" : "flex-row items-center rounded-2xl border border-line bg-canvas px-4"}>
               {!compact && <View className="mr-3 h-8 w-8 items-center justify-center rounded-xl bg-brand-soft"><FontAwesome6 name="leaf" size={12} colorClassName="accent-brand" /></View>}

@@ -51,3 +51,14 @@ test("same-render duplicate sends are serialized without blocking a switched acc
   releaseSecond();
   expect(gate.acquire("account-b:session-b")).not.toBeNull();
 });
+
+test("issue 228: a late same-second poll cannot reopen a completed task", () => {
+  const stamp = "2026-09-18 00:00:01";
+  const sameSecond = { ...message, agentRun: { ...message.agentRun!, run: { ...run, updatedAt: stamp } } };
+  const done = mergeTaskResponse(sameSecond, { mode: "agent", run: { ...run, updatedAt: stamp, status: "completed", reply: "饮水已记录。" }, events: [event(4)] });
+  const late = { mode: "agent" as const, run: { ...run, updatedAt: stamp, status: "awaiting_approval" as const }, events: [event(3)] };
+  expect(mergeTaskResponse(done, late)).toBe(done);
+  expect(done.text).toBe("饮水已记录。");
+  const failed = mergeTaskResponse(sameSecond, { mode: "agent", run: { ...run, updatedAt: stamp, status: "failed" } });
+  expect(mergeTaskResponse(failed, { mode: "agent", run: { ...run, updatedAt: stamp } }).agentRun?.run.status).toBe("running");
+});

@@ -13,6 +13,8 @@ function fakeRepository(overrides: Partial<DietRecordsRepository> = {}): DietRec
     listPreparedMeals: async () => [],
     applyMealEvent: async () => ({ repeated: false }),
     create: async (_userId, record) => ({ id: 1, ...record }),
+    correctPortion: async () => null,
+    update: async (_userId, id, record) => ({ id, ...record }),
     remove: async () => true,
     completeCooking: async (_userId, input) => ({
       diet_record: { id: 1, ...input.diet_record },
@@ -137,4 +139,30 @@ test("meal event identity ignores generated retry times but detects explicit req
   assert.throws(() => replayMealEvent(legacy, "meal", { ...retry, type: "discard" }), /操作编号/);
   assert.throws(() => replayMealEvent(legacy, "meal", { ...retry, servings: 1 }), /操作编号/);
   assert.throws(() => replayMealEvent(stored, "other", retry), /操作编号/);
+});
+
+
+test("manual updates are owner-scoped, retry in place, and cannot overwrite linked intake", async () => {
+  const db = new Database(":memory:");
+  try {
+    db.exec(`CREATE TABLE diet_records(id INTEGER PRIMARY KEY, user_id INTEGER, meal_type TEXT, food_name TEXT, amount TEXT,
+      calories REAL, protein REAL, carbs REAL, fat REAL, recorded_at TEXT, recorded_time TEXT, image_url TEXT);
+      CREATE TABLE prepared_meal_events(diet_record_id INTEGER, user_id INTEGER, prepared_meal_id TEXT);
+      CREATE TABLE household_meal_events(diet_record_id INTEGER, user_id INTEGER, meal_id TEXT);
+      INSERT INTO diet_records(id,user_id,food_name) VALUES(1,1,'旧名称'),(2,1,'个人待吃'),(3,1,'家庭餐');
+      INSERT INTO prepared_meal_events VALUES(2,1,'prep');
+      INSERT INTO household_meal_events VALUES(3,1,'family');`);
+    const service = new DietRecordsService(new SqliteDietRecordsRepository(db));
+    const change = { meal_type: "晚餐", food_name: "更正后", amount: "0.5份", recorded_at: "2026-12-18", recorded_time: null };
+    assert.equal(await service.update(2, 1, change), null);
+    const first = await service.update(1, 1, change);
+    assert.equal(first?.id, 1);
+    assert.equal(first?.recorded_time, null);
+    assert.deepEqual(await service.update(1, 1, change), first);
+    assert.equal((await service.list(1, "2026-12-18")).length, 1);
+    for (const id of [2, 3]) await assert.rejects(service.update(1, id, change), { code: "DIET_RECORD_LINKED" });
+    assert.deepEqual(db.prepare("SELECT food_name FROM diet_records ORDER BY id").all(), [{ food_name: "更正后" }, { food_name: "个人待吃" }, { food_name: "家庭餐" }]);
+  } finally {
+    db.close();
+  }
 });

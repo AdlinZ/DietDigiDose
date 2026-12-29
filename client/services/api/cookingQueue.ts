@@ -30,9 +30,10 @@ export type CookingQueueItem = {
 };
 
 export const cookingQueueApi = {
-  list: (apiFetch: ApiFetch, includeHistory = false) => requestJson<CookingQueueItem[]>(
+  list: (apiFetch: ApiFetch, includeHistory = false, options: Pick<RequestInit, "cache"> = {}) => requestJson<CookingQueueItem[]>(
     apiFetch,
     `/api/v1/cooking-queue${includeHistory ? "?includeHistory=true" : ""}`,
+    options,
   ),
   add: (apiFetch: ApiFetch, input: {
     interventionId?: string;

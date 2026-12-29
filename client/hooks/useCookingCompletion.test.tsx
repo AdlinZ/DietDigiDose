@@ -52,3 +52,66 @@ test("persistence failure prevents sending and account switch never restores ano
   expect(mockComplete).not.toHaveBeenCalled();
   act(() => tree.unmount());
 });
+
+test("two mounted cooking pages cannot race different production keys for one account", async () => {
+  let first!: renderer.ReactTestRenderer, second!: renderer.ReactTestRenderer;
+  await act(async () => { first = renderer.create(<Harness />); });
+  const previous = hook;
+  await act(async () => { second = renderer.create(<Harness />); });
+  mockComplete.mockResolvedValue({ repeated: false });
+  try {
+    await act(async () => {
+      await Promise.allSettled([previous.submit(async () => request),
+        hook.submit(async () => ({ ...request, idempotency_key: "cooking-other-204" }))]);
+    });
+    expect(mockComplete).toHaveBeenCalledTimes(1);
+  } finally { act(() => { first.unmount(); second.unmount(); }); }
+});
+
+test("a stale editor must show a newly discovered pending production before sending it", async () => {
+  let tree!: renderer.ReactTestRenderer;
+  await act(async () => { tree = renderer.create(<Harness />); });
+  mockStore.set("cooking-completion-pending:user:601", JSON.stringify(request));
+  try {
+    const build = jest.fn();
+    await act(async () => { await Promise.allSettled([hook.submit(build)]); });
+    expect(mockComplete).not.toHaveBeenCalled();
+    expect(build).not.toHaveBeenCalled();
+    expect(hook.pending).toEqual(request);
+    await act(async () => { await hook.submit(build); });
+    expect(mockComplete).toHaveBeenCalledWith(mockFetch, request);
+  } finally { act(() => tree.unmount()); }
+});
+
+test("a late cooking receipt does not clear another unconfirmed production", async () => {
+  const key = "cooking-completion-pending:user:601";
+  const newer = { ...request, idempotency_key: "cooking-newer-204" };
+  let tree!: renderer.ReactTestRenderer;
+  await act(async () => { tree = renderer.create(<Harness />); });
+  mockComplete.mockImplementationOnce(async () => {
+    mockStore.set(key, JSON.stringify(newer));
+    return { repeated: true };
+  });
+  try {
+    await act(async () => { await hook.submit(async () => request); });
+    expect(mockStore.get(key)).toBe(JSON.stringify(newer));
+    expect(hook.pending).toEqual(newer);
+  } finally { act(() => tree.unmount()); }
+});
+
+test("a pending production that appears during inventory preview is preserved", async () => {
+  let tree!: renderer.ReactTestRenderer;
+  await act(async () => { tree = renderer.create(<Harness />); });
+  const key = "cooking-completion-pending:user:601";
+  try {
+    await act(async () => {
+      await Promise.allSettled([hook.submit(async () => {
+        mockStore.set(key, JSON.stringify(request));
+        return { ...request, idempotency_key: "cooking-later-204" };
+      })]);
+    });
+    expect(mockComplete).not.toHaveBeenCalled();
+    expect(mockStore.get(key)).toBe(JSON.stringify(request));
+    expect(hook.pending).toEqual(request);
+  } finally { act(() => tree.unmount()); }
+});

@@ -131,19 +131,21 @@ export function useSafeRouter() {
   const router = useExpoRouter();
   const rawParams = useExpoParams<Record<string, string | string[]>>();
 
-  const setParams = (params: Record<string, unknown>) => {
-    const shouldClearAll = Object.keys(params).length === 0;
+  const setParams = (params: Record<string, unknown>, clearRaw: readonly string[] = []) => {
+    const shouldClearAll = Object.keys(params).length === 0 && clearRaw.length === 0;
     const currentParams = getCurrentParams(rawParams);
     const mergedParams = shouldClearAll ? {} : { ...currentParams, ...params };
+    for (const key of clearRaw) delete mergedParams[key];
     const cleanedMergedParams = sanitizeParams(mergedParams as Record<string, unknown>);
+    const clearedRawParams = Object.fromEntries(clearRaw.filter(key => key !== PAYLOAD_KEY && rawParams[key] !== undefined).map(key => [key, undefined]));
     const encodedPayload = serializeParams(cleanedMergedParams);
     if (!encodedPayload) {
       // Expo Router merges params. An empty object leaves the previous payload in
       // place, so explicitly remove our single encoded query parameter.
-      router.setParams({ [PAYLOAD_KEY]: undefined });
+      router.setParams({ ...clearedRawParams, [PAYLOAD_KEY]: undefined });
       return;
     }
-    router.setParams({ [PAYLOAD_KEY]: encodedPayload });
+    router.setParams({ ...clearedRawParams, [PAYLOAD_KEY]: encodedPayload });
   };
 
   return {

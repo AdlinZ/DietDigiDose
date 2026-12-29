@@ -19,20 +19,20 @@ type Review = z.infer<typeof schema>;
 const empty: Review = { foods: [], batchKey: "", source: "image", jobId: null, pending: null };
 const parse = (value: unknown) => schema.parse(value);
 
-export function useRecognitionReview(onRestore?: (value: Review) => void) {
+export function useRecognitionReview(onRestore?: (value: Review) => void, enabled = true) {
   const { user } = useAuth();
   const restoredOwner = useRef<string | null>(null);
   const restoredCallback = useRef(onRestore);
   useLayoutEffect(() => { restoredCallback.current = onRestore; });
-  const draft = useUserDraft("@inventory_recognition_review_v1", empty, parse);
+  const draft = useUserDraft("@inventory_recognition_review_v1", empty, parse, enabled);
   const current = useRef(draft.value);
   useLayoutEffect(() => { current.current = draft.value; }, [draft.value]);
   useEffect(() => {
     const scope = `${user?.id ?? "guest"}`;
-    if (!draft.ready || restoredOwner.current === scope) return;
+    if (!enabled || !draft.ready || restoredOwner.current === scope) return;
     restoredOwner.current = scope;
     restoredCallback.current?.(draft.value);
-  }, [user?.id, draft.ready, draft.value]);
+  }, [enabled, user?.id, draft.ready, draft.value]);
   const update = (patch: Partial<Review>) => {
     if (!draft.ready) throw new Error("正在恢复上次确认，请稍后重试");
     if (current.current.pending && !Object.prototype.hasOwnProperty.call(patch, "pending")) throw new Error("上次入库结果尚未确认，请先重试原请求");

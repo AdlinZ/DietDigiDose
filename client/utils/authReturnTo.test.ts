@@ -18,6 +18,9 @@ describe("login returnTo allowlist", () => {
       pathname: "/inventory",
       params: { action: "add" },
     });
+    expect(createAuthReturnTo("/journal", { ignored: true })).toEqual({ pathname: "/recipes", params: { section: "records" } });
+    expect(createAuthReturnTo("/prepared-meals", { action: "eat", servings: 1 }))
+      .toEqual({ pathname: "/prepared-meals" });
     expect(createAuthReturnTo("/cooking-queue", { ignored: "value" })).toEqual({
       pathname: "/cooking-queue",
     });
@@ -59,4 +62,35 @@ describe("login returnTo allowlist", () => {
     expect(createAuthReturnTo("/user-profile", { userId: 9, pendingAction: "follow" }))
       .toEqual({ pathname: "/user-profile", params: { userId: 9, pendingAction: "follow" } });
   });
+});
+
+test("community sign-in only preserves the supported following destination", () => {
+  expect(validateAuthReturnTo({pathname: "/community", params: {tab: "following", userId: 9}}))
+    .toEqual({pathname: "/community", params: {tab: "following"}});
+  expect(validateAuthReturnTo({pathname: "/community", params: {tab: "https://example.com"}}))
+    .toEqual({pathname: "/community"});
+});
+
+test("legacy recipe-library login return lands in the new recipe tab", () => {
+  expect(validateAuthReturnTo({ pathname: "/inventory", params: { segment: "recipes" } })).toEqual({ pathname: "/recipes" });
+  expect(validateAuthReturnTo({ pathname: "/recipes" })).toEqual({ pathname: "/recipes" });
+});
+
+
+test("returns to real food-journal sections, never external input", () => {
+  expect(validateAuthReturnTo({ pathname: "/recipes", params: { section: "records", next: "https://example.invalid" } }))
+    .toEqual({ pathname: "/recipes", params: { section: "records" } });
+  expect(validateAuthReturnTo({ pathname: "/recipes", params: { section: "other" } }))
+    .toEqual({ pathname: "/recipes" });
+});
+
+test("food journal statistics can resume after sign-in", () => {
+  expect(validateAuthReturnTo({ pathname: "/recipes", params: { section: "stats" } }))
+    .toEqual({ pathname: "/recipes", params: { section: "stats" } });
+});
+test("only the inventory route may resume its direct photo action after sign-in", () => {
+  expect(validateAuthReturnTo({ pathname: "/inventory", params: { action: "photo", other: "discard" } }))
+    .toEqual({ pathname: "/inventory", params: { action: "photo" } });
+  expect(validateAuthReturnTo({ pathname: "/diet-record", params: { action: "photo" } }))
+    .toEqual({ pathname: "/diet-record" });
 });

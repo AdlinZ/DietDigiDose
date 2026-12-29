@@ -5,7 +5,7 @@ import { validateBody } from "../../middleware/validate.js";
 import { positiveIntegerParam, uuidParam } from "../../middleware/validateParam.js";
 import { InventoryQuantityError } from "../../services/inventoryQuantity.js";
 import { sendError } from "../../utils/http.js";
-import { cookingCompletionSchema, dietRecordCreateSchema } from "../../validation/schemas.js";
+import { cookingCompletionSchema, dietRecordCreateSchema, dietRecordUpdateSchema, dietPortionCorrectionSchema } from "../../validation/schemas.js";
 import type { DietRecordsService } from "./service.js";
 import { DietRecordRequestError } from "./manualRequest.js";
 
@@ -42,6 +42,17 @@ export function createDietRecordsRouter(service: DietRecordsService) {
       if(error instanceof DietRecordRequestError) return sendError(res,error.status,error.message,error.code);
       return next(error);
     });
+  });
+  router.put("/:id/portion", validateBody(dietPortionCorrectionSchema), (req: AuthRequest, res: Response, next: NextFunction) => {
+    void service.correctPortion(req.userId!, Number(req.params.id), req.body)
+      .then(record => record ? res.json(record) : sendError(res, 404, "记录不存在", "DIET_RECORD_NOT_FOUND"))
+      .catch(error => handleInventoryError(error, res, next));
+  });
+
+  router.put("/:id", validateBody(dietRecordUpdateSchema), (req: AuthRequest, res: Response, next: NextFunction) => {
+    void service.update(req.userId!, Number(req.params.id), req.body)
+      .then(record => record ? res.json(record) : sendError(res, 404, "记录不存在", "DIET_RECORD_NOT_FOUND"))
+      .catch(error => handleInventoryError(error, res, next));
   });
   router.delete("/:id", (req: AuthRequest, res: Response, next: NextFunction) => {
     const mode = req.query.mode;

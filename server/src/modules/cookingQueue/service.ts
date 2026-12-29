@@ -1,3 +1,4 @@
+import { parseLegacyRecipeIngredient } from "../../utils/legacyRecipeIngredient.js";
 import { randomUUID } from "node:crypto";
 import { CookingQueueError } from "./errors.js";
 import type { CookingQueueRepository } from "./repository.js";
@@ -8,11 +9,24 @@ function parseJson<T>(value: unknown, fallback: T): T {
   try { return typeof value === "string" ? JSON.parse(value) as T : fallback; } catch { return fallback; }
 }
 
+// Legacy recipes store continuous text; queue consumers require a named object.
+function queueIngredients(value: unknown) {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (typeof item === "string") {
+      return item.trim() ? [parseLegacyRecipeIngredient(item)] : [];
+    }
+    if (!item || typeof item !== "object" || typeof item.name !== "string" || !item.name.trim()) return [];
+    return [{ ...item, name: item.name.trim(), amount: typeof item.amount === "string" ? item.amount.trim() : "" }];
+  });
+}
+
 export function formatQueueItem(row: QueueRow) {
   const snapshot = parseJson<Record<string, unknown>>(row.recipe_snapshot_json, {});
   const rawCookTime = Object.hasOwn(row, "current_cook_time") ? row.current_cook_time : snapshot.cookTime;
   const minutes = typeof rawCookTime === "number" || typeof rawCookTime === "string" && rawCookTime.trim() !== "" ? Number(rawCookTime) : NaN;
-  const currentIngredients = parseJson<unknown[]>(row.current_ingredients_json, []);
+  const currentIngredients = queueIngredients(parseJson<unknown>(row.current_ingredients_json, []));
+  const snapshotIngredients = queueIngredients(snapshot.ingredients);
   return {
     productionMeals: Array.isArray(snapshot.productionPlanItems) ? snapshot.productionPlanItems.map((target: { date: string; mealType: string; servings: number }) => ({ date: target.date, mealType: target.mealType, servings: target.servings })) : [],
     plannedServings: Number(snapshot.plannedServings) > 0 ? Number(snapshot.plannedServings) : null,
@@ -32,7 +46,7 @@ export function formatQueueItem(row: QueueRow) {
     cookTime: Number.isFinite(minutes) && minutes >= 0 ? minutes : null,
     calories: Number(row.current_calories ?? snapshot.calories ?? 0),
     difficulty: String(row.current_difficulty || snapshot.difficulty || "难度未知"),
-    ingredients: row.source_plan_item_id && Array.isArray(snapshot.ingredients) ? snapshot.ingredients : currentIngredients.length ? currentIngredients : Array.isArray(snapshot.ingredients) ? snapshot.ingredients : [],
+    ingredients: row.source_plan_item_id && Array.isArray(snapshot.ingredients) ? snapshotIngredients : currentIngredients.length ? currentIngredients : snapshotIngredients,
     preparedIngredientNames: parseJson<string[]>(row.prepared_ingredients_json, []),
     shoppingListSyncedAt: row.shopping_list_synced_at ? String(row.shopping_list_synced_at) : null,
     recipeAvailable: Boolean(row.current_title),

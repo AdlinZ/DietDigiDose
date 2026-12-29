@@ -17,6 +17,8 @@ jest.mock("expo-crypto", () => ({ randomUUID: () => "00000000-0000-4000-8000-000
 jest.mock("@/hooks/useAppThemeColors", () => ({ useAppThemeColors: () => ({}) }));
 jest.mock("@/contexts/ThemeContext", () => ({ useThemePreference: () => ({ resolvedTheme: "light" }) }));
 jest.mock("@/components/ThemedFontAwesome6", () => () => null);
+jest.mock("./IntakeCatalog",()=>({IntakeCatalog:()=>null}));
+jest.mock("./QuantityWheel",()=>({QuantityWheel:()=>null}));
 jest.mock("@react-native-community/datetimepicker", () => () => null);
 afterEach(() => { jest.restoreAllMocks(); mockStorage.clear(); });
 
@@ -26,6 +28,7 @@ test("real Web date input clearing removes the manual date and its submitted use
   let tree!: renderer.ReactTestRenderer;
   await act(async () => { tree = renderer.create(<ManualInventoryEntry saveIntake={saveIntake} onSaved={jest.fn()} onPhoto={jest.fn()} photoUrl="" bottomInset={0} />); });
   await act(async () => { tree.root.findByProps({ nativeID: "inventory-food-name" }).props.onChangeText("番茄"); });
+  await act(async () => { tree.root.findByProps({ accessibilityLabel: "补充信息" }).props.onPress(); });
   await act(async () => { tree.root.findByType("input").props.onChange({ target: { value: "2026-11-01" } }); });
   const draft = () => JSON.parse(mockStorage.get("@inventory_manual_draft_v1:user:1")!);
   expect(draft().entries[0].fieldEvidence.expiration_date).toEqual({ status: "known", source: "user" });
@@ -59,6 +62,7 @@ test("native calendar cancellation preserves estimated evidence until an explici
   await act(async () => { tree = renderer.create(<ManualInventoryEntry saveIntake={saveIntake} onSaved={jest.fn()} onPhoto={jest.fn()} photoUrl="" bottomInset={0} />); });
   try {
     await act(async () => { tree.root.findByProps({ nativeID: "inventory-food-name" }).props.onChangeText("番茄"); });
+    await act(async () => { tree.root.findByProps({ accessibilityLabel: "补充信息" }).props.onPress(); });
     const draft = () => JSON.parse(mockStorage.get("@inventory_manual_draft_v1:user:1")!).entries[0];
     const open = () => act(() => tree.root.findByType(SmartDateInput).findByType(TouchableOpacity).props.onPress());
     open();

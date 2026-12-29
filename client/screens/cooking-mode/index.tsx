@@ -1,10 +1,17 @@
+import { resolvePreparedNames } from "@/utils/ingredients";
 import { useIsFocused } from "@react-navigation/native";
 import { combineInventoryDeductions, ingredientConsumptionRequests, inventoryPreviewWarnings } from "@/utils/inventoryConsumptions";
 import { KitchenwareSafetyHints } from "@/screens/cooking-mode/KitchenwareSafetyHints";
 import { useCookingTimer } from "@/hooks/useCookingTimer";
+import { emptyCookingProgress, persistCookingProgress, readCookingProgress, readCookingRecommendationStart, type CookingProgress, type CookingRecommendationStart } from "@/utils/cookingProgress";
+import { getPrivateStorageGeneration } from "@/utils/userStorage";
+import { exactStepSeconds } from "@/utils/cookingTimer";
+import { cookingIngredientKey, recipeDefaultServings, stepIngredientIndexes } from "@/utils/cookingJourney";
+import { getStepActionTag } from "@/utils/cookingStepPresentation";
 import type { CookingQueueItem } from "@/services/api/cookingQueue";
 
 import * as Crypto from "expo-crypto";
+import { mealProductionSchema } from "@dietdigidose/contracts";
 import { useCookingCompletion } from "@/hooks/useCookingCompletion";
 import { MealProductionFields } from "@/components/MealProductionFields";
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from "react";
@@ -26,7 +33,7 @@ import FontAwesome6 from "@/components/ThemedFontAwesome6";
 import * as Haptics from "expo-haptics";
 import { useAuth, useAuthFetch } from "@/contexts/AuthContext";
 import { toLocalDateKey, toLocalTimeKey } from "@/utils/date";
-import { aiApi, cookingQueueApi, inventoryApi, recipesApi, waitForAgentRun, type Recipe } from "@/services/api";
+import { ApiError, aiApi, cookingQueueApi, dietApi, inventoryApi, recipesApi, recommendationsApi, waitForAgentRun, type Recipe } from "@/services/api";
 import { useVoiceRecorder } from "@/hooks/useVoiceRecorder";
 import { useRealtimeCookingVoice } from "@/hooks/useRealtimeCookingVoice";
 import { enqueueVoiceOutput, prefetchVoiceText, prewarmVoicePack, speakWithVoiceFallback, stopVoiceOutput, type VoiceSource } from "@/services/voicePackManager";
@@ -34,7 +41,6 @@ import { enqueueVoiceOutput, prefetchVoiceText, prewarmVoicePack, speakWithVoice
 interface CookingStep {
   text: string;
   duration?: number; // in seconds
-  completed: boolean;
 }
 
 interface ChatMessage {
@@ -61,12 +67,18 @@ type CookingAgentRun = {
 export default function CookingModeScreen() {
   const focused = useIsFocused();
   const insets = useSafeAreaInsets();
-  const { recipeId, fromQueue, queueItemId, queueVersion } = useSafeSearchParams<{
+  const { recipeId, fromQueue, queueItemId, queueVersion, recommendationStart, initialPreparedKeys } = useSafeSearchParams<{
     recipeId: number;
     fromQueue?: boolean;
     queueItemId?: string;
     queueVersion?: number;
+    recommendationStart?: CookingRecommendationStart;
+    initialPreparedKeys?: string[];
   }>();
+  const initialPreparedSignature = JSON.stringify(Array.isArray(initialPreparedKeys) ? initialPreparedKeys.filter(key => typeof key === "string") : []);
+  const sourceRequest = recommendationStart?.requestId;
+  const sourceVersion = recommendationStart?.scoringVersion;
+  const sourceKey = recommendationStart?.key;
 
   const router = useSafeRouter();
   const authFetch = useAuthFetch();
@@ -92,27 +104,45 @@ export default function CookingModeScreen() {
   const fat = recipe?.fat;
 
   // Primary State
-  const [currentStep, setCurrentStep] = useState(0);
+  const taskKey = queueItemId ? `queue:${queueItemId}` : `recipe:${Number(recipeId)}`;
+  const [progress, setProgress] = useState(emptyCookingProgress);
+  const progressRef = useRef(progress);
+  const startedRecommendation = useRef<Promise<string | undefined> | null>(null);
+  const sendRecommendationStart = useCallback((id: number, source: CookingRecommendationStart) =>
+    recommendationsApi.event(authFetch, {
+      requestId: source.requestId, recipeId: id, scoringVersion: source.scoringVersion,
+      surface: "home", eventType: "start", idempotencyKey: source.key,
+    }).then(result => result.eventId).catch(() => undefined), [authFetch]);
+  const [resumedStep, setResumedStep] = useState<number | null>(null);
+  const [progressNotice, setProgressNotice] = useState("");
+  const [progressStorage, setProgressStorage] = useState<{ generation: number; steps: string[] } | null>(null);
+  const currentStep = progress.step;
   const [cookingSteps, setCookingSteps] = useState<CookingStep[]>([]);
   const [ingredients, setIngredients] = useState<
     { name: string; amount: string; checked: boolean }[]
   >([]);
 
   // Timer State
-  const timer = useCookingTimer(user?.id, queueItemId ? `queue:${queueItemId}` : `recipe:${recipeId}`, recipeLoading ? undefined : cookingSteps[0]?.duration || 180);
-  const { timerSeconds, timerMode, isTimerRunning, setTimerSeconds, setTimerMode, setIsTimerRunning } = timer;
+  const timer = useCookingTimer(user?.id, taskKey, recipeLoading ? undefined : 0);
+  const { timerSeconds, timerMode, isTimerRunning, timerOriginStep, setTimerSeconds, configureTimer, setIsTimerRunning } = timer;
   const [showTimerModal, setShowTimerModal] = useState(false);
 
   // View Controls
   const [viewMode, setViewMode] = useState<"hero" | "timeline">("hero");
+  const [farText, setFarText] = useState(false);
   const [showIngredientsDrawer, setShowIngredientsDrawer] = useState(false);
   const [reportedMinutes,setReportedMinutes] = useState("");
   useEffect(() => setReportedMinutes(""),[recipeId,queueItemId,user?.id]);
   const [producedServings, setProducedServings] = useState("1");
   const [eatenServings, setEatenServings] = useState("0");
   const [showFinishModal, setShowFinishModal] = useState(false);
+  const [savedReceipt, setSavedReceipt] = useState<{
+    scope: string;
+    result: Awaited<ReturnType<typeof dietApi.completeCooking>>;
+  } | null>(null);
+  const receipt = savedReceipt?.scope === voiceScopeKey ? savedReceipt.result : null;
   const [inventoryConsumptionMode, setInventoryConsumptionMode] = useState<"estimated" | "actual" | "all">("estimated");
-  const [actualConsumptionAmounts, setActualConsumptionAmounts] = useState<Record<string, string>>({});
+  const [actualConsumptionAmounts, setActualConsumptionAmounts] = useState<Record<number, string>>({});
 
   // AI & Voice State
   const [showAIChat, setShowAIChat] = useState(false);
@@ -122,6 +152,8 @@ export default function CookingModeScreen() {
 
   const [autoSpeechEnabled, setAutoSpeechEnabled] = useState(true);
   const [voiceSource, setVoiceSource] = useState<VoiceSource | null>(null);
+  const [productionConflict, setProductionConflict] = useState("");
+  const [finishError, setFinishError] = useState("");
   const [isCompleting, setIsCompleting] = useState(false);
 
   // 🎙️ Live Direct Voice HUD Toast State (底栏上方半透明 HUD 悬浮卡片状态)
@@ -163,89 +195,6 @@ export default function CookingModeScreen() {
     void Promise.all(upcoming.map((text) => prefetchVoiceText(text, user?.id)));
   }, [cookingSteps, currentStep, user?.id]);
 
-  // Step duration estimation
-  const estimateStepDuration = (step: string): number => {
-    const lower = step.toLowerCase();
-    if (lower.includes("腌")) return 900;
-    if (lower.includes("炖") || lower.includes("煲") || lower.includes("慢火") || lower.includes("收汁")) return 600;
-    if (lower.includes("蒸")) return 480;
-    if (lower.includes("炒") || lower.includes("煎") || lower.includes("爆") || lower.includes("焯")) return 300;
-    if (lower.includes("煮")) return 360;
-    if (lower.includes("切") || lower.includes("洗") || lower.includes("备") || lower.includes("主料") || lower.includes("辅料")) return 120;
-    return 180;
-  };
-
-  // Step Action Tag Classifier
-  const getStepActionTag = (stepText: string) => {
-    if (!stepText)
-      return { label: "烹饪步骤", icon: "utensils", bg: "bg-brand-soft", text: "text-brand" };
-    const lower = stepText.toLowerCase();
-    if (
-      lower.includes("切") ||
-      lower.includes("洗") ||
-      lower.includes("备") ||
-      lower.includes("主料") ||
-      lower.includes("辅料") ||
-      lower.includes("刨") ||
-      lower.includes("撕")
-    ) {
-      return { label: "切配准备", icon: "kitchen-set", bg: "bg-warm-soft", text: "text-warm" };
-    }
-    if (
-      lower.includes("炒") ||
-      lower.includes("爆") ||
-      lower.includes("煎") ||
-      lower.includes("炸") ||
-      lower.includes("煸")
-    ) {
-      return { label: "火候烹炒", icon: "fire", bg: "bg-danger-soft", text: "text-critical" };
-    }
-    if (
-      lower.includes("炖") ||
-      lower.includes("煮") ||
-      lower.includes("煲") ||
-      lower.includes("焖") ||
-      lower.includes("收汁")
-    ) {
-      return { label: "慢炖文火", icon: "whiskey-glass", bg: "bg-brand-soft", text: "text-brand-strong" };
-    }
-    if (lower.includes("蒸") || lower.includes("焯")) {
-      return { label: "水蒸焯水", icon: "cloud", bg: "bg-info-soft", text: "text-info" };
-    }
-    if (
-      lower.includes("调") ||
-      lower.includes("拌") ||
-      lower.includes("腌") ||
-      lower.includes("淋") ||
-      lower.includes("勾芡")
-    ) {
-      return { label: "调味腌制", icon: "bowl-rice", bg: "bg-info-soft", text: "text-info" };
-    }
-    return { label: "精细烹饪", icon: "utensils", bg: "bg-brand-soft", text: "text-brand" };
-  };
-
-  // Step Context AI Tip
-  const getStepContextTip = (stepText: string) => {
-    if (!stepText) return null;
-    const lower = stepText.toLowerCase();
-    if (lower.includes("炒") || lower.includes("爆") || lower.includes("煸")) {
-      return "热锅冷油下料，翻炒动作要迅速，大火能锁住食材汁水与香气。";
-    }
-    if (lower.includes("切") || lower.includes("主料")) {
-      return "顺纹切猪肉、逆纹切牛肉，这样烹饪出来的肉质更加嫩滑易嚼。";
-    }
-    if (lower.includes("炖") || lower.includes("焖") || lower.includes("收汁")) {
-      return "炖煮时汤水建议一次性加足，中途加水会降低汤汁鲜美度。";
-    }
-    if (lower.includes("腌")) {
-      return "加入少许淀粉或蛋清抓匀，腌制 10 分钟口感更细腻饱满。";
-    }
-    if (lower.includes("蒸") || lower.includes("焯")) {
-      return "待水沸腾上汽后再下入食材，能更快锁存食物原本的营养。";
-    }
-    return "注意厨房油温与用火安全，保持食材切配卫生。";
-  };
-
   const speakStep = useCallback((stepText: string, stepIndex: number) => {
     try {
       const contentToSpeak = `第 ${stepIndex + 1} 步：${stepText}`;
@@ -264,30 +213,72 @@ export default function CookingModeScreen() {
     }
     let active = true;
     setRecipeLoading(true);
-    setCurrentStep(0);
+    progressRef.current = emptyCookingProgress();
+    startedRecommendation.current = null;
+    setProgress(progressRef.current);
+    setProgressStorage(null);
+    setProgressNotice("");
+    setResumedStep(null);
+    setViewMode("hero");
+    setFinishError("");
+    setProductionConflict("");
+    setActualConsumptionAmounts({});
+    setInventoryConsumptionMode("estimated");
+    setShowFinishModal(false);
     setRecipeError("");
-    void Promise.all([recipesApi.detail(id), queueItemId ? cookingQueueApi.list(authFetch) : Promise.resolve([])]).then(([latestRecipe, queue]) => {
+    const generation = user?.id ? getPrivateStorageGeneration(user.id) : 0;
+    void Promise.all([recipesApi.detail(id), queueItemId ? cookingQueueApi.list(authFetch) : Promise.resolve([])]).then(async ([latestRecipe, queue]) => {
       if (!active) return;
       const queued = queueItemId ? queue.find(item => item.id === queueItemId && item.recipeId === id) : null;
       if (queueItemId && !queued) throw new Error("队列项目已变化，请返回队列重新开始");
       setQueueContext(queued ?? null);
-      setProducedServings(String(queued?.plannedServings ?? 1));
+      const defaultServings = queued?.plannedServings ?? recipeDefaultServings(latestRecipe) ?? 1;
       setEatenServings("0");
       const parsedSteps: CookingStep[] = (latestRecipe.steps || []).map((s: string) => ({
         text: s,
-        duration: estimateStepDuration(s),
-        completed: false,
+        duration: exactStepSeconds(s),
       }));
       if (!parsedSteps.length || !latestRecipe.ingredients?.length) throw new Error("菜谱步骤或食材不完整");
+      const materials = queued ? queued.ingredients : latestRecipe.ingredients;
+      if (!materials.length) throw new Error("队列备料信息不完整，请返回队列重新核对。");
+      const steps = parsedSteps.map(step => step.text);
+      let restored = emptyCookingProgress();
+      let storageReadFailed = false;
+      if (user?.id) {
+        try { restored = await readCookingProgress(taskKey, user.id, generation, steps); }
+        catch { storageReadFailed = true; }
+      }
+      if (!active) return;
+      if (user?.id && !queueItemId) {
+        const source = restored.recommendationStart ?? readCookingRecommendationStart({ requestId: sourceRequest, scoringVersion: sourceVersion, key: sourceKey });
+        if (source) {
+          restored = { ...restored, recommendationStart: source };
+          startedRecommendation.current = sendRecommendationStart(id, source);
+        }
+      }
+      const prepared = resolvePreparedNames(materials, queued?.preparedIngredientNames ?? []);
+      const incoming = new Set<string>(JSON.parse(initialPreparedSignature));
+      const restoredKeys = restored.checkedIngredientKeys !== undefined ? new Set(restored.checkedIngredientKeys) : null;
+      const actualKeys = materials.flatMap((item, index) => {
+        const key = cookingIngredientKey(item, index);
+        return (restoredKeys ? restoredKeys.has(key) : prepared.has(item.name) || incoming.has(key)) ? [key] : [];
+      });
+      restored = { ...restored, checkedIngredientKeys: actualKeys, producedServings: restored.producedServings ?? defaultServings };
+      setProducedServings(String(restored.producedServings));
+      progressRef.current = restored;
+      setProgress(restored);
+      setProgressStorage(storageReadFailed ? null : { generation, steps });
+      if (user?.id && !queueItemId && !storageReadFailed) {
+        void persistCookingProgress(taskKey, user.id, generation, steps, restored, latestRecipe.title, true).catch(() => {
+          if (active) setProgressNotice("本机进度保存失败，可在此页继续做饭。");
+        });
+      }
+      if (storageReadFailed) setProgressNotice("上次进度暂时读不到，本次只保留在当前页面。");
+      if (restored.step > 0 || restored.completed.length) setResumedStep(restored.step + 1);
       setLoadedVoiceScopeKey(voiceScopeKey);
       setRecipe(latestRecipe);
       setCookingSteps(parsedSteps);
-      setIngredients(
-        (queued?.sourcePlanItemId ? queued.ingredients : latestRecipe.ingredients).map((i) => ({
-          ...i,
-          checked: false,
-        }))
-      );
+      setIngredients(materials.map((item,index) => ({ ...item, checked: actualKeys.includes(cookingIngredientKey(item,index)) })));
 
     }).catch((error) => {
       if (!active) return;
@@ -297,7 +288,7 @@ export default function CookingModeScreen() {
       setRecipeError(error instanceof Error ? error.message : "菜谱读取失败");
     }).finally(() => { if (active) setRecipeLoading(false); });
     return () => { active = false; };
-  }, [recipeId, queueItemId, authFetch, voiceScopeKey]);
+  }, [recipeId, queueItemId, authFetch, voiceScopeKey, taskKey, user?.id, sourceRequest, sourceVersion, sourceKey, sendRecommendationStart, initialPreparedSignature]);
 
   // Speech preferences never mutate the task timer.
   useEffect(() => {
@@ -348,8 +339,8 @@ export default function CookingModeScreen() {
             actionDoneText = "已为您返回上一步";
           }
         } else if (data.action === "TOGGLE_TIMER") {
-          setIsTimerRunning((prev) => !prev);
-          actionDoneText = isTimerRunning ? "已为您暂停倒计时" : "已为您开启倒计时";
+          setIsTimerRunning((prev) => !prev, currentStep);
+          actionDoneText = isTimerRunning ? "已为您暂停计时" : "已为您开启计时";
         }
 
         setVoiceHudState({
@@ -453,17 +444,16 @@ export default function CookingModeScreen() {
     onControl: (action, seconds) => {
       let message = "已完成语音控制";
       if (action === "NEXT_STEP") {
-        setCookingSteps((steps) => steps.map((step, index) => index === currentStep ? { ...step, completed: true } : step));
-        setCurrentStep((step) => Math.min(step + 1, Math.max(0, cookingSteps.length - 1)));
+        moveToStep(Math.min(currentStep + 1, cookingSteps.length - 1), true);
         message = currentStep < cookingSteps.length - 1 ? "已切换至下一步" : "已经是最后一步";
       } else if (action === "PREV_STEP") {
-        setCurrentStep((step) => Math.max(0, step - 1));
+        moveToStep(Math.max(0, currentStep - 1));
         message = currentStep > 0 ? "已返回上一步" : "已经是第一步";
       } else if (action === "PAUSE_TIMER") {
         setIsTimerRunning(false);
         message = "计时已暂停";
       } else if (action === "START_TIMER") {
-        setIsTimerRunning(true);
+        setIsTimerRunning(true, currentStep);
         message = "计时已开始";
       } else if (action === "ADD_TIMER") {
         setTimerSeconds((value) => value + seconds);
@@ -542,35 +532,49 @@ export default function CookingModeScreen() {
   };
 
   const handleStartPauseTimer = () => {
-    if (!timer.ready) return;
+    if (!timer.ready || (!isTimerRunning && timerMode === "countdown" && timerSeconds <= 0)) return;
     try {
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     } catch {}
-    setIsTimerRunning((prev) => !prev);
+    setIsTimerRunning((prev) => !prev, currentStep);
   };
 
+  const guardTimerChange = (action: () => void) => {
+    if (!isTimerRunning) { action(); return; }
+    if (Platform.OS === "web") { if (typeof window !== "undefined" && window.confirm("当前计时仍在运行，确认停止并替换？")) action(); }
+    else Alert.alert("计时仍在运行", "确认停止当前计时并替换？", [{text:"保留",style:"cancel"},{text:"确认替换",onPress:action}]);
+  };
   const handleResetTimer = () => {
     try {
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     } catch {}
-    setIsTimerRunning(false);
-    const targetDur = cookingSteps[currentStep]?.duration || 180;
-    setTimerSeconds(timerMode === "countdown" ? targetDur : 0);
+    guardTimerChange(() => configureTimer(timerMode, 0));
   };
 
   const handleAddMinutes = (mins: number) => {
     try {
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     } catch {}
-    setTimerSeconds((prev) => prev + mins * 60);
+    if (!isTimerRunning && timerMode === "countdown" && timerSeconds === 0 && mins > 0) configureTimer("countdown", mins * 60, false, currentStep);
+    else setTimerSeconds((prev) => Math.max(0,prev + mins * 60));
   };
 
   const toggleTimerMode = () => {
     const nextMode = timerMode === "countdown" ? "stopwatch" : "countdown";
-    setTimerMode(nextMode);
-    setIsTimerRunning(false);
-    const targetDur = cookingSteps[currentStep]?.duration || 180;
-    setTimerSeconds(nextMode === "countdown" ? targetDur : 0);
+    guardTimerChange(() => configureTimer(nextMode, 0));
+  };
+
+  const moveToStep = (step: number, completeCurrent = false) => {
+    if (recipeLoading || loadedVoiceScopeKey !== voiceScopeKey || !cookingSteps[step]) return;
+    const old = progressRef.current;
+    const next = { ...old, step, completed: completeCurrent && !old.completed.includes(old.step) ? [...old.completed, old.step] : old.completed };
+    progressRef.current = next;
+    setProgress(next);
+    setResumedStep(null);
+    if (!user?.id || !progressStorage) return;
+    void persistCookingProgress(taskKey, user.id, progressStorage.generation, progressStorage.steps, next, title)
+      .then(saved => { if (saved && isVoiceScopeCurrent()) setProgressNotice(""); })
+      .catch(() => { if (isVoiceScopeCurrent()) setProgressNotice("进度保存失败。请切换步骤后重试，或记下当前步骤。"); });
   };
 
   const handlePrevStep = () => {
@@ -578,7 +582,7 @@ export default function CookingModeScreen() {
       try {
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
       } catch {}
-      setCurrentStep((prev) => prev - 1);
+      moveToStep(currentStep - 1);
     }
   };
 
@@ -587,39 +591,32 @@ export default function CookingModeScreen() {
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     } catch {}
 
-    const newSteps = [...cookingSteps];
-    if (newSteps[currentStep]) {
-      newSteps[currentStep].completed = true;
-      setCookingSteps(newSteps);
-    }
-
-    if (currentStep < cookingSteps.length - 1) {
-      setCurrentStep((prev) => prev + 1);
-    } else {
+    moveToStep(Math.min(currentStep + 1, cookingSteps.length - 1), true);
+    if (currentStep === cookingSteps.length - 1) {
       // Last step completed! Open Finish Modal
       try {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       } catch {}
+      setFinishError("");
       setShowFinishModal(true);
     }
   };
 
+  const persistIngredientSelection = (nextIngredients: typeof ingredients) => {
+    const next = { ...progressRef.current, checkedIngredientKeys: nextIngredients.flatMap((item,index) => item.checked ? [cookingIngredientKey(item,index)] : []) };
+    progressRef.current = next; setProgress(next); setIngredients(nextIngredients);
+    if (user?.id && progressStorage) void persistCookingProgress(taskKey,user.id,progressStorage.generation,progressStorage.steps,next,title).catch(() => setProgressNotice("备料勾选保存失败，本次仍可继续。"));
+  };
   const handleCheckIngredient = (index: number) => {
     try {
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     } catch {}
-    setIngredients((prev) => {
-      const updated = [...prev];
-      updated[index] = { ...updated[index], checked: !updated[index].checked };
-      return updated;
-    });
+    persistIngredientSelection(ingredients.map((item,i) => i === index ? { ...item, checked: !item.checked } : item));
   };
 
   const handleToggleSelectAllIngredients = () => {
     const allChecked = ingredients.every((i) => i.checked);
-    setIngredients((prev) =>
-      prev.map((i) => ({ ...i, checked: !allChecked }))
-    );
+    persistIngredientSelection(ingredients.map(i => ({ ...i, checked: !allChecked })));
   };
 
   const getMealType = () => {
@@ -627,42 +624,24 @@ export default function CookingModeScreen() {
     return hour < 10 ? "早餐" : hour < 15 ? "午餐" : hour < 21 ? "晚餐" : "加餐";
   };
 
-  const findMatchedInventoryIds = async () => {
-    const inventory = await inventoryApi.list(authFetch);
-    if (!Array.isArray(inventory)) return [];
-    const normalize = (value: string) =>
-      value.toLocaleLowerCase().replace(/[\s·、，,。()（）/\\_-]/g, "");
-    const ingredientNames = ingredients
-      .filter((item) => item.checked)
-      .map((item) => normalize(item.name));
-    const matches = inventory.filter(
-      (item: { food_name?: string; is_available?: boolean }) => {
-        const foodName = normalize(String(item.food_name || ""));
-        return (
-          item.is_available &&
-          ingredientNames.some(
-            (name) => name && (foodName.includes(name) || name.includes(foodName))
-          )
-        );
-      }
-    );
-    return matches.map((item: { id: number }) => item.id);
-  };
-
   const buildInventoryConsumptions = async () => {
-    const inventory = await inventoryApi.list(authFetch);
+    // The same ingredient can occur in several recipe groups with different amounts.
+    const selected = ingredients.flatMap((item, index) => item.checked ? [{
+      name: item.name,
+      amount: inventoryConsumptionMode === "actual" ? actualConsumptionAmounts[index] ?? item.amount : item.amount,
+    }] : []);
+    if (!selected.length) throw new Error("请返回备料清单，勾选本次实际使用的食材。");
     if (inventoryConsumptionMode === "all") {
-      const ids = new Set(await findMatchedInventoryIds());
+      const inventory = await inventoryApi.list(authFetch);
+      // Whole-batch consumption must not match other foods by substring.
+      const names = new Set(selected.map(item => item.name.trim()).filter(Boolean));
       return inventory
-        .filter((item) => ids.has(item.id))
-        .map((item) => ({ item_id: item.id, version: item.version || 1, mode: "all" as const }));
+        .filter(item => item.is_available && names.has(item.food_name.trim()))
+        .map(item => ({ item_id: item.id, version: item.version, mode: "all" as const }));
     }
 
-    const { requests, unknown } = ingredientConsumptionRequests(ingredients.filter(ingredient => ingredient.checked).map(ingredient => ({
-      name: ingredient.name, amount: inventoryConsumptionMode === "actual" ? actualConsumptionAmounts[ingredient.name] || ingredient.amount : ingredient.amount,
-    })));
+    const { requests, unknown } = ingredientConsumptionRequests(selected);
     if (unknown.length) throw new Error(`用量无法换算：${unknown.join("、")}。请填写明确数值和单位，或确认实际整项用完后选择“整项用完”。`);
-    if (!requests.length) throw new Error("请勾选本次实际使用的原料，或确认未使用库存原料后保存制作。");
     const preview = await inventoryApi.consumptionPreview(authFetch, requests);
     const warnings = inventoryPreviewWarnings(preview);
     if (warnings.length) throw new Error(`库存不足或单位不可换算：${warnings.join("、")}`);
@@ -670,74 +649,106 @@ export default function CookingModeScreen() {
   };
 
   const finishCooking = async (consumeInventory: boolean) => {
-    if (isCompleting) return;
+    if (isCompleting || receipt) return;
+    const pending = completion.pending;
+    const matchingTask = !pending || (pending.recipe_id === Number(recipeId) && (pending.production?.queue_item_id ?? null) === (queueItemId ?? null));
+    const generation = user?.id ? getPrivateStorageGeneration(user.id) : 0;
     try {
       setIsCompleting(true);
+      setFinishError("");
       const result = await completion.submit(async () => {
-      let inventoryConsumptions: Awaited<ReturnType<typeof buildInventoryConsumptions>> = [];
-      if (consumeInventory) {
-        inventoryConsumptions = await buildInventoryConsumptions();
-        if (inventoryConsumptions.length === 0) {
-          Alert.alert(
-            "未匹配到库存",
-            "没有找到已勾选且名称匹配的库存食材。可确认本次未使用库存原料后保存制作。",
-            [{ text: "不扣库存，保存制作", onPress: () => void finishCooking(false) }]
-          );
-          return null;
+        if (completion.pending) throw new Error("原制作记录已变化，请重新打开页面核对。");
+        if (!producedServings.trim() || !eatenServings.trim()) {
+          throw new Error("请填写制作和食用份数，暂时不吃请填 0。");
         }
-      }
-      const nutritionNumber = (value: unknown) => {
-        if (value == null || value === "") return null;
-        const parsed = Number(value);
-        return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
-      };
+        if (Number(eatenServings) > Number(producedServings)) {
+          throw new Error("食用份量不能超过制作份量。");
+        }
+        if (reportedMinutes.trim() && (!/^[1-9]\d{0,3}$/.test(reportedMinutes.trim()) || Number(reportedMinutes) > 1440)) {
+          throw new Error("制作时间请填写 1 至 1440 之间的整数分钟，或留空。");
+        }
+        const inventoryConsumptions = consumeInventory ? await buildInventoryConsumptions() : [];
+        if (consumeInventory && !inventoryConsumptions.length) {
+          throw new Error("没有匹配到已勾选的库存食材，请核对备料清单和库存。");
+        }
+        const nutritionNumber = (value: unknown) => {
+          if (value == null || value === "") return null;
+          const parsed = Number(value);
+          return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+        };
 
-      return {
-        idempotency_key: `cook-${Crypto.randomUUID()}`,
-        recipe_id:
-          Number.isInteger(Number(recipeId)) && Number(recipeId) > 0
-            ? Number(recipeId)
-            : null,
-        inventory_item_ids: [],
-        inventory_consumptions: inventoryConsumptions,
-        production: (await import("@dietdigidose/contracts")).mealProductionSchema.parse({
-          food_name: title || "自制餐食",
-          ...(queueContext?.plannedDate ? { planned_date: queueContext.plannedDate } : {}),
-          reported_cooking_minutes: reportedMinutes.trim() ? Number(reportedMinutes) : null,
-          produced_servings: Number(producedServings), eaten_servings: Number(eatenServings),
-          meal_type: getMealType(), eaten_at: toLocalDateKey(), eaten_time: toLocalTimeKey(),
-          // Existing recipe nutrition has no verified serving basis for a multi-serving batch.
-          nutrition_per_serving: Number(producedServings) === 1 ? {
-            calories: nutritionNumber(calories), protein: nutritionNumber(protein), carbs: nutritionNumber(carbs), fat: nutritionNumber(fat),
-          } : {},
-          ...(queueItemId && (queueContext?.version || queueVersion) ? { queue_item_id: queueItemId, queue_version: queueContext?.version ?? Number(queueVersion) } : {}),
-        }),
-      };
+        const source = progressRef.current.recommendationStart;
+        // Attribution is optional; telemetry latency must not block recording a meal.
+        let eventId: string | undefined;
+        if (!queueItemId && source) {
+          let deadline: ReturnType<typeof setTimeout> | number | undefined;
+          try {
+            eventId = await Promise.race([
+              (startedRecommendation.current ?? Promise.resolve(undefined))
+                .then(event => event ?? sendRecommendationStart(Number(recipeId), source)),
+              new Promise<undefined>(resolve => { deadline = setTimeout(resolve, 900); }),
+            ]);
+          } finally {
+            if (deadline !== undefined) clearTimeout(deadline);
+          }
+        }
+        return {
+          idempotency_key: `cook-${Crypto.randomUUID()}`,
+          ...(eventId ? { recommendation_start_event_id: eventId } : {}),
+          recipe_id:
+            Number.isInteger(Number(recipeId)) && Number(recipeId) > 0
+              ? Number(recipeId)
+              : null,
+          inventory_item_ids: [],
+          inventory_consumptions: inventoryConsumptions,
+          production: mealProductionSchema.parse({
+            food_name: title || "自制餐食",
+            ...(queueContext?.plannedDate ? { planned_date: queueContext.plannedDate } : {}),
+            reported_cooking_minutes: reportedMinutes.trim() ? Number(reportedMinutes) : null,
+            produced_servings: Number(producedServings), eaten_servings: Number(eatenServings),
+            meal_type: getMealType(), eaten_at: toLocalDateKey(), eaten_time: toLocalTimeKey(),
+            // Existing recipe nutrition has no verified serving basis for a multi-serving batch.
+            nutrition_per_serving: Number(producedServings) === 1 ? {
+              calories: nutritionNumber(calories), protein: nutritionNumber(protein), carbs: nutritionNumber(carbs), fat: nutritionNumber(fat),
+            } : {},
+            ...(queueItemId && (queueContext?.version || queueVersion) ? { queue_item_id: queueItemId, queue_version: queueContext?.version ?? Number(queueVersion) } : {}),
+          }),
+        };
       });
       if (!result) return;
-      timer.finish();
+      if (matchingTask) {
+        timer.finish();
+        if (user?.id) {
+          void persistCookingProgress(taskKey, user.id, generation, [], null).catch(() => {
+            if (isVoiceScopeCurrent()) setProgressNotice("料理已保存，但本机进度清理失败。");
+          });
+        }
+      }
 
+      setSavedReceipt({ scope: voiceScopeKey, result });
       setShowFinishModal(false);
-      Alert.alert(
-        result.repeated ? "已完成" : "烹饪完成！",
-        `制作已保存，${result.prepared_meal?.remaining_servings ?? 0} 份留待吃${result.diet_record ? "，实际食用已记入饮食" : "，尚未新增摄入"}${
-          result.consumed_inventory_item_ids.length
-            ? `，并自动扣减了 ${result.consumed_inventory_item_ids.length} 项库存食材`
-            : ""
-        }。`,
-        fromQueue
-          ? [
-            { text: "继续下一道", onPress: () => router.replace("/cooking-queue") },
-            { text: "查看待吃餐", onPress: () => router.replace("/prepared-meals") },
-          ]
-          : [{ text: "查看待吃餐", onPress: () => router.replace("/prepared-meals") }]
-      );
     } catch (error) {
-      Alert.alert("完成失败", error instanceof Error ? error.message : "请稍后重试");
+      if (error instanceof ApiError && error.code === "COOKING_PRODUCTION_CONFLICT") {
+        setProductionConflict(error.message);
+        return;
+      }
+      setFinishError(error instanceof Error && error.name === "ZodError"
+        ? "请核对份数，制作份数应大于 0，食用份数可以为 0，最多保留六位小数。"
+        : error instanceof Error ? error.message : "无法确认制作结果，请重试。");
     } finally {
       setIsCompleting(false);
     }
   };
+
+  const remainingServings = receipt?.prepared_meal?.remaining_servings ?? 0;
+  const savedRecord = receipt?.diet_record;
+  const openSavedRecord = () => {
+    if (savedRecord) router.replace("/recipes", { section: "records", view_date: savedRecord.recorded_at, view_record_id: savedRecord.id });
+  };
+  const openPreparedMeals = () => router.replace("/prepared-meals");
+  const continueQueue = () => router.replace("/cooking-queue");
+  const openReceiptDestination = fromQueue ? continueQueue : remainingServings > 0
+    ? openPreparedMeals : savedRecord ? openSavedRecord : () => router.back();
 
   const handleSendChat = async () => {
     if (!chatInput.trim()) return;
@@ -793,32 +804,85 @@ export default function CookingModeScreen() {
     }
   };
 
-  const completedCount = cookingSteps.filter((s) => s.completed).length;
+  const completedCount = progress.completed.length;
   const progressPercent =
     cookingSteps.length > 0 ? (completedCount / cookingSteps.length) * 100 : 0;
   const checkedIngredientsCount = ingredients.filter((i) => i.checked).length;
   const actionTag = getStepActionTag(cookingSteps[currentStep]?.text || "");
-  const contextTip = getStepContextTip(cookingSteps[currentStep]?.text || "");
-  const targetStepDuration = cookingSteps[currentStep]?.duration || 180;
+  const targetStepDuration = cookingSteps[currentStep]?.duration;
+  const relatedIngredients = stepIngredientIndexes(cookingSteps[currentStep]?.text || "", ingredients);
+  const activeTimerFromOtherStep = timer.ready && (isTimerRunning || timerSeconds > 0) && timerOriginStep !== undefined && timerOriginStep !== currentStep && Boolean(cookingSteps[timerOriginStep]);
+
+  const receiptContent = receipt && (
+    <View className="w-full gap-3">
+      <Text accessibilityRole="header" className="text-2xl font-black text-ink">做完这一餐</Text>
+      <Text className="text-sm font-semibold text-brand">{receipt.repeated ? "已找回原制作记录" : "制作已保存"}</Text>
+      <View className="gap-2 rounded-2xl bg-background-secondary p-4">
+        <Text className="text-ink">{remainingServings > 0 ? remainingServings + " 份待吃" : "没有剩余"}</Text>
+        <Text className="text-ink">{savedRecord ? "已记入饮食：" + savedRecord.amount : "这次没吃，未新增饮食记录"}</Text>
+        <Text className="text-copy-muted">{receipt.consumed_inventory_item_ids.length
+          ? "已扣减 " + receipt.consumed_inventory_item_ids.length + " 项库存食材" : "未扣库存"}</Text>
+      </View>
+      <TouchableOpacity accessibilityRole="button" onPress={openReceiptDestination} className="items-center rounded-2xl bg-brand-fill p-4">
+        <Text className="font-bold text-white">{fromQueue ? "继续下一道" : remainingServings > 0
+          ? "查看待吃餐" : savedRecord ? "查看饮食记录" : "完成"}</Text>
+      </TouchableOpacity>
+      {fromQueue && remainingServings > 0 && (
+        <TouchableOpacity accessibilityRole="button" onPress={openPreparedMeals} className="items-center p-3">
+          <Text className="font-semibold text-brand">查看待吃餐</Text>
+        </TouchableOpacity>
+      )}
+      {savedRecord && (fromQueue || remainingServings > 0) && (
+        <TouchableOpacity accessibilityRole="button" onPress={openSavedRecord} className="items-center p-3">
+          <Text className="font-semibold text-brand">查看饮食记录</Text>
+        </TouchableOpacity>
+      )}
+    </View>
+  );
+
+  const pendingNotice = completion.pending && (
+    <View className="gap-3 rounded-xl bg-warm-soft p-4">
+      <Text className="text-ink">上次「{completion.pending.production?.food_name}」制作尚未确认。制作 {completion.pending.production?.produced_servings} 份，食用 {completion.pending.production?.eaten_servings} 份。重试会保留原日期和库存操作。</Text>
+      {!!finishError && <Text accessibilityRole="alert" className="text-critical">{finishError}</Text>}
+      <TouchableOpacity disabled={isCompleting} onPress={() => void finishCooking(false)} className="min-h-11 justify-center">
+        <Text className="font-bold text-brand">{isCompleting ? "正在确认…" : "重试原制作记录"}</Text>
+      </TouchableOpacity>
+    </View>
+  );
 
   if (recipeLoading) {
     return <Screen><View className="flex-1 items-center justify-center"><ActivityIndicator size="large" colorClassName="accent-brand" /><Text className="mt-3 text-sm text-copy-muted">正在读取最新菜谱…</Text></View></Screen>;
   }
   if (!recipe || recipeError) {
-    return <Screen><View className="flex-1 items-center justify-center px-8"><FontAwesome6 name="triangle-exclamation" size={28} colorClassName="accent-critical" /><Text className="mt-4 text-center text-base font-black text-ink">无法开始烹饪</Text><Text className="mt-2 text-center text-sm leading-6 text-copy-muted">{recipeError || "菜谱暂不可用"}</Text><TouchableOpacity onPress={() => router.back()} className="mt-5 rounded-2xl bg-brand-fill px-6 py-3"><Text className="font-bold text-white">返回菜谱</Text></TouchableOpacity></View></Screen>;
+    // A committed request disappears from the active queue even if the response was lost.
+    return (
+      <Screen>
+        <ScrollView contentContainerClassName="grow justify-center gap-4 px-6 py-8">
+          {receiptContent || pendingNotice || (
+            <View className="items-center gap-3">
+              <FontAwesome6 name="triangle-exclamation" size={28} colorClassName="accent-critical" />
+              <Text className="text-base font-black text-ink">无法开始烹饪</Text>
+              <Text className="text-center text-sm text-copy-muted">{recipeError || "菜谱暂不可用"}</Text>
+              {!!(completion.error || finishError) && <Text accessibilityRole="alert" className="text-critical">{completion.error || finishError}</Text>}
+            </View>
+          )}
+          {!receipt && <TouchableOpacity disabled={isCompleting} onPress={() => router.back()} className="items-center rounded-2xl bg-brand-fill p-4">
+            <Text className="font-bold text-white">{fromQueue ? "返回队列" : "返回菜谱"}</Text>
+          </TouchableOpacity>}
+        </ScrollView>
+      </Screen>
+    );
   }
 
   return (
     <Screen safeAreaEdges={['left', 'right', 'bottom']} className="flex-1 bg-background-secondary relative">
-      {completion.pending ? <View className="bg-warm-soft p-4 gap-2">
-        <Text className="text-ink">上次「{completion.pending.production?.food_name}」制作尚未确认：制作 {completion.pending.production?.produced_servings} 份，食用 {completion.pending.production?.eaten_servings} 份。将恢复原日期和库存操作。</Text>
-        <TouchableOpacity disabled={isCompleting} onPress={() => void finishCooking(false)}><Text className="font-bold text-brand">重试原制作记录</Text></TouchableOpacity>
-      </View> : null}
+      {!showFinishModal && pendingNotice}
+      {progressNotice ? <Text className="px-5 py-2 text-sm text-critical">{progressNotice}</Text> : null}
       {completion.error ? <Text className="text-danger p-4">{completion.error}</Text> : null}
       {/* 🌿 Minimalist Ultra-Clean Top Header (极致清爽顶栏) */}
       <View
         style={{ paddingTop: Math.max(insets.top, 12) + 4 }}
-        className="bg-surface pb-3 px-5 border-b border-line shadow-xs relative flex-row items-center justify-between"
+        className="bg-background pb-3 px-4 relative flex-row items-center justify-between"
       >
         {/* Back Button */}
         <TouchableOpacity
@@ -835,28 +899,29 @@ export default function CookingModeScreen() {
             };
 
             if (Platform.OS === "web") {
-              if (typeof window !== "undefined" && window.confirm("确定要退出当前的烹饪流程吗？")) {
+              if (typeof window !== "undefined" && window.confirm("离开做饭模式？重新打开这道菜可继续，已启动的计时不会暂停。")) {
                 doExit();
               }
             } else {
-              Alert.alert("退出做饭模式", "确定要退出当前的烹饪流程吗？", [
+              Alert.alert("退出做饭模式", "离开做饭模式？重新打开这道菜可继续，已启动的计时不会暂停。", [
                 { text: "取消", style: "cancel" },
-                { text: "退出", style: "destructive", onPress: doExit },
+                { text: "离开", onPress: doExit },
               ]);
             }
           }}
-          className="w-9 h-9 rounded-full bg-background-secondary border border-line items-center justify-center active:bg-background-secondary"
+          accessibilityLabel="返回菜谱" className="w-11 h-11 rounded-full bg-surface border border-line items-center justify-center active:bg-background-secondary"
         >
           <FontAwesome6 name="chevron-left" size={14} colorClassName="accent-ink" />
         </TouchableOpacity>
 
         {/* Center: Title + Step Badge */}
-        <View className="flex-1 items-center mx-3">
-          <Text className="text-brand-strong text-base font-black tracking-wide" numberOfLines={1}>
+        <View className="flex-1 items-center mx-2">
+          <Text className="text-ink text-base font-black tracking-wide" numberOfLines={1}>
             {title || "做饭模式"}
           </Text>
+          {resumedStep !== null ? <Text className="text-xs text-brand">已恢复到第 {resumedStep} 步</Text> : null}
           <Text className="text-brand text-[11px] font-bold mt-0.5">
-            第 {currentStep + 1}/{cookingSteps.length || 1} 步 ({Math.round(progressPercent)}%)
+            第 {currentStep + 1}/{cookingSteps.length || 1} 步 · {producedServings} 份
           </Text>
         </View>
 
@@ -902,7 +967,7 @@ export default function CookingModeScreen() {
         </View>
 
         {/* Flush 3px Progress Line attached to header bottom */}
-        <View className="absolute bottom-0 left-0 right-0 h-[3px] bg-background-secondary">
+        <View className="hidden">
           <View
             className="h-full bg-brand-fill"
             style={{ width: `${progressPercent}%` }}
@@ -910,148 +975,45 @@ export default function CookingModeScreen() {
         </View>
       </View>
 
-      {/* 🥗 Floating Ingredient Drawer Launcher Pill */}
-      {ingredients.length > 0 && (
-        <View className="px-5 pt-3 pb-1">
-          <TouchableOpacity
-            onPress={() => setShowIngredientsDrawer(true)}
-            className="bg-surface border border-line rounded-2xl px-4 py-2.5 flex-row items-center justify-between shadow-sm active:bg-background-secondary"
-          >
-            <View className="flex-row items-center gap-2.5">
-              <View className="w-6 h-6 rounded-full bg-brand-soft items-center justify-center">
-                <FontAwesome6 name="basket-shopping" size={12} colorClassName="accent-brand" />
-              </View>
-              <Text className="text-xs font-bold text-ink">
-                食材准备清单 ({checkedIngredientsCount}/{ingredients.length})
-              </Text>
-            </View>
-            <View className="flex-row items-center gap-1">
-              <Text className="text-xs font-bold text-brand">
-                {checkedIngredientsCount === ingredients.length ? "已全部备齐" : "查看/勾选 ▸"}
-              </Text>
-            </View>
-          </TouchableOpacity>
+      <View className="px-4 pb-2 flex-row items-center gap-2">
+        <View className="flex-row rounded-full bg-warm-soft p-1">
+          {(["hero","timeline"] as const).map(mode => <TouchableOpacity key={mode} accessibilityRole="button" onPress={() => setViewMode(mode)} className={"min-h-10 justify-center rounded-full px-4 "+(viewMode === mode ? "bg-brand-fill" : "")}><Text className={"font-bold "+(viewMode===mode ? "text-white" : "text-copy-muted")}>{mode==="hero" ? "灶台" : "全览"}</Text></TouchableOpacity>)}
         </View>
-      )}
-
-      {/* Main Mode Content */}
-      <ScrollView className="flex-1 px-5 pt-2" showsVerticalScrollIndicator={false}>
+        <View className="flex-1" />
+        <TouchableOpacity accessibilityRole="button" onPress={() => setFarText(value => !value)} className={"min-h-11 justify-center rounded-full border px-3 "+(farText ? "border-brand bg-brand-soft" : "border-line bg-surface")}><Text className="text-xs font-bold text-ink">远距大字</Text></TouchableOpacity>
+        <TouchableOpacity accessibilityRole="button" onPress={() => setShowIngredientsDrawer(true)} className="min-h-11 justify-center rounded-full border border-line bg-surface px-3"><Text className="text-xs font-bold text-ink">备料单</Text></TouchableOpacity>
+      </View>
+      <View className="mx-4 mb-3 flex-row gap-1.5">{cookingSteps.map((_,index) => <TouchableOpacity key={index} accessibilityLabel={"跳转第 "+(index+1)+" 步"} onPress={() => {moveToStep(index);setViewMode("hero");}} className="flex-1 py-1"><View className={"h-1.5 rounded-full "+(index===currentStep ? "bg-brand-fill" : progress.completed.includes(index) ? "bg-brand/50" : "bg-line")} /></TouchableOpacity>)}</View>
+      {activeTimerFromOtherStep && <TouchableOpacity accessibilityRole="button" onPress={() => {moveToStep(timerOriginStep!);setViewMode("hero")}} className="mx-4 mb-2 min-h-11 flex-row items-center justify-between rounded-2xl bg-brand-fill px-4"><Text className="flex-1 text-sm font-bold text-white">第 {timerOriginStep!+1} 步 · {isTimerRunning?"计时中":"计时已暂停"}</Text><Text className="font-black text-white">{formatTime(timerSeconds)}{"\u3000"}查看 ›</Text></TouchableOpacity>}
+      <ScrollView className="flex-1 px-4" contentContainerStyle={{flexGrow:1,paddingBottom:12}} showsVerticalScrollIndicator={false}>
         <KitchenwareSafetyHints recipeId={Number(recipeId)} />
         {viewMode === "hero" ? (
-          /* 📱 HERO BIG STEP CARD DECK (食光大卡片沉浸视图) */
-          <View className="pb-44">
-            {cookingSteps.length > 0 && (
-              <View className="gap-3">
-                <View className="bg-surface rounded-[24px] p-6 border border-line shadow-sm">
-                {/* Step Action Tag & Header */}
-                <View className="flex-row items-center justify-between mb-4">
-                  <View className="flex-row items-center gap-2.5">
-                    <View className="w-11 h-11 rounded-2xl bg-brand-fill items-center justify-center shadow-md">
-                      <Text className="text-white text-lg font-black">
-                        {currentStep + 1}
-                      </Text>
-                    </View>
-                    <View className={`px-3 py-1.5 rounded-full flex-row items-center gap-1.5 ${actionTag.bg}`}>
-                      <FontAwesome6 name={actionTag.icon} size={12} className={actionTag.text} color="currentColor" />
-                      <Text className={`text-xs font-bold ${actionTag.text}`}>{actionTag.label}</Text>
-                    </View>
-                  </View>
-
-                  {/* ⏱️ Compact Timer Trigger Button */}
-                  <TouchableOpacity
-                    onPress={() => setShowTimerModal(true)}
-                    className={`px-3.5 py-2 rounded-full flex-row items-center gap-1.5 border ${
-                      isTimerRunning
-                        ? "bg-critical-fill border-critical shadow-sm"
-                        : "bg-background-secondary border-line"
-                    }`}
-                  >
-                    <FontAwesome6
-                      name={isTimerRunning ? "clock" : "stopwatch"}
-                      size={12}
-                      colorClassName={isTimerRunning ? "accent-on-brand" : "accent-brand"}
-                    />
-                    <Text
-                      className={`text-xs font-bold ${
-                        isTimerRunning ? "text-white" : "text-brand"
-                      }`}
-                    >
-                      {isTimerRunning
-                        ? `${formatTime(timerSeconds)} (${timerMode === "countdown" ? "倒计时" : "正计时"})`
-                        : `建议: ${formatDurationText(targetStepDuration)}`}
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-
-                {/* Main High-Readability Step Text */}
-                <Text className="text-2xl font-black text-brand-strong leading-9 tracking-wide mb-6">
-                  {cookingSteps[currentStep]?.text}
-                </Text>
-
-                {/* AI Context Tip Pill */}
-                {contextTip && (
-                  <View className="bg-brand-soft border border-brand/20 rounded-2xl p-4 mb-4">
-                    <Text className="text-xs font-bold text-brand-strong leading-5">
-                      {contextTip}
-                    </Text>
-                  </View>
-                )}
-
-                {/* ⏱️ Inline Compact Quick Timer Bar */}
-                <View className="bg-background-secondary rounded-2xl p-3.5 border border-line flex-row items-center justify-between">
-                  <View className="flex-row items-center gap-2.5">
-                    <View
-                      className={`w-9 h-9 rounded-xl items-center justify-center ${
-                        isTimerRunning ? "bg-critical-fill" : "bg-brand-fill"
-                      }`}
-                    >
-                      <FontAwesome6 name="clock" size={15} colorClassName="accent-on-brand" />
-                    </View>
-                    <View>
-                      <Text className="text-[10px] font-bold text-copy-muted">
-                        {timerMode === "countdown" ? "倒计时" : "正计时"} ({formatDurationText(targetStepDuration)})
-                      </Text>
-                      <Text className="text-xl font-black text-brand-strong tracking-wider">
-                        {formatTime(timerSeconds)}
-                      </Text>
-                    </View>
-                  </View>
-
-                  <View className="flex-row items-center gap-2">
-                    {/* Start/Pause */}
-                    <TouchableOpacity
-                      onPress={handleStartPauseTimer}
-                      className={`px-4 py-2.5 rounded-xl flex-row items-center gap-1.5 shadow-sm ${
-                        isTimerRunning ? "bg-critical-fill" : "bg-brand-fill"
-                      }`}
-                    >
-                      <FontAwesome6
-                        name={isTimerRunning ? "pause" : "play"}
-                        size={12}
-                        colorClassName="accent-on-brand"
-                      />
-                      <Text className="text-white text-xs font-bold">
-                        {isTimerRunning ? "暂停" : "开始"}
-                      </Text>
-                    </TouchableOpacity>
-
-                    {/* Open Full Timer Controls Modal */}
-                    <TouchableOpacity
-                      onPress={() => setShowTimerModal(true)}
-                      className="bg-surface p-2.5 rounded-xl border border-line active:bg-background-secondary"
-                    >
-                      <FontAwesome6 name="ellipsis" size={14} colorClassName="accent-ink" />
-                    </TouchableOpacity>
-                  </View>
-                </View>
-                </View>
-
+          <View className="flex-1 gap-2">
+            {cookingSteps.length > 0 && <View className="flex-1 rounded-[26px] border border-line bg-surface p-4">
+              <Text pointerEvents="none" className="absolute right-4 top-0 text-[72px] font-black text-brand-soft">{String(currentStep+1).padStart(2,"0")}</Text>
+              <View className="mb-3 flex-row flex-wrap items-center gap-2">
+                <Text className="rounded-full bg-brand-soft px-3 py-1.5 text-xs font-black text-brand-strong">第 {currentStep+1} / {cookingSteps.length} 步</Text>
+                <View className={"flex-row items-center gap-1.5 rounded-full px-3 py-1.5 "+actionTag.bg}><FontAwesome6 name={actionTag.icon} size={12} color="currentColor" className={actionTag.text}/><Text className={"text-xs font-bold "+actionTag.text}>{actionTag.label}</Text></View>
               </View>
-            )}
+              <Text className={farText ? "mb-4 text-[32px] font-black leading-[45px] text-ink" : "mb-4 text-2xl font-black leading-9 text-ink"}>{cookingSteps[currentStep]?.text}</Text>
+              {relatedIngredients.length > 0 ? <View className="mb-4 gap-2"><Text className="text-xs text-copy-muted">本步提及食材 · 原配方参考量</Text><View className="flex-row flex-wrap gap-2">{relatedIngredients.map(index => {const item=ingredients[index];return <TouchableOpacity key={index} accessibilityRole="checkbox" accessibilityState={{checked:item.checked}} onPress={()=>handleCheckIngredient(index)} className={"min-h-11 flex-row items-center gap-2 rounded-2xl border px-3 "+(item.checked?"bg-brand-soft border-brand":"bg-warm-soft border-line")}><FontAwesome6 name={item.checked?"check":"circle"} size={12} colorClassName={item.checked?"accent-brand":"accent-copy-muted"}/><Text className="text-sm font-bold text-ink">{item.name} {item.amount}</Text></TouchableOpacity>})}</View></View> : <TouchableOpacity onPress={()=>setShowIngredientsDrawer(true)} className="mb-4 min-h-11 self-start justify-center"><Text className="text-xs font-semibold text-copy-muted">本步食材未明确关联 · 查看全部备料 ›</Text></TouchableOpacity>}
+              <View className="flex-1" />
+              {targetStepDuration && !isTimerRunning && timerSeconds===0 ? <View className="mb-2 rounded-2xl bg-brand-soft p-3"><Text className="text-xs font-bold text-brand-strong">原方时长 · {formatDurationText(targetStepDuration)}</Text><TouchableOpacity accessibilityRole="button" onPress={()=>configureTimer("countdown",targetStepDuration,true,currentStep)} className="mt-2 min-h-11 items-center justify-center rounded-xl bg-brand-fill"><Text className="font-bold text-white">按原方倒计时 {formatDurationText(targetStepDuration)}</Text></TouchableOpacity></View> : null}
+              <View className={"rounded-2xl border p-3 "+(targetStepDuration?"border-brand/30 bg-brand-soft":"border-line bg-warm-soft")}>
+                <TouchableOpacity accessibilityRole="button" onPress={()=>setShowTimerModal(true)} className="mb-2 min-h-9 flex-row items-center justify-between gap-2"><Text className="flex-1 text-sm font-bold text-ink">{activeTimerFromOtherStep ? "当前保留第 "+(timerOriginStep!+1)+" 步计时" : targetStepDuration ? "原方时长："+formatDurationText(targetStepDuration) : "手动计时 · 按实际火候"}</Text><FontAwesome6 name="ellipsis" size={16} colorClassName="accent-ink"/></TouchableOpacity>
+                <View className="flex-row items-center gap-2">
+                  <View className="h-[70px] w-[70px] items-center justify-center rounded-full border-[5px] border-brand"><Text className="text-lg font-black text-brand-strong">{formatTime(timerSeconds)}</Text><Text className="text-[10px] font-semibold text-copy-muted">{!timer.ready?"恢复中":timerMode==="countdown"&&timerSeconds===0?"倒计时已结束":timerMode==="countdown"?"倒计时":"正计时"}</Text></View>
+                  <View className="flex-1 gap-1"><TouchableOpacity accessibilityRole="button" onPress={handleStartPauseTimer} className="min-h-11 items-center justify-center rounded-xl bg-brand-fill"><Text className="font-bold text-white">{isTimerRunning?"暂停":"开始"}</Text></TouchableOpacity>{timerMode==="countdown" && <View className="flex-row gap-1"><TouchableOpacity accessibilityLabel="减一分钟" onPress={()=>handleAddMinutes(-1)} className="flex-1 min-h-10 items-center justify-center rounded-xl border border-line bg-surface"><Text className="font-bold text-ink">-1分</Text></TouchableOpacity><TouchableOpacity accessibilityLabel="加一分钟" onPress={()=>handleAddMinutes(1)} className="flex-1 min-h-10 items-center justify-center rounded-xl border border-line bg-surface"><Text className="font-bold text-ink">+1分</Text></TouchableOpacity></View>}</View>
+                </View>
+                {activeTimerFromOtherStep && <Text className="mt-2 text-xs text-copy-muted">当前计时由第 {timerOriginStep!+1} 步启动；不会随步骤自动替换。{!targetStepDuration ? "本步需手动计时。" : ""}</Text>}
+                {(isTimerRunning || timerSeconds>0) && timerOriginStep === undefined && <Text className="mt-2 text-xs text-copy-muted">旧计时来源未记录，保留当前计时。</Text>}
+              </View>
+            </View>}
+            {cookingSteps[currentStep+1] && <TouchableOpacity onPress={handleNextStep} className="mx-2 min-h-11 flex-row items-center gap-2 rounded-2xl bg-warm-soft px-4"><Text className="font-bold text-brand">下一步</Text><Text numberOfLines={1} className="flex-1 text-xs text-copy-muted">{cookingSteps[currentStep+1].text}</Text><FontAwesome6 name="chevron-right" size={12} colorClassName="accent-brand"/></TouchableOpacity>}
           </View>
         ) : (
           /* 📋 FULL TIMELINE OVERVIEW (全部步骤总览视图) */
-          <View className="pb-44 pt-2">
+          <View className="pb-3 pt-2">
             <View className="bg-surface rounded-[24px] p-5 border border-line shadow-sm">
               <View className="flex-row items-center justify-between mb-4">
                 <Text className="text-base font-bold text-brand-strong">全部烹饪步骤</Text>
@@ -1061,31 +1023,32 @@ export default function CookingModeScreen() {
               <View className="gap-3">
                 {cookingSteps.map((step, idx) => {
                   const isCurrent = idx === currentStep;
+                  const isCompleted = progress.completed.includes(idx);
                   return (
                     <TouchableOpacity
                       key={idx}
                       onPress={() => {
-                        setCurrentStep(idx);
+                        moveToStep(idx);
                         setViewMode("hero");
                       }}
                       className={`flex-row items-start p-4 rounded-2xl border ${
                         isCurrent
                           ? "bg-brand-soft border-brand"
-                          : step.completed
+                          : isCompleted
                           ? "bg-background-secondary border-transparent opacity-60"
                           : "bg-surface border-line"
                       }`}
                     >
                       <View
                         className={`w-7 h-7 rounded-full items-center justify-center mr-3 mt-0.5 ${
-                          step.completed
+                          isCompleted
                             ? "bg-brand-fill"
                             : isCurrent
                             ? "bg-highlight"
                             : "bg-background-secondary"
                         }`}
                       >
-                        {step.completed ? (
+                        {isCompleted ? (
                           <FontAwesome6 name="check" size={12} colorClassName="accent-on-brand" />
                         ) : (
                           <Text
@@ -1100,7 +1063,7 @@ export default function CookingModeScreen() {
                       <View className="flex-1">
                         <Text
                           className={`text-sm leading-6 font-bold ${
-                            step.completed
+                            isCompleted
                               ? "text-copy-muted line-through"
                               : isCurrent
                               ? "text-brand-strong"
@@ -1111,7 +1074,7 @@ export default function CookingModeScreen() {
                         </Text>
                         {step.duration ? (
                           <Text className="text-[11px] text-copy-muted mt-1">
-                            建议耗时: {formatDurationText(step.duration)}
+                            原方时长：{formatDurationText(step.duration)}
                           </Text>
                         ) : null}
                       </View>
@@ -1240,59 +1203,13 @@ export default function CookingModeScreen() {
         </View>
       )}
 
-      {/* 🛠️ UNIFIED BOTTOM CONTROL CAPSULE DOCK (全合一底栏控制胶囊) */}
-      <View className="absolute bottom-6 left-4 right-4 bg-surface/95 backdrop-blur-md rounded-full p-2 flex-row items-center gap-2 shadow-2xl border border-line">
-        {/* Prev Step Button */}
-        <TouchableOpacity
-          onPress={handlePrevStep}
-          disabled={currentStep === 0}
-          className={`w-10 h-10 rounded-full items-center justify-center border ${
-            currentStep === 0
-              ? "bg-background-secondary border-line opacity-30"
-              : "bg-background-secondary border-line active:bg-background-secondary"
-          }`}
-        >
-          <FontAwesome6 name="chevron-left" size={14} colorClassName="accent-ink" />
-        </TouchableOpacity>
-
-        {/* Direct Voice Mic Button (Tap to trigger direct recording HUD) */}
-        <TouchableOpacity
-          onPress={handleToggleDirectMic}
-          className={`w-10 h-10 rounded-full items-center justify-center shadow-xs active:scale-95 ${
-            realtimeVoice.active || isVoiceRecording
-              ? "bg-critical-fill"
-              : "bg-highlight"
-          }`}
-        >
-          <FontAwesome6
-            name={realtimeVoice.active || isVoiceRecording ? "square" : "microphone"}
-            size={realtimeVoice.active || isVoiceRecording ? 12 : 14}
-            colorClassName={realtimeVoice.active || isVoiceRecording ? "accent-on-brand" : "accent-ink"}
-          />
-        </TouchableOpacity>
-
-        {/* AI Kitchen Mentor Q&A Button (Soft Mint Green) */}
-        <TouchableOpacity
-          onPress={() => setShowAIChat(true)}
-          className="w-10 h-10 rounded-full bg-brand-soft border border-brand/20 items-center justify-center active:bg-brand-soft shadow-xs"
-        >
-          <FontAwesome6 name="robot" size={14} colorClassName="accent-brand" />
-        </TouchableOpacity>
-
-        {/* Primary Step Action Button */}
-        <TouchableOpacity
-          onPress={handleNextStep}
-          className="flex-1 h-10 rounded-full bg-brand-fill items-center justify-center flex-row gap-2 shadow-md active:bg-brand-fill"
-        >
-          <Text className="text-white font-black text-sm tracking-wide" numberOfLines={1}>
-            {currentStep < cookingSteps.length - 1 ? "完成此步，下一步" : "完成烹饪!"}
-          </Text>
-          <FontAwesome6
-            name={currentStep < cookingSteps.length - 1 ? "arrow-right" : "check"}
-            size={12}
-            colorClassName="accent-on-brand"
-          />
-        </TouchableOpacity>
+      <View className="mx-4 mb-1 flex-row justify-end items-center gap-2">        <TouchableOpacity accessibilityLabel="语音助手" onPress={handleToggleDirectMic} className={"h-11 w-10 items-center justify-center rounded-full "+(realtimeVoice.active||isVoiceRecording?"bg-critical-fill":"bg-warm-soft")}><FontAwesome6 name={realtimeVoice.active||isVoiceRecording?"square":"microphone"} size={14} colorClassName={realtimeVoice.active||isVoiceRecording?"accent-on-brand":"accent-ink"}/></TouchableOpacity>
+        <TouchableOpacity accessibilityLabel="AI 烹饪导师" onPress={()=>setShowAIChat(true)} className="h-11 w-10 items-center justify-center rounded-full bg-brand-soft"><FontAwesome6 name="robot" size={14} colorClassName="accent-brand"/></TouchableOpacity>
+      </View>
+      <View className="mx-4 mb-2 flex-row items-center gap-2">
+        <TouchableOpacity accessibilityLabel="上一步" onPress={handlePrevStep} disabled={currentStep===0} className={"min-h-14 items-center justify-center rounded-2xl border border-line bg-surface px-3 "+(currentStep===0?"opacity-40":"")}><FontAwesome6 name="chevron-left" size={12} colorClassName="accent-ink"/><Text className="mt-1 text-xs font-bold text-ink">上一步</Text></TouchableOpacity>
+        <TouchableOpacity accessibilityLabel="全览" onPress={()=>setViewMode(value=>value==="hero"?"timeline":"hero")} className="min-h-14 items-center justify-center rounded-2xl border border-line bg-surface px-3"><FontAwesome6 name="list-ul" size={12} colorClassName="accent-ink"/><Text className="mt-1 text-xs font-bold text-ink">全览</Text></TouchableOpacity>
+        <TouchableOpacity accessibilityRole="button" onPress={handleNextStep} className="min-h-14 flex-1 items-center justify-center rounded-2xl bg-brand-fill px-2"><Text className="text-sm font-black text-white" numberOfLines={1}>{currentStep<cookingSteps.length-1?"完成此步，下一步":"完成烹饪!"}</Text></TouchableOpacity>
       </View>
 
       {/* ⏱️ TIMER QUICK CONTROLS MODAL */}
@@ -1321,7 +1238,7 @@ export default function CookingModeScreen() {
               {formatTime(timerSeconds)}
             </Text>
 
-            <Text className="text-sm text-copy-muted mb-3">{timerMode === "countdown" && timerSeconds === 0 ? "计时已结束。" : ""}{timer.notice || "切换步骤保留当前计时；重置后使用当前步骤时长。系统强制停止应用可能阻止提醒。"}</Text>
+            <Text className="text-sm text-copy-muted mb-3">{timerMode === "countdown" && timerSeconds === 0 ? "计时已结束。" : ""}{timer.notice || "切换步骤保留计时，重置会清零。倒计时可手动加时。"}</Text>
             {/* Mode Switcher */}
             <TouchableOpacity
               onPress={toggleTimerMode}
@@ -1336,12 +1253,14 @@ export default function CookingModeScreen() {
             <View className="flex-row gap-3 mb-6">
               <TouchableOpacity
                 onPress={() => handleAddMinutes(1)}
+                disabled={timerMode !== "countdown"}
                 className="bg-background-secondary px-5 py-2.5 rounded-full border border-line active:bg-highlight"
               >
                 <Text className="text-xs font-bold text-ink">+1 分钟</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => handleAddMinutes(5)}
+                disabled={timerMode !== "countdown"}
                 className="bg-background-secondary px-5 py-2.5 rounded-full border border-line active:bg-highlight"
               >
                 <Text className="text-xs font-bold text-ink">+5 分钟</Text>
@@ -1454,21 +1373,37 @@ export default function CookingModeScreen() {
 
       {/* 🎉 COOKING FINISH CELEBRATION MODAL */}
       <Modal
-        visible={showFinishModal}
+        visible={showFinishModal || Boolean(receipt)}
         animationType="fade"
         transparent
-        onRequestClose={() => setShowFinishModal(false)}
+        onRequestClose={() => receipt ? openReceiptDestination() : !isCompleting && setShowFinishModal(false)}
       >
-        <View className="flex-1 bg-black/70 justify-center px-6">
-          <ScrollView className="max-h-[90%] rounded-[32px] bg-surface" contentContainerClassName="p-6 items-center" keyboardShouldPersistTaps="handled">
-            <View className="w-20 h-20 rounded-full bg-highlight items-center justify-center mb-4 shadow-amber-glow">
-              <FontAwesome6 name="trophy" size={36} colorClassName="accent-ink" />
+        <View className="flex-1 bg-background" style={{paddingTop:Math.max(insets.top,12),paddingBottom:Math.max(insets.bottom,12)}}>
+          <View className="flex-row items-center justify-between px-4 py-2 border-b border-line"><TouchableOpacity accessibilityLabel="返回灶台" onPress={()=>receipt ? openReceiptDestination() : !isCompleting && setShowFinishModal(false)} className="min-h-11 justify-center rounded-full border border-line bg-surface px-4"><Text className="font-bold text-ink">‹ 回灶台</Text></TouchableOpacity><Text className="text-base font-black text-ink">完成确认</Text><Text className="rounded-full bg-warm-soft px-3 py-2 text-xs font-bold text-warm">{receipt ? "已确认" : "待确认"}</Text></View>
+          <ScrollView className="flex-1" contentContainerClassName="p-4 items-center" keyboardShouldPersistTaps="handled">
+            {receipt ? receiptContent : productionConflict ? (
+              <View className="w-full gap-4">
+                <Text accessibilityRole="alert" className="text-critical">{productionConflict}</Text>
+                <TouchableOpacity onPress={openPreparedMeals} className="min-h-12 items-center justify-center rounded-xl bg-brand-fill">
+                  <Text className="font-bold text-white">查看待吃餐</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={continueQueue} className="min-h-11 items-center justify-center">
+                  <Text className="font-bold text-brand">返回队列</Text>
+                </TouchableOpacity>
+              </View>
+            ) : completion.pending ? (
+              <View className="w-full gap-3">
+                {pendingNotice}
+                <TouchableOpacity disabled={isCompleting} onPress={() => setShowFinishModal(false)} className="min-h-11 justify-center">
+                  <Text className="text-center text-copy-muted">稍后确认</Text>
+                </TouchableOpacity>
+              </View>
+            ) : (<>
+            <View className="mb-3 w-full rounded-[24px] bg-brand-fill p-4">
+              <Text className="text-xl font-black text-white">出锅了！{title || "自制菜品"}</Text>
+              <Text className="mt-2 text-sm font-semibold text-white">本次制作 · 确认库存与食用</Text>
             </View>
-
-            <Text className="text-2xl font-black text-brand-strong text-center">烹饪圆满完成！</Text>
-            <Text className="text-xs text-copy-muted mt-1 mb-5 text-center leading-5">
-              您已成功完成了【{title || "自制菜品"}】的全部 {cookingSteps.length} 个步骤！
-            </Text>
+            <View className="w-full rounded-2xl border border-brand/30 bg-brand-soft p-4"><Text className="text-base font-black text-ink">进食记录状态 · {eatenServings || "0"} 份</Text><Text className="mt-2 text-sm leading-6 text-copy-muted">完成做饭不等于实际进食。默认 0 份，不会自动登记；确认后才会保存制作与所选库存操作。</Text></View>
 
             {(queueContext?.productionMeals?.length ?? 0) > 1 && <View className="mb-3 w-full"><Text className="font-bold text-ink">共用一次制作 · 共 {queueContext?.plannedServings} 份</Text>{queueContext?.productionMeals?.map((meal, index) => <Text key={index} className="mt-1 text-copy-muted">{meal.date} · {({ breakfast: "早餐", lunch: "午餐", dinner: "晚餐", snack: "加餐" })[meal.mealType]} · {meal.servings} 份</Text>)}</View>}
             <MealProductionFields produced={producedServings} eaten={eatenServings} onProducedChange={setProducedServings} onEatenChange={setEatenServings} />
@@ -1512,7 +1447,7 @@ export default function CookingModeScreen() {
             {/* Actions */}
             <View className="w-full gap-3">
               <View className="rounded-2xl border border-line bg-background-secondary p-3">
-                <Text className="text-[10px] font-black text-ink">库存扣减方式</Text>
+                <Text className="text-base font-black text-ink">确认库存处理</Text><Text className="mt-1 text-xs text-copy-muted">确认后才扣减；仅扣已勾选的实际使用食材</Text>
                 <View className="mt-2 flex-row gap-1.5">
                   {([
                     ["estimated", "按菜谱预计"],
@@ -1522,68 +1457,71 @@ export default function CookingModeScreen() {
                     <TouchableOpacity
                       key={value}
                       onPress={() => setInventoryConsumptionMode(value)}
-                      className={`flex-1 items-center rounded-xl px-1 py-2 ${inventoryConsumptionMode === value ? "bg-brand-fill" : "bg-surface"}`}
+                      className={`flex-1 min-h-11 items-center justify-center rounded-xl px-1 py-2 border ${inventoryConsumptionMode === value ? "bg-brand-soft border-brand" : "bg-surface border-line"}`}
                     >
-                      <Text className={`text-[9px] font-black ${inventoryConsumptionMode === value ? "text-white" : "text-copy-muted"}`}>{label}</Text>
+                      <Text className={`text-xs font-black ${inventoryConsumptionMode === value ? "text-brand-strong" : "text-ink"}`}>{label}</Text>
                     </TouchableOpacity>
                   ))}
                 </View>
+                <View className="mt-3 gap-2">{ingredients.map((ingredient,index)=><TouchableOpacity key={index} accessibilityRole="checkbox" accessibilityState={{checked:ingredient.checked}} onPress={()=>handleCheckIngredient(index)} className="min-h-12 flex-row items-center gap-3 rounded-xl border border-line bg-surface px-3 py-2"><View className={"h-6 w-6 rounded-md border items-center justify-center "+(ingredient.checked?"border-brand bg-brand-fill":"border-line")}>{ingredient.checked&&<FontAwesome6 name="check" size={11} colorClassName="accent-on-brand"/>}</View><View className="flex-1"><Text className="font-bold text-ink">{ingredient.name}</Text><Text className="text-xs text-copy-muted">{ingredient.amount || "用量未标注"}</Text></View><Text className="text-xs text-copy-muted">{ingredient.checked?"选中":"未选"}</Text></TouchableOpacity>)}</View>
+                {inventoryConsumptionMode === "all" ? <Text className="mt-2 text-xs text-warm">整项用完会扣除所选同名食材的现有库存批次，仅在确实用完时选择。</Text> : null}
                 {inventoryConsumptionMode === "actual" ? (
                   <View className="mt-2 gap-1.5">
-                    {ingredients.filter((ingredient) => ingredient.checked).slice(0, 5).map((ingredient) => (
-                      <View key={ingredient.name} className="flex-row items-center rounded-xl bg-surface px-3">
+                    {ingredients.map((ingredient, index) => ingredient.checked && (
+                      <View key={index} className="flex-row items-center rounded-xl bg-surface px-3">
                         <Text className="min-w-0 flex-1 text-[10px] font-bold text-ink" numberOfLines={1}>{ingredient.name}</Text>
                         <TextInput
-                          value={actualConsumptionAmounts[ingredient.name] ?? ingredient.amount}
-                          onChangeText={(value) => setActualConsumptionAmounts((current) => ({ ...current, [ingredient.name]: value }))}
+                          value={actualConsumptionAmounts[index] ?? ingredient.amount}
+                          onChangeText={(value) => setActualConsumptionAmounts((current) => ({ ...current, [index]: value }))}
                           placeholder="如 200g"
                           placeholderTextColorClassName="accent-copy-muted"
                           className="h-9 w-24 text-right text-[10px] font-black text-brand"
                         />
                       </View>
                     ))}
-                    {ingredients.filter((ingredient) => ingredient.checked).length > 5 ? (
-                      <Text className="text-[9px] text-copy-muted">其余食材沿用菜谱预计用量</Text>
-                    ) : null}
                   </View>
                 ) : null}
                 <Text className="mt-2 text-[9px] leading-4 text-copy-muted">优先扣减更早到期批次；不可换算单位不会被强行扣减。</Text>
               </View>
-              <TouchableOpacity
+              {!!finishError && <Text accessibilityRole="alert" className="text-sm leading-5 text-critical">{finishError}</Text>}
+            </View>
+            </>)}
+          </ScrollView>
+          {!receipt && !productionConflict && !completion.pending ? <View className="border-t border-line bg-surface px-4 pt-3 gap-2">              <TouchableOpacity
                 onPress={() => finishCooking(true)}
                 disabled={isCompleting}
-                className="bg-highlight py-4 rounded-2xl items-center justify-center flex-row gap-2 shadow-md active:opacity-90"
+                className="bg-brand-fill min-h-14 py-4 rounded-2xl items-center justify-center flex-row gap-2 shadow-sm active:opacity-90"
               >
                 {isCompleting ? (
-                  <ActivityIndicator size="small" colorClassName="accent-ink" />
+                  <ActivityIndicator size="small" colorClassName="accent-on-brand" />
                 ) : (
                   <>
-                    <FontAwesome6 name="boxes-packing" size={15} colorClassName="accent-ink" />
-                    <Text className="text-ink font-black text-sm">
+                    <FontAwesome6 name="boxes-packing" size={15} colorClassName="accent-on-brand" />
+                    <Text className="text-white font-black text-sm">
                       {inventoryConsumptionMode === "estimated" ? "按预计扣减并保存制作" : inventoryConsumptionMode === "actual" ? "按实际用量扣减并保存" : "整项用完并保存制作"}
                     </Text>
                   </>
                 )}
               </TouchableOpacity>
 
+              <View className="flex-row gap-2">
               <TouchableOpacity
                 onPress={() => finishCooking(false)}
                 disabled={isCompleting}
-                className="bg-brand-fill py-3.5 rounded-2xl items-center justify-center flex-row gap-2 shadow-md active:opacity-90"
+                className="flex-1 min-h-12 border border-line bg-surface rounded-2xl items-center justify-center flex-row gap-2"
               >
-                <FontAwesome6 name="utensils" size={14} colorClassName="accent-on-brand" />
-                <Text className="text-white font-bold text-sm">保存制作，不扣原料</Text>
+                <Text className="text-ink font-bold text-sm">保存制作，不扣原料</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
                 onPress={() => setShowFinishModal(false)}
                 disabled={isCompleting}
-                className="py-2.5 items-center justify-center active:opacity-70"
+                className="flex-1 min-h-12 border border-line bg-surface rounded-2xl items-center justify-center"
               >
                 <Text className="text-copy-muted text-xs font-semibold">稍后保存</Text>
               </TouchableOpacity>
-            </View>
-          </ScrollView>
+              </View>
+</View> : null}
         </View>
       </Modal>
 

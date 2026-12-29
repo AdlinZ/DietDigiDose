@@ -39,6 +39,9 @@
   :root {
     @variant light {
       /* 食光烙记 semantic product palette */
+      --kitchen-sage: #E5E9D9;
+      --kitchen-sand: #F5E8D5;
+      --kitchen-paper: #FFFCF6;
       --brand: #2D6A4F;
       --brand-fill: #2D6A4F;
       --brand-strong: #1B4332;
@@ -120,6 +123,9 @@
     }
 
     @variant dark {
+      --kitchen-sage: #203D31;
+      --kitchen-sand: #443426;
+      --kitchen-paper: #202821;
       --brand: #74C69D;
       --brand-fill: #2D6A4F;
       --brand-strong: #B7E4C7;
@@ -198,6 +204,9 @@
 
 @theme inline static {
   /* Product semantic colors. Use these in app screens instead of raw hex values. */
+  --color-kitchen-sage: var(--kitchen-sage);
+  --color-kitchen-sand: var(--kitchen-sand);
+  --color-kitchen-paper: var(--kitchen-paper);
   --color-brand: var(--brand);
   --color-brand-fill: var(--brand-fill);
   --color-brand-strong: var(--brand-strong);

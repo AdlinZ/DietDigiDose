@@ -57,4 +57,21 @@ export async function verifyPreparedMealPrecision(diet: DietRecordsService, user
   assert.equal((await current(concurrentMeal.id)).remaining_servings, 0);
   assert.equal((await current(concurrentMeal.id)).version, 2);
   assert.equal(await intakeCount(concurrentMeal.id), 2);
+
+
+  const correctionMeal = await produce("portion-correction", 0);
+  const portionIntake = { idempotency_key: `${prefix}:portion-intake`, version: 1, type: "eat" as const, servings: 0.5 };
+  const intake = await diet.applyMealEvent(userId, correctionMeal.id, portionIntake);
+  const correctionId = Number((intake.diet_record as {id: number}).id);
+  const changes = await Promise.all([0,1].map(() => diet.correctPortion(userId,correctionId,{servings:0.75,expected_servings:0.5})));
+  assert.deepEqual(changes.map(row => row?.amount),["0.75份","0.75份"]);
+  assert.equal((await current(correctionMeal.id)).remaining_servings,0.25);
+  assert.equal((await current(correctionMeal.id)).version,3);
+  assert.equal(await intakeCount(correctionMeal.id),1);
+  assert.equal((await diet.applyMealEvent(userId,correctionMeal.id,portionIntake)).repeated,true);
+  await assert.rejects(diet.correctPortion(userId,correctionId,{servings:0.8,expected_servings:0.5}),/刷新/);
+  await assert.rejects(diet.correctPortion(userId,correctionId,{servings:1.2,expected_servings:0.75}),/不足/);
+  await diet.remove(userId,correctionId,"undo_eating");
+  assert.equal((await current(correctionMeal.id)).remaining_servings,1);
+  assert.equal(await intakeCount(correctionMeal.id),0);
 }

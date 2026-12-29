@@ -1,3 +1,5 @@
+import { conflict, correctPreparedPortion, correctHouseholdPortion, correctedReceipt, effectiveIntake, unchangedOrStale, type PortionCorrection } from "./intakeCorrection.js";
+import { reservationTotals } from "../households/reservations.js";
 import { assertPostgresPlanExecution } from "../recipes/postgresRepository.js";
 import { productionReservations, validateProductionTargets, type ProductionTarget } from "../mealPlans/commonProduction.js";
 import { parseJson } from "../mealPlans/formatters.js";
@@ -8,8 +10,9 @@ import { mealEventIdentity, replayMealEvent } from "./mealEventIdentity.js";
 import { coreLoopEnvironment } from "../../services/coreLoopEnvironment.js";
 import { appendPostgresMaintenanceEvent } from "../planMaintenance/postgresEventWriter.js";
 import { randomUUID } from "node:crypto";
+import { directRecommendationSelection } from "./directRecommendationSelection.js";
 import type { PreparedMealEventInput } from "@dietdigidose/contracts";
-import { formatPreparedMeal, mealConsumptionRecord, transitionMeal, roundServings, undoMealIntake, undoHouseholdMealIntake } from "./preparedMeals.js";
+import { assertSameQueuedProduction, formatPreparedMeal, mealConsumptionRecord, transitionMeal, roundServings, undoMealIntake, undoHouseholdMealIntake } from "./preparedMeals.js";
 import type { Pool, PoolClient } from "pg";
 import type { InventoryConsumptionData, InventoryConsumptionResponse } from "@dietdigidose/contracts";
 import { InventoryQuantityError, type InventoryConsumption } from "../../services/inventoryQuantity.js";
@@ -69,6 +72,64 @@ export class PostgresDietRecordsRepository implements DietRecordsRepository {
     });
   }
 
+  async update(userId: number, id: number, record: PreparedDietRecord) {
+    return this.transaction(async client => {
+      await lockMealPlanning(client, userId);
+      const updated = await client.query(`UPDATE diet_records
+        SET meal_type=$1,food_name=$2,amount=$3,calories=$4,protein=$5,carbs=$6,fat=$7,recorded_at=$8,recorded_time=$9,image_url=$10
+        WHERE id=$11 AND user_id=$12 AND NOT EXISTS (SELECT 1 FROM prepared_meal_events WHERE diet_record_id=diet_records.id AND user_id=diet_records.user_id)
+        AND NOT EXISTS (SELECT 1 FROM household_meal_events WHERE diet_record_id=diet_records.id AND user_id=diet_records.user_id) RETURNING *`,
+        [record.meal_type, record.food_name, record.amount, record.calories ?? null, record.protein ?? null, record.carbs ?? null,
+        record.fat ?? null, record.recorded_at, record.recorded_time, record.image_url || null, id, userId]);
+      if (updated.rows[0]) return updated.rows[0] as Record<string, unknown>;
+      if ((await client.query("SELECT 1 FROM diet_records WHERE id=$1 AND user_id=$2", [id, userId])).rowCount)
+        throw new InventoryQuantityError("DIET_RECORD_LINKED", "此记录关联食用份量，请从原记录撤销误记后重新登记");
+      return null;
+    });
+  }
+
+  async correctPortion(userId: number, id: number, change: PortionCorrection) {
+    return this.transaction(async client => {
+      await lockMealPlanning(client,userId);
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))",[`prepared-meals:${userId}`]);
+      const record = (await client.query(`SELECT * FROM diet_records WHERE id=$1 AND user_id=$2 FOR UPDATE`,[id,userId])).rows[0];
+      if (!record) return null;
+      const readEvent = async (table: "household_meal_events" | "prepared_meal_events") =>
+        (await client.query(`SELECT * FROM ${table} WHERE diet_record_id=$1 AND user_id=$2`,[id,userId])).rows[0];
+      const household = await readEvent("household_meal_events");
+      const event = household ?? await readEvent("prepared_meal_events");
+      if (!event) throw conflict("此条是手动记录，请使用编辑");
+      const save = async (next: PreparedDietRecord) =>
+        (await client.query(`UPDATE diet_records SET amount=$1,calories=$2,protein=$3,carbs=$4,fat=$5 WHERE id=$6 AND user_id=$7 RETURNING *`,[next.amount,next.calories ?? null,next.protein ?? null,next.carbs ?? null,next.fat ?? null,id,userId])).rows[0] as Record<string,unknown>;
+      if (unchangedOrStale(event,change)) return record;
+      if (household) {
+      await client.query(`SELECT id FROM households WHERE id=$1 FOR KEY SHARE`,[event.household_id]);
+        const member = (await client.query(`SELECT id FROM household_members WHERE household_id=$1 AND user_id=$2 FOR SHARE`,[event.household_id,userId])).rows[0] as {id:number} | undefined;
+        if (!member || Number(member.id) !== Number(event.membership_id)) throw conflict("家庭成员身份已变化");
+        const meal = (await client.query(`SELECT * FROM household_meal_batches WHERE id=$1 AND household_id=$2 FOR UPDATE`,[event.meal_id,event.household_id])).rows[0];
+        if (!meal) throw conflict();
+        const reservations = (await client.query(`SELECT membership_id,servings FROM household_meal_reservations WHERE meal_id=$1`,[meal.id])).rows as Record<string,unknown>[];
+        const next = correctHouseholdPortion(meal,event,record,change.servings,reservationTotals(reservations,Number(member.id)));
+        if (next.reservation > 0) await client.query(`INSERT INTO household_meal_reservations(meal_id,membership_id,servings) VALUES($1,$2,$3) ON CONFLICT(meal_id,membership_id) DO UPDATE SET servings=excluded.servings`,[meal.id,member.id,next.reservation]);
+        else await client.query(`DELETE FROM household_meal_reservations WHERE meal_id=$1 AND membership_id=$2`,[meal.id,member.id]);
+        await client.query(`UPDATE household_meal_batches SET remaining_servings=$1,version=$2,updated_at=CURRENT_TIMESTAMP WHERE id=$3`,[next.remaining,next.version,meal.id]);
+        await client.query(`UPDATE household_meal_events SET result_json=$1::jsonb WHERE id=$2`,[correctedReceipt(event,{servings:change.servings,version:next.version,reservedUsed:next.reservedUsed}),event.id]);
+        return save(next.record);
+      }
+      const raw = (await client.query(`SELECT * FROM prepared_meals WHERE id=$1 AND user_id=$2 FOR UPDATE`,[event.prepared_meal_id,userId])).rows[0];
+      if (!raw) throw conflict();
+      const meal = formatPreparedMeal(raw);
+      const allocations = new PostgresMealAllocationsRepository(client);
+      const next = correctPreparedPortion(meal,event,record,change.servings,await allocations.list(userId,meal.id));
+      if (next.allocation) await allocations.update(userId,next.allocation);
+      await client.query(`UPDATE prepared_meals SET remaining_servings=$1,version=$2,updated_at=CURRENT_TIMESTAMP WHERE id=$3 AND user_id=$4`,[next.remaining,next.version,meal.id,userId]);
+      await client.query(`UPDATE prepared_meal_events SET result_json=$1::jsonb WHERE id=$2`,[correctedReceipt(event,{servings:change.servings,version:next.version,allocation:next.allocation}),event.id]);
+      await appendPostgresMaintenanceEvent(client, { userId, kind: "intake_correction", sourceId: `${event.id}:${next.version}`,
+        subjectId: meal.id, details: { mode: "adjust_portion", version: next.version, planItemId: meal.plan_item_id } });
+      return save(next.record);
+    });
+  }
+
   async remove(userId: number, id: number, mode?: "undo_eating" | "delete_intake") {
     return this.transaction(async client => {
       // Same account lock as production and consumption, before reading event state.
@@ -89,9 +150,10 @@ export class PostgresDietRecordsRepository implements DietRecordsRepository {
           if (!member || Number(member.id) !== Number(householdEvent.membership_id)) throw new InventoryQuantityError("PREPARED_MEAL_CORRECTION_CONFLICT","家庭成员身份已变化，不能归还份量；可仅删除个人摄入");
           const meal = (await client.query("SELECT * FROM household_meal_batches WHERE id=$1 AND household_id=$2 FOR UPDATE",[householdEvent.meal_id,householdEvent.household_id])).rows[0];
           if (!meal) throw new InventoryQuantityError("PREPARED_MEAL_CORRECTION_CONFLICT","家庭批次不存在，无法归还份量");
-          restored = undoHouseholdMealIntake(meal,householdEvent);
-          if (Number(householdEvent.reserved_servings_used) > 0) await client.query("INSERT INTO household_meal_reservations(meal_id,membership_id,servings) VALUES($1,$2,$3) ON CONFLICT(meal_id,membership_id) DO UPDATE SET servings=household_meal_reservations.servings+excluded.servings",
-            [householdEvent.meal_id,householdEvent.membership_id,householdEvent.reserved_servings_used]);
+          const effective = effectiveIntake(householdEvent);
+          restored = undoHouseholdMealIntake(meal,effective);
+          if (effective.reserved_servings_used > 0) await client.query("INSERT INTO household_meal_reservations(meal_id,membership_id,servings) VALUES($1,$2,$3) ON CONFLICT(meal_id,membership_id) DO UPDATE SET servings=household_meal_reservations.servings+excluded.servings",
+            [householdEvent.meal_id,householdEvent.membership_id,effective.reserved_servings_used]);
           await client.query("UPDATE household_meal_batches SET remaining_servings=$1,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=$2",[restored,householdEvent.meal_id]);
         }
         await client.query("INSERT INTO household_meal_intake_corrections(id,user_id,event_id,original_diet_record_id,mode,result_json) VALUES($1,$2,$3,$4,$5,$6::jsonb)",
@@ -108,12 +170,13 @@ export class PostgresDietRecordsRepository implements DietRecordsRepository {
         if (!mode) throw new InventoryQuantityError("PREPARED_MEAL_DELETE_MODE_REQUIRED", "此记录关联待吃餐，请选择撤销误记食用或仅删除摄入记录");
         const row = (await client.query("SELECT * FROM prepared_meals WHERE id=$1 AND user_id=$2 FOR UPDATE", [event.prepared_meal_id, userId])).rows[0];
         const meal = formatPreparedMeal(row);
-        const next = mode === "undo_eating" ? undoMealIntake(meal, event) : meal;
+        const effective = effectiveIntake(event);
+        const next = mode === "undo_eating" ? undoMealIntake(meal, effective) : meal;
         if (mode === "undo_eating") {
           const changed = await client.query("UPDATE prepared_meals SET remaining_servings=$1,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=$2 AND user_id=$3 AND version=$4", [next.remaining_servings, meal.id, userId, meal.version]);
           if (changed.rowCount !== 1) throw new InventoryQuantityError("PREPARED_MEAL_CORRECTION_CONFLICT", "餐食已变化，请刷新后重试");
           const allocationRepository = new PostgresMealAllocationsRepository(client);
-          const allocation = restoredAllocation(await allocationRepository.list(userId, meal.id), event.result_json, Number(event.servings));
+          const allocation = restoredAllocation(await allocationRepository.list(userId, meal.id), effective.result_json, effective.servings);
           if (allocation) await allocationRepository.update(userId, allocation);
         }
         await client.query("INSERT INTO prepared_meal_intake_corrections(id,user_id,event_id,original_diet_record_id,mode,result_json) VALUES($1,$2,$3,$4,$5,$6::jsonb)",
@@ -224,6 +287,7 @@ export class PostgresDietRecordsRepository implements DietRecordsRepository {
 
   private async productionBefore(client: PoolClient, userId: number, input: PreparedCookingCompletion) {
     const production = input.production!;
+    const fromQueue = Boolean(production.queue_item_id);
     if (production.queue_item_id) {
       const plans = (await client.query("SELECT i.id,i.version FROM meal_plan_items i JOIN cooking_queue_items q ON q.id=i.queue_item_id AND q.user_id=i.user_id WHERE i.user_id=$1 AND i.queue_item_id=$2 ORDER BY CASE WHEN i.id=q.source_plan_item_id THEN 0 ELSE 1 END,i.id", [userId, production.queue_item_id])).rows;
       const plan = production.plan_item_id ? plans.find(row => row.id === production.plan_item_id) : plans[0];
@@ -242,7 +306,11 @@ export class PostgresDietRecordsRepository implements DietRecordsRepository {
     }
     const existing = (await client.query("SELECT result_json FROM prepared_meals WHERE user_id=$1 AND (idempotency_key=$2 OR queue_item_id=$3 OR plan_item_id=$4)",
       [userId, input.idempotency_key, production.queue_item_id ?? null, production.plan_item_id ?? null])).rows[0];
-    if (existing) return { ...existing.result_json, repeated: true };
+    if (existing) {
+      const receipt = existing.result_json;
+      if (fromQueue) assertSameQueuedProduction(input, receipt);
+      return { ...receipt, repeated: true };
+    }
     if (production.queue_item_id) {
       const row = (await client.query("SELECT version,status,recipe_id,recipe_snapshot_json,source_plan_item_id FROM cooking_queue_items WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR UPDATE", [production.queue_item_id, userId])).rows[0];
       if (!row || Number(row.version) !== production.queue_version || ["completed", "cancelled"].includes(row.status) || (input.recipe_id && Number(row.recipe_id) !== input.recipe_id)) throw new InventoryQuantityError("MEAL_SOURCE_CONFLICT", "制作队列已变化，请刷新后重试");
@@ -281,7 +349,15 @@ export class PostgresDietRecordsRepository implements DietRecordsRepository {
       await allocations.reserve(userId, targets[0].planId, productionReservations(targets, production, id));
       meal.allocations = await allocations.list(userId, id);
     }
-    const selectionEvidence = queueSnapshot?.selectionEvidence ?? null;
+    const start = !production.queue_item_id && !production.plan_item_id && input.recommendation_start_event_id && input.recipe_id
+      ? (await client.query(`SELECT e.id,e.request_id,e.recipe_id,e.created_at,e.scoring_version,e.metadata_json
+        FROM recipe_recommendation_events e JOIN recipe_recommendation_requests r
+          ON r.id=e.request_id AND r.user_id=e.user_id AND r.surface='home' AND r.scoring_version=e.scoring_version
+        WHERE e.id=$1 AND e.user_id=$2 AND e.recipe_id=$3 AND e.event_type='start' AND e.surface='home'
+          AND NOT EXISTS (SELECT 1 FROM prepared_meals p WHERE p.user_id=e.user_id
+            AND p.result_json->'selection_evidence'->>'startEventId'=e.id)`,
+        [input.recommendation_start_event_id,userId,input.recipe_id])).rows[0] : undefined;
+    const selectionEvidence = queueSnapshot?.selectionEvidence ?? directRecommendationSelection(start);
     const response = { metric_environment: coreLoopEnvironment(), selection_evidence: selectionEvidence, prepared_meal: meal, diet_record: record, consumed_inventory_item_ids: consumedIds, inventory_consumption_changes: changes, repeated: false };
     await client.query("UPDATE prepared_meals SET result_json=$1::jsonb WHERE id=$2", [JSON.stringify(response), id]);
     if (record) await client.query("INSERT INTO prepared_meal_events(id,user_id,prepared_meal_id,idempotency_key,event_type,servings,recorded_at,diet_record_id,result_json) VALUES($1,$2,$3,$4,'eat',$5,$6,$7,$8::jsonb)",

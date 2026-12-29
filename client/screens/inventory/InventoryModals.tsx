@@ -1,4 +1,10 @@
-import { ActivityIndicator, Modal, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { useState } from "react";
+import { ActivityIndicator, Image, Modal, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { QuantityWheel } from "./QuantityWheel";
+import { SwipeIntakeRow } from "./SwipeIntakeRow";
+import { ReviewStepper, StorageText } from "./IntakeVisuals";
+import { splitIntakeQuantity } from "./catalogSelection";
+import { quantityFields } from "./intakeEntry";
 import FontAwesome6 from "@/components/ThemedFontAwesome6";
 import { useCSSVariable } from "uniwind";
 
@@ -121,6 +127,7 @@ export function ExpiredCleanupModal({
 interface BatchReviewModalProps {
   locked?: boolean;
   error?: string;
+  photoUri?: string;
   visible: boolean;
   foods: DetectedFood[];
   saving: boolean;
@@ -131,26 +138,44 @@ interface BatchReviewModalProps {
   onMergeDuplicates?: () => void;
 }
 
-export function BatchReviewModal({ visible, foods, saving, locked = false, error, onClose, onChange: changeFoods, onSave, onAddItem, onMergeDuplicates }: BatchReviewModalProps) {
+export function BatchReviewModal(props: BatchReviewModalProps) {
+  return props.visible ? <BatchReviewContent key={props.photoUri} {...props} /> : null;
+}
+
+function BatchReviewContent({ visible, foods, saving, locked = false, error, onClose, onChange: changeFoods, onSave, onAddItem, onMergeDuplicates, photoUri }: BatchReviewModalProps) {
   const [brand, muted] = useCSSVariable(["--color-brand", "--color-copy-muted"]) as string[];
   const onChange = (next: DetectedFood[]) => { if (!locked && !saving) changeFoods(next); };
+  const [expandedId,setExpandedId]=useState<string|null>(null);
+  const [wheelId,setWheelId]=useState<string|null>(null);
+  const [showOriginal,setShowOriginal]=useState(false);
+  const [photoFailed,setPhotoFailed]=useState(false);
+  const [deleted,setDeleted]=useState<{food:DetectedFood;index:number}|null>(null);
+  const wheelFood=foods.find(food=>food.id===wheelId);
+  const changeQuantity=(id:string,quantity:string)=>onChange(foods.map(food=>food.id===id?{...food,quantity,fieldEvidence:{...food.fieldEvidence,quantity:{status:quantityFields(quantity).quantity_value!==null?"known":"unknown",source:"user"}},missingFields:quantityFields(quantity).quantity_value!==null?food.missingFields?.filter(field=>field!=="数量"):food.missingFields}:food));
+  const stepQuantity=(food:DetectedFood,dir:number)=>{const q=splitIntakeQuantity(food.quantity);if(!q.amount){setWheelId(food.id);return;}const step=q.unit==="克"?50:1;const next=Math.round((q.amount+dir*step)*1000)/1000;changeQuantity(food.id,next>0?String(next)+q.unit:"");};
+  const removeRecognized=(item:DetectedFood)=>{setDeleted({food:item,index:foods.findIndex(f=>f.id===item.id)});onChange(foods.filter(food=>food.id!==item.id));};
   const allSelected = foods.length > 0 && foods.every((food) => food.selected);
   const selectedCount = foods.filter((food) => food.selected).length;
 
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
+    <Modal visible={visible} animationType="slide" transparent onRequestClose={() => {
+      if (showOriginal) setShowOriginal(false);
+      else if (wheelFood) setWheelId(null);
+      else onClose();
+    }}>
       <View className="flex-1 justify-end bg-black/40">
-        <View className="max-h-[88%] rounded-t-[32px] bg-surface px-page pt-page pb-6" accessibilityViewIsModal>
+        <View className="h-[94%] rounded-t-[28px] bg-surface px-4 pt-4 pb-6" accessibilityViewIsModal>
           <View className="flex-row items-start justify-between border-b border-line pb-4">
             <View className="flex-1 pr-3">
-              <Text className="text-lg font-black text-ink" accessibilityRole="header">批量确认识别结果</Text>
-              <Text className="mt-1 text-caption leading-4 text-copy-muted">已添加 {foods.length} 种食材；取消勾选不需要入库的项目。</Text>
+              <Text className="text-lg font-black text-ink" accessibilityRole="header">待添加清单</Text>
+              <Text className="mt-1 text-caption leading-4 text-copy-muted">共 {foods.length} 项待核对，点确认前不会入库。</Text>
             </View>
             <TouchableOpacity onPress={onClose} accessibilityRole="button" accessibilityLabel="关闭识别结果" className="min-h-touch min-w-touch items-center justify-center rounded-full bg-canvas">
               <FontAwesome6 name="xmark" size={17} color={muted} />
             </TouchableOpacity>
           </View>
 
+          {photoUri&&!photoFailed&&<TouchableOpacity onPress={()=>setShowOriginal(true)} accessibilityLabel="查看识别原图" className="mt-2 flex-row items-center gap-2 self-start rounded-xl border border-line px-3 py-2"><FontAwesome6 name="image" size={13} colorClassName="accent-brand"/><Text className="text-sm font-bold text-brand">查看原图</Text></TouchableOpacity>}
           {error ? <Text accessibilityRole="alert" className="mt-3 text-xs text-critical">{error}</Text> : null}
           {!locked && onAddItem && (
             <View className="mt-3">
@@ -177,12 +202,11 @@ export function BatchReviewModal({ visible, foods, saving, locked = false, error
             </TouchableOpacity>
           ) : null}
 
-          <ScrollView className="mt-3" showsVerticalScrollIndicator={false} contentContainerClassName="gap-2 pb-3" accessibilityLiveRegion="polite">
+          <ScrollView className="mt-3 flex-1" showsVerticalScrollIndicator={false} contentContainerClassName="pb-3" accessibilityLiveRegion="polite">
             {foods.map((item) => (
-              <View
-                key={item.id}
+              <SwipeIntakeRow key={item.id} disabled={locked||saving} onRemove={()=>removeRecognized(item)}><View
                 pointerEvents={locked || saving ? "none" : "auto"}
-                className={`rounded-card border p-3.5 ${item.selected ? "border-brand/30 bg-brand-soft" : "border-line bg-canvas opacity-disabled"}`}
+                className={item.selected ? "border-b border-line py-3" : "border-b border-line py-3 opacity-disabled"}
               >
                 <View className="flex-row items-center">
                   <TouchableOpacity
@@ -200,12 +224,16 @@ export function BatchReviewModal({ visible, foods, saving, locked = false, error
                     className="h-10 min-w-0 flex-1 text-body font-black text-ink"
                     accessibilityLabel="食材名称"
                   />
-                  <TouchableOpacity onPress={() => onChange(foods.filter((food) => food.id !== item.id))} accessibilityLabel={`删除${item.foodName}`} className="h-9 w-9 items-center justify-center">
+                  <TouchableOpacity onPress={() => removeRecognized(item)} accessibilityLabel={`删除${item.foodName}`} className="h-9 w-9 items-center justify-center">
                     <FontAwesome6 name="trash-can" size={11} colorClassName="accent-critical" />
                   </TouchableOpacity>
                 </View>
-                {item.selected ? (
-                  <View className="mt-2 gap-2">
+                {item.selected ? <>
+                    <View className="mt-1 flex-row flex-wrap items-center justify-between gap-2">
+                      <TouchableOpacity onPress={()=>setExpandedId(expandedId===item.id?null:item.id)} className="min-h-10 flex-1 justify-center"><Text className="text-xs text-copy-muted"><StorageText location={item.suggestedStorageLocation}/> · {item.expirationDate||"未设到期日"} {expandedId===item.id?"▴":"▾"}</Text></TouchableOpacity>
+                      <ReviewStepper name={item.foodName} quantity={item.quantity} onReduce={()=>stepQuantity(item,-1)} onIncrease={()=>stepQuantity(item,1)} onEdit={()=>setWheelId(item.id)} disabled={locked||saving}/>
+                    </View>
+                  {expandedId===item.id && <View className="mt-2 gap-2">
                     <View className="flex-row gap-2">
                       <View className="flex-1 rounded-xl bg-surface px-3">
                         <Text className="pt-2 text-[9px] font-bold text-copy-muted">{item.fieldEvidence?.quantity?.status === "estimated" ? "数量与单位（识别估计）" : "数量与单位"}</Text>
@@ -247,14 +275,15 @@ export function BatchReviewModal({ visible, foods, saving, locked = false, error
                     </View>
                     <InventoryFieldEvidence evidence={item.fieldEvidence} />
                     {item.missingFields?.length ? <Text className="text-[9px] font-bold text-critical">待确认：{item.missingFields.join("、")}</Text> : null}
-                  </View>
-                ) : (
+                  </View>}
+                </> : (
                   <Text className="mt-1 text-caption text-copy-muted">已排除，不会入库</Text>
                 )}
-              </View>
+              </View></SwipeIntakeRow>
             ))}
           </ScrollView>
 
+          {deleted&&!locked&&!saving&&<View className="flex-row items-center justify-between bg-brand-soft p-3"><Text className="text-sm text-brand">已移除 {deleted.food.foodName}</Text><TouchableOpacity onPress={()=>{const next=[...foods];next.splice(Math.min(deleted.index,next.length),0,deleted.food);onChange(next);setDeleted(null);}}><Text className="font-bold text-brand">撤销</Text></TouchableOpacity></View>}
           <View className="mt-3 flex-row gap-3">
             <TouchableOpacity
               onPress={() => onChange(foods.map((item) => ({ ...item, selected: !allSelected })))}
@@ -274,10 +303,12 @@ export function BatchReviewModal({ visible, foods, saving, locked = false, error
               accessibilityLabel={`一键批量入库 ${selectedCount} 项`}
               accessibilityState={{ disabled: saving || selectedCount === 0, busy: saving }}
             >
-              {saving ? <ActivityIndicator colorClassName="accent-on-brand" /> : <Text className="text-base font-black text-white">一键批量入库 {selectedCount} 项</Text>}
+              {saving ? <ActivityIndicator colorClassName="accent-on-brand" /> : <Text className="text-base font-black text-white">确认添加 {selectedCount} 项</Text>}
             </TouchableOpacity>
           </View>
         </View>
+        {showOriginal&&photoUri&&<View accessibilityViewIsModal className="absolute inset-0 z-50 justify-center bg-ink px-4"><TouchableOpacity accessibilityLabel="关闭原图" onPress={()=>setShowOriginal(false)} className="mb-4 h-12 self-end justify-center px-3"><Text className="text-white">关闭</Text></TouchableOpacity><Image accessibilityLabel="识别原始照片" source={{uri:photoUri}} onError={()=>{setPhotoFailed(true);setShowOriginal(false);}} style={{width:"100%",height:"75%"}} resizeMode="contain"/></View>}
+        {wheelFood&&!locked&&!saving&&<QuantityWheel key={wheelFood.id} name={wheelFood.foodName} value={wheelFood.quantity} onCancel={()=>setWheelId(null)} onSave={quantity=>{changeQuantity(wheelFood.id,quantity);setWheelId(null);}}/>}
       </View>
     </Modal>
   );

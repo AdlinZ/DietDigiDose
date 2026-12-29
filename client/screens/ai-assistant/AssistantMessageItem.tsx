@@ -1,3 +1,5 @@
+import { scanWaiting, shiyuError, visibleScanError } from "./errorCopy";
+import { agentMessageText } from "./taskState";
 import { InventoryFieldEvidence } from "@/components/InventoryFieldEvidence";
 import { approvalFields, editApprovalField, getActionScopeDescription, isEditableAction } from "./approvalFields";
 import { useCallback, useEffect, useState } from "react";
@@ -110,7 +112,7 @@ export function AssistantMessageItem({
     setActionError(null);
     setEditorError(null);
     try { await action(); return true; } catch (error) {
-      const message = error instanceof Error ? error.message : "请重试或刷新任务状态";
+      const message = shiyuError(error, "没能确认这项操作。请先查看任务状态，再决定是否重试。");
       setActionError(message);
       setEditorError(message);
       return false;
@@ -128,7 +130,7 @@ export function AssistantMessageItem({
       const success = await runAgentAction(() => onAgentResume(msg.id, agent!.run.id, editedActions.length ? "edit" : "reject", editedActions));
       if (success) setEditorVisible(false);
     } catch (error) {
-      setEditorError(error instanceof Error ? error.message : "批准内容格式无效");
+      setEditorError(shiyuError(error, "没能提交修改。请检查填写的内容再试。"));
     }
   };
 
@@ -141,19 +143,19 @@ export function AssistantMessageItem({
                 >
                   {msg.sender === "ai" && (
                     <Image
-                      source={require("@/assets/shiyu-avatar.jpg")}
-                      className="w-9 h-9 rounded-full border border-highlight mr-2.5 mt-0.5 shadow-xs"
+                      source={require("@/assets/images/shiyu.png")}
+                      className="mr-2 mt-1 h-9 w-9 rounded-full bg-kitchen-sage"
                       resizeMode="cover"
                     />
                   )}
 
                   <View
-                    className={`${msg.inventoryScanCard ? "max-w-[90%]" : "max-w-[78%]"} p-4 rounded-3xl shadow-xs ${
+                    className={`${msg.inventoryScanCard ? "flex-1" : "max-w-[84%]"} p-4 rounded-3xl shadow-xs ${
                       msg.sender === "user"
-                        ? "bg-brand-fill rounded-tr-none"
+                        ? "bg-brand-fill rounded-tr-md"
                         : msg.status === "failed"
                           ? "bg-danger-soft border border-critical/40 rounded-tl-none"
-                          : "bg-surface border border-line rounded-tl-none"
+                          : "bg-kitchen-paper border border-line rounded-tl-md"
                     }`}
                   >
                     {msg.imageUri || msg.imageRunId ? (
@@ -182,9 +184,9 @@ export function AssistantMessageItem({
                       </TouchableOpacity>
                     ) : null}
                     {msg.sender === "ai" ? (
-                      <AIMarkdown content={msg.text} />
+                      <AIMarkdown content={agent?.run.status === "failed" ? agentMessageText(agent.run) : msg.text} />
                     ) : (
-                      <Text className="text-xs leading-6 font-bold text-white">
+                      <Text className="text-[15px] leading-6 text-on-brand">
                         {msg.text}
                       </Text>
                     )}
@@ -278,7 +280,6 @@ export function AssistantMessageItem({
                           </TouchableOpacity>
                         ) : agent.run.status === "failed" ? (
                           <View className="border-t border-critical/30 bg-danger-soft px-3 py-3">
-                            <Text className="text-[10px] leading-4 text-critical">{agent.run.error?.message || "Agent 执行失败"}</Text>
                             <TouchableOpacity disabled={approvalBusy} onPress={() => void runAgentAction(() => onAgentRetry(msg.id, agent.run.id))} className="mt-2 items-center rounded-xl bg-brand-fill py-2.5 disabled:opacity-50">
                               <Text className="text-xs font-bold text-white">重试任务</Text>
                             </TouchableOpacity>
@@ -382,7 +383,7 @@ export function AssistantMessageItem({
                           </View>
                           <View className="rounded-full bg-surface px-2 py-1">
                             <Text className="text-[9px] font-bold text-brand">
-                              {msg.inventoryScanCard.status === "processing" ? "识别中" : msg.inventoryScanCard.status === "undone" ? "已撤销" : msg.inventoryScanCard.status === "saved" ? "已入库" : "待确认"}
+                              {msg.inventoryScanCard.status === "processing" ? "识别中" : msg.inventoryScanCard.status === "undone" ? "已撤销" : msg.inventoryScanCard.status === "saved" ? "已入库" : msg.inventoryScanCard.status === "failed" ? (msg.inventoryScanCard.error === scanWaiting ? "待查看" : "未识别") : "待确认"}
                             </Text>
                           </View>
                         </View>
@@ -395,13 +396,15 @@ export function AssistantMessageItem({
                           </View>
                         ) : msg.inventoryScanCard.status === "failed" ? (
                           <View className="py-4">
-                            <Text className="text-[11px] leading-5 text-critical">{msg.inventoryScanCard.error}</Text>
-                            <TouchableOpacity
-                              onPress={() => onOpenInventoryAdd()}
-                              className="mt-3 items-center rounded-xl bg-brand-fill py-2.5"
-                            >
-                              <Text className="text-xs font-bold text-white">重新拍摄</Text>
-                            </TouchableOpacity>
+                            <Text className="text-[11px] leading-5 text-critical">{visibleScanError(msg.inventoryScanCard.error)}</Text>
+                            {msg.inventoryScanCard.error !== scanWaiting && (
+                              <TouchableOpacity
+                                onPress={() => onOpenInventoryAdd()}
+                                className="mt-3 items-center rounded-xl bg-brand-fill py-2.5"
+                              >
+                                <Text className="text-xs font-bold text-white">重新录入</Text>
+                              </TouchableOpacity>
+                            )}
                           </View>
                         ) : (
                           <View className="mt-2.5 gap-2">

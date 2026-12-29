@@ -131,17 +131,18 @@ export class RecommendationsService {
     const profile = formatRecommendationProfile(await this.repository.profile(userId));
     profile.kitchen = resolveKitchenPreferences(profile.kitchen, override);
     const timeBudget = input.maxCookTime ?? resolveKitchenPreferences(profile.kitchen).meal_time_minutes;
-    const [inventory, kitchenware, recipes, favoriteIds, recentIds, learning, diet, dailyCaloriesTarget] = await Promise.all([
+    const [inventory, kitchenware, recipes, favoriteIds, recentIds, learning, diet, dailyCaloriesTarget, eatenTodayIds] = await Promise.all([
       this.repository.inventory(userId), this.repository.kitchenware(userId), this.repository.recipes({
         category: input.category, search: input.search, timeBudget,
       }), this.repository.favoriteRecipeIds(userId), this.repository.recentRecipeIds(userId),
       this.repository.learningData(userId), this.repository.dietTotals(userId, date),
       this.repository.dailyCaloriesTarget(userId),
+      input.surface === "home" && !input.search ? this.repository.consumedRecipeIdsOn(userId, date) : Promise.resolve([]),
     ]);
     const requirementEntries = await Promise.all(recipes.map(async (recipe) => [Number(recipe.id), await this.kitchenware.requirements(Number(recipe.id))] as const));
     const compatibilityEntries = await Promise.all(recipes.map(async (recipe) => [Number(recipe.id), await this.kitchenware.evaluateRequirements(userId, Number(recipe.id))] as const));
     const dataset: RecommendationDataset = {
-      profile, inventory, kitchenware, recipes, favoriteIds, recentIds, skippedIds: effectiveDislikeRecipeIds(learning), explicitDislikedIds: Object.entries(learningOverrides(learning.settings)).filter(([,value]) => value.value === "dislike").map(([id]) => Number(id)), diet, dailyCaloriesTarget,
+      profile, inventory, kitchenware, recipes, favoriteIds, recentIds, eatenTodayIds, skippedIds: effectiveDislikeRecipeIds(learning), explicitDislikedIds: Object.entries(learningOverrides(learning.settings)).filter(([,value]) => value.value === "dislike").map(([id]) => Number(id)), diet, dailyCaloriesTarget,
       requirements: new Map(requirementEntries) as RecommendationDataset["requirements"],
       compatibility: new Map(compatibilityEntries) as RecommendationDataset["compatibility"],
     };

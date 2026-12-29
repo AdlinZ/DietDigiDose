@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
 import { createServer, type Server } from "node:http";
@@ -101,6 +102,71 @@ test("unset or disabled main assistant uses the compatibility route without dire
     assert.match(response.run.reply!, /番茄先炒出汁/);
     const { getAgentRunInput } = await import("../src/services/agent/repository.js");
     assert.equal((await getAgentRunInput(response.run.id))?.input.metadata?.mainAssistantEnabled, false);
+  }
+});
+
+test("issue 227: real chat and resume endpoints keep five turns, task identity and chat isolation", async () => {
+  calls = [];
+  const root = `http://127.0.0.1:${(appServer.address() as AddressInfo).port}/api/v1/ai`;
+  async function post(route: string, input: unknown) {
+    const response = await fetch(root + route, {
+      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${userToken}` },
+      body: JSON.stringify(input), signal: AbortSignal.timeout(15_000),
+    });
+    return { status: response.status, body: await response.json() as { run: { id: string; sessionId: string }; code?: string } };
+  }
+  let messages: Array<{ role: "user" | "assistant"; content: string }> = [];
+  const sessionId = "issue-227-five-turns";
+  const turns = [
+    ["帮我排两顿饭，只给建议不用保存", "参考 plan-227：第一顿番茄炖豆腐，第二顿辣椒炒蛋。"],
+    ["第二顿别放辣", "参考 plan-227：第一顿番茄炖豆腐，第二顿葱花炒蛋。"],
+    ["第一顿加菌菇，别改第二顿", "参考 plan-227：第一顿番茄菌菇豆腐，第二顿葱花炒蛋。"],
+    ["第二顿改成蒸蛋，保持不辣", "参考 plan-227：第一顿番茄菌菇豆腐，第二顿清蒸蛋。"],
+    ["都按家里的库存算，但不要改任何记录", "为几个人？"],
+  ];
+  const runIds = new Set<string>();
+  for (const [index, [prompt, reply]] of turns.entries()) {
+    const previousReply = messages.at(-1)?.content;
+    messages = [...messages, { role: "user", content: prompt }];
+    answers = [index === 4 ? { goal: "核对人数", specialists: [], needsInput: reply } : { goal: "备餐建议", specialists: [], reply }];
+    const { status, body } = await post("/chat", { sessionId, messages });
+    assert.equal(status, 202);
+    const run = await runtime.waitForSupervisorRunCompletion(body.run.id);
+    assert.equal(run.sessionId, sessionId);
+    assert.ok(!runIds.has(run.id), "a new turn should have its own run");
+    runIds.add(run.id);
+    assert.equal(run.status, index === 4 ? "awaiting_input" : "completed", JSON.stringify(run.error));
+    const sent = calls.at(-1)!.messages.map(message => message.content).join("\n");
+    assert.ok(sent.includes(prompt));
+    if (previousReply) assert.ok(sent.includes(previousReply));
+    if (index === 4) assert.equal(run.pendingInput?.question, reply); else assert.ok(run.reply?.startsWith(reply));
+    messages.push({ role: "assistant", content: reply });
+    if (index === 4) {
+      const fixture = { goal: "两人备餐", specialists: [], reply: "按两个人考虑，保持两顿菜不变。" };
+      answers = [fixture];
+      const resumed = await post(`/agent-runs/${run.id}/resume`, { input: "两个人" });
+      assert.equal(resumed.status, 200);
+      assert.equal(resumed.body.run.id, run.id);
+      const continued = await runtime.waitForSupervisorRunCompletion(run.id);
+      assert.equal(continued.status, "completed", JSON.stringify(continued.error));
+      const downstream = calls.at(-1)!.messages.map(message => message.content).join("\n");
+      for (const expected of ["为几个人？", "两个人", prompt, "plan-227", "番茄菌菇豆腐", "清蒸蛋"]) assert.ok(downstream.includes(expected), expected);
+      const duplicate = await post(`/agent-runs/${run.id}/resume`, { input: "两个人" });
+      assert.equal(duplicate.status, 409);
+    }
+  }
+  assert.equal(calls.length, 6);
+  answers = [{ goal: "新会话", specialists: [], reply: "新的对话。" }];
+  const fresh = await post("/chat", { sessionId: "issue-227-new-chat", messages: [{ role: "user", content: "你好，重新开始" }] });
+  assert.equal(fresh.status, 202);
+  const freshRun = await runtime.waitForSupervisorRunCompletion(fresh.body.run.id);
+  assert.equal(freshRun.status, "completed", JSON.stringify(freshRun.error));
+  assert.equal(freshRun.sessionId, "issue-227-new-chat");
+  const freshPrompt = calls.at(-1)!.messages.map(message => message.content).join("\n");
+  for (const old of ["plan-227", "第二顿别放辣", "按家里的库存算"]) assert.ok(!freshPrompt.includes(old), old);
+  for (const id of [...runIds, freshRun.id]) {
+    const row = db.prepare("SELECT COUNT(*) AS count FROM agent_actions WHERE run_id = ?").get(id) as { count: number };
+    assert.equal(row.count, 0);
   }
 });
 
@@ -229,10 +295,114 @@ test("business proposals wait for approval and edits execute once", async () => 
   assert.equal(created.run.status, "awaiting_approval", JSON.stringify({ error: created.run.error, systems: calls.map((call) => call.messages.map((message) => message.content).slice(0, 1)) }));
   const action = created.run.pendingApproval!.actions[0];
   answers = [{ reply: "已记录饮水500毫升。" }];
-  const completed = await runtime.resumeSupervisorRun(userId, created.run.id, { decision: "edit", actions: [{ ...action, payload: { ...action.payload, waterMl: 500 } }] }, 10000);
-  assert.equal(completed.status, "completed", JSON.stringify(db.prepare("SELECT error_message FROM agent_runs WHERE id = ?").get(completed.id)));
-  await assert.rejects(runtime.resumeSupervisorRun(userId, created.run.id, { decision: "approve" }), /当前不等待/);
+  const endpoint = `http://127.0.0.1:${(appServer.address() as AddressInfo).port}/api/v1/ai/agent-runs/${created.run.id}`;
+  const headers = { "content-type": "application/json", authorization: `Bearer ${userToken}` };
+  const body = JSON.stringify({ decision: "edit", actions: [{ ...action, payload: { ...action.payload, waterMl: 500 } }] });
+  const countRecords = () => (db.prepare("SELECT COUNT(*) AS count FROM health_logs WHERE user_id=? AND water_ml=500").get(userId) as { count: number }).count;
+  const before = countRecords();
+  // The proxy forwards the confirm, waits for the API to commit, then drops
+  // the connection before the client receives any HTTP response.
+  let upstreamStatus: number | undefined;
+  let upstreamError: unknown;
+  const dropReceipt = createServer(async (request, response) => {
+    try {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk as Buffer);
+      const committed = await fetch(endpoint + "/resume", {
+        method: "POST", headers, body: Buffer.concat(chunks).toString(), signal: AbortSignal.timeout(10_000),
+      });
+      await committed.arrayBuffer();
+      upstreamStatus = committed.status;
+    } catch (error) { upstreamError = error; }
+    finally { response.destroy(); }
+  });
+  await new Promise<void>((resolve) => dropReceipt.listen(0, "127.0.0.1", resolve));
+  try {
+    await assert.rejects(fetch(`http://127.0.0.1:${(dropReceipt.address() as AddressInfo).port}/resume`, {
+      method: "POST", headers, body, signal: AbortSignal.timeout(15_000),
+    }), (error: unknown) => error instanceof TypeError && error.cause instanceof Error
+      && (error.cause as NodeJS.ErrnoException).code === "UND_ERR_SOCKET");
+    assert.ifError(upstreamError);
+    assert.equal(upstreamStatus, 200);
+  } finally { await new Promise<void>((resolve) => dropReceipt.close(() => resolve())); }
+  const observed = await fetch(endpoint, { headers, signal: AbortSignal.timeout(10_000) });
+  assert.equal(observed.status, 200);
+  const receipt = await observed.json() as { run: { id: string; status: string }; actions: Array<{ id: string; status: string }>; events: Array<{ sequence: number }> };
+  assert.equal(receipt.run.id, created.run.id);
+  assert.equal(receipt.run.status, "completed");
+  assert.deepEqual(receipt.actions.map(value => value.status), ["executed"]);
+  const sequence = Math.max(...receipt.events.map(value => value.sequence));
+  assert.ok(Number.isFinite(sequence));
+  const repoll = await fetch(endpoint + "?afterSequence=" + sequence, { headers, signal: AbortSignal.timeout(10_000) });
+  assert.equal(repoll.status, 200);
+  const reloaded = await repoll.json() as typeof receipt;
+  assert.deepEqual(reloaded.events, []);
+  assert.deepEqual(reloaded.actions, receipt.actions);
+  const replay = await fetch(endpoint + "/resume", { method: "POST", headers, body, signal: AbortSignal.timeout(10_000) });
+  assert.equal(replay.status, 409);
+  await replay.arrayBuffer();
+  assert.equal(countRecords(), before + 1);
   assert.equal((db.prepare("SELECT COUNT(*) AS count FROM agent_actions WHERE run_id=? AND status='executed'").get(created.run.id) as { count: number }).count, 1);
+});
+
+test("issue 228: undo is atomic across expiry, fresh receipts and intervening edits", async () => {
+  const base = `http://127.0.0.1:${(appServer.address() as AddressInfo).port}/api/v1/ai/agent-runs`;
+  const headers = { authorization: `Bearer ${userToken}` };
+  const iso = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const make = (name: string, entries: Array<{ age: number; version?: number }>) => {
+    const runId = randomUUID();
+    db.prepare(`INSERT INTO agent_runs (id,user_id,session_id,modality,source,status,input_json,checkpoint_thread_id)
+      VALUES (?,?,?,'text','assistant','completed','{}',?)`).run(runId, userId, name, runId);
+    const items = entries.map(({ age, version = 1 }, index) => {
+      const id = randomUUID(), actionId = randomUUID(), time = iso(age);
+      db.prepare(`INSERT INTO shopping_list_items (id,user_id,name,amount,category,checked,version,source_run_id)
+        VALUES (?,?,?,'1份','蔬菜',0,?,?)`).run(id, userId, `${name}-${index}`, version, runId);
+      db.prepare(`INSERT INTO agent_actions (id,run_id,user_id,action_type,risk_level,status,payload_json,result_json,idempotency_key,executed_at,created_at)
+        VALUES (?,?,?,'add_shopping_items','low','executed','{}',?,?,?,?)`)
+        .run(actionId, runId, userId, JSON.stringify({ itemIds: [id] }), actionId, time, time);
+      return { id, actionId, time, version };
+    });
+    return { url: base + "/" + runId, items };
+  };
+  const get = async (url: string) => {
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(10_000) });
+    assert.equal(res.status, 200);
+    return await res.json() as { actions: Array<{ id: string; status: string; undoAvailableUntil?: string }> };
+  };
+  const undo = async (url: string) => {
+    const response = await fetch(url + "/undo", { method: "POST", headers, signal: AbortSignal.timeout(10_000) });
+    return { status: response.status, body: await response.json() as { error?: string; result?: { undone: number } } };
+  };
+  const checkItems = (items: ReturnType<typeof make>["items"], removed: boolean) => {
+    for (const item of items) {
+      const row = db.prepare("SELECT deleted_at,version FROM shopping_list_items WHERE id=?").get(item.id) as { deleted_at: string | null; version: number };
+      assert.equal(Boolean(row.deleted_at), removed);
+      assert.equal(row.version, item.version + Number(removed));
+    }
+  };
+
+  const expired = make("undo-window-mixed-228", [{ age: 11 }, { age: 1 }]);
+  const expiredAgain = await undo(expired.url);
+  assert.equal(expiredAgain.status, 409);
+  assert.match(expiredAgain.body.error!, /过期/);
+  assert.ok((await get(expired.url)).actions.every(a => !a.undoAvailableUntil && a.status === "executed"));
+  checkItems(expired.items, false);
+
+  const conflict = make("undo-version-conflict-228", [{ age: 2, version: 2 }, { age: 1 }]);
+  const blocked = await undo(conflict.url);
+  assert.ok(blocked.status >= 400);
+  assert.match(blocked.body.error!, /发生变化/);
+  checkItems(conflict.items, false);
+  assert.ok((await get(conflict.url)).actions.every(a => a.status === "executed"));
+
+  const fresh = make("undo-fresh-228", [{ age: 2 }, { age: 1 }]);
+  const expectedDeadline = new Date(Date.parse(fresh.items[0].time) + 10 * 60_000).toISOString();
+  assert.deepEqual((await get(fresh.url)).actions.map(a => a.undoAvailableUntil), [expectedDeadline, expectedDeadline]);
+  assert.deepEqual(await undo(fresh.url), { status: 200, body: { success: true, result: { undone: 2 } } });
+  assert.ok((await get(fresh.url)).actions.every(a => a.status === "undone" && !a.undoAvailableUntil));
+  checkItems(fresh.items, true);
+  assert.equal((await undo(fresh.url)).body.result?.undone, 0);
+  checkItems(fresh.items, true);
 });
 
 test("history is bounded and retains latest references", () => {

@@ -92,8 +92,33 @@ function fakeRepository(overrides: Partial<CookingQueueRepository> = {}): Cookin
 
 describe("cooking queue module", () => {
   test("formats SQLite text JSON and PostgreSQL JSONB identically", () => {
-    assert.deepEqual(formatQueueItem(row).ingredients, ["番茄"]);
+    assert.deepEqual(formatQueueItem(row).ingredients, [{ name: "番茄", amount: "" }]);
     assert.equal(formatQueueItem({ ...row, recipe_snapshot_json: JSON.stringify({ title: "番茄炒蛋", ingredients: ["番茄"] }) }).title, "番茄炒蛋");
+  });
+
+  test("does not turn ambiguous legacy quantities into deductible amounts", () => {
+    const lines = ["盐适量", "米 1/2杯", "糖 10～20克", "鸡蛋 1 至 2 个", "鱼约200g", "葱 半根",
+      "盐适量 2g", "糖 少许（可选） 5克", "水约为 250ml", "牛奶 ≈ 200ml", "米 １～2杯", "油 不多于 5ml", "鸡蛋 一至二或3个"];
+    assert.deepEqual(formatQueueItem({ ...row, current_ingredients_json: lines }).ingredients,
+      lines.map(name => ({ name, amount: "" })));
+  });
+
+  test("preserves exact amounts with punctuation, decimals and names containing 约", () => {
+    const lines = ["纽约牛排 200g", "五花肉：0.25 kg", "牛奶: 250 ml", "鸡蛋2个"];
+    assert.deepEqual(formatQueueItem({ ...row, current_ingredients_json: lines }).ingredients, [
+      { name: "纽约牛排", amount: "200g" }, { name: "五花肉", amount: "0.25 kg" },
+      { name: "牛奶", amount: "250 ml" }, { name: "鸡蛋", amount: "2个" },
+    ]);
+  });
+
+  test("normalizes legacy use amounts, preserves structured fields and honors planned snapshots", () => {
+    const current = JSON.stringify(["全麦面包 2片", "鸡蛋 2个", "牛油果 60g", "盐适量", null, {name: " 豆腐 ", amount: " 100g ", group: "主料"}]);
+    assert.deepEqual(formatQueueItem({ ...row, current_ingredients_json: current }).ingredients, [
+      {name: "全麦面包", amount: "2片"}, {name: "鸡蛋", amount: "2个"}, {name: "牛油果", amount: "60g"},
+      {name: "盐适量", amount: ""}, {name: "豆腐", amount: "100g", group: "主料"},
+    ]);
+    assert.deepEqual(formatQueueItem({ ...row, current_ingredients_json: current, source_plan_item_id: "plan" }).ingredients,
+      [{name: "番茄", amount: ""}]);
   });
 
   test("rejects invalid state transitions before persistence", async () => {

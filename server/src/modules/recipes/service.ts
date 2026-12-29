@@ -1,3 +1,4 @@
+import { parseLegacyRecipeIngredient } from "../../utils/legacyRecipeIngredient.js";
 import { createHash } from "node:crypto";
 import { reviewedExecution } from "./execution.js";
 import { recipeMinutesSchema } from "../../utils/recipeMinutes.js";
@@ -256,7 +257,7 @@ export class RecipesService {
       const imageUrl = typeof recipe.image_url === "string" && recipe.image_url.startsWith("/media/")
         ? `${origin.protocol}://${origin.host || "localhost:9090"}${recipe.image_url}` : recipe.image_url;
       const ingredients = parseArray(recipe.ingredients_json).map((item) => {
-        if (typeof item === "string") return { name: item.trim(), amount: "", group: "" };
+        if (typeof item === "string") return { ...parseLegacyRecipeIngredient(item), group: "" };
         const ingredient = item as Row;
         return { name: String(ingredient?.name || "").trim(), amount: String(ingredient?.amount || "").trim(),
           ingredient_id: ingredient?.ingredient_id ?? null, ingredient_concept_id: ingredient?.ingredient_concept_id ?? null,

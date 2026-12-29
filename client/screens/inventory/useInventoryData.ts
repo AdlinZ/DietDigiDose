@@ -48,13 +48,16 @@ function sameRecipeQuery(left: RecipeCatalogQuery, right: RecipeCatalogQuery) {
     && left.scope === right.scope;
 }
 
-export function useInventoryData(authFetch: ApiFetch, isAuthenticated: boolean, userId?: number | null) {
+export function useInventoryData(authFetch: ApiFetch, isAuthenticated: boolean, userId?: number | null, surface: "all" | "pantry" | "recipes" = "all") {
+  const readsRecipes = surface !== "pantry";
+  const readsKitchenware = surface !== "recipes";
   const queryClient = useQueryClient();
   const personalInventoryKey = useMemo(() => inventoryQueryKeys.personal(userId), [userId]);
   const [recipeQuery, setRecipeQuery] = useState<RecipeCatalogQuery>({});
 
   const inventoryQuery = useQuery({
     refetchOnMount: "always",
+    refetchOnReconnect: "always",
     refetchOnWindowFocus: "always",
     queryKey: personalInventoryKey,
     enabled: isAuthenticated,
@@ -81,6 +84,7 @@ export function useInventoryData(authFetch: ApiFetch, isAuthenticated: boolean, 
     refetchOnMount: "always",
     refetchOnWindowFocus: "always",
     queryKey: inventoryQueryKeys.recipeCatalog(isAuthenticated ? userId : null, recipeQuery),
+    enabled: readsRecipes,
     initialPageParam: null as string | null,
     queryFn: async ({ pageParam }): Promise<RecipePage> => {
       const page = await recipesApi.listPage<Recipe>(
@@ -96,21 +100,21 @@ export function useInventoryData(authFetch: ApiFetch, isAuthenticated: boolean, 
     refetchOnMount: "always",
     refetchOnWindowFocus: "always",
     queryKey: inventoryQueryKeys.kitchenware(userId),
-    enabled: isAuthenticated,
+    enabled: isAuthenticated && readsKitchenware,
     queryFn: () => kitchenwareApi.list<KitchenwareItem>(authFetch),
   });
   const kitchenwareCatalogQuery = useQuery({
     refetchOnMount: "always",
     refetchOnWindowFocus: "always",
     queryKey: inventoryQueryKeys.kitchenwareCatalog,
-    enabled: isAuthenticated,
+    enabled: isAuthenticated && readsKitchenware,
     queryFn: () => kitchenwareApi.catalog<KitchenwareCatalogItem>(authFetch),
   });
   const recipeLibrarySummaryQuery = useQuery({
     refetchOnMount: "always",
     refetchOnWindowFocus: "always",
     queryKey: inventoryQueryKeys.recipeLibrarySummary(userId),
-    enabled: isAuthenticated,
+    enabled: isAuthenticated && readsRecipes,
     queryFn: () => recipesApi.librarySummary(authFetch),
   });
 
@@ -148,16 +152,18 @@ export function useInventoryData(authFetch: ApiFetch, isAuthenticated: boolean, 
   }, [fetchNextRecipePage, recipesQuery.hasNextPage, recipesQuery.isFetchingNextPage]);
 
   const refresh = useCallback(async () => {
-    const operations: Array<Promise<unknown>> = [refetchRecipes()];
-    if (isAuthenticated) operations.push(
-      refetchInventory(),
-      refetchKitchenware(),
-      refetchKitchenwareCatalog(),
-      refetchRecipeLibrarySummary(),
-    );
+    const operations: Array<Promise<unknown>> = [];
+    if (readsRecipes) operations.push(refetchRecipes());
+    if (isAuthenticated) {
+      operations.push(refetchInventory());
+      if (readsKitchenware) operations.push(refetchKitchenware(), refetchKitchenwareCatalog());
+      if (readsRecipes) operations.push(refetchRecipeLibrarySummary());
+    }
     await Promise.allSettled(operations);
   }, [
     isAuthenticated,
+    readsKitchenware,
+    readsRecipes,
     refetchInventory,
     refetchKitchenware,
     refetchKitchenwareCatalog,
@@ -187,6 +193,10 @@ export function useInventoryData(authFetch: ApiFetch, isAuthenticated: boolean, 
     kitchenwareCatalog: kitchenwareCatalogQuery.data ?? [],
     loadingItems: inventoryQuery.isLoading,
     loadingRecipes: recipesQuery.isLoading,
+    inventoryUnavailable: isAuthenticated && !inventoryQuery.data && (inventoryQuery.isError || inventoryQuery.isPaused),
+    recipesUnavailable: readsRecipes && !recipesQuery.data && (recipesQuery.isError || recipesQuery.isPaused),
+    retryInventory: refetchInventory,
+    retryRecipes: refetchRecipes,
     loadingMoreRecipes: recipesQuery.isFetchingNextPage,
     loadingKitchenware: kitchenwareQuery.isLoading || kitchenwareCatalogQuery.isLoading,
     sectionErrors,

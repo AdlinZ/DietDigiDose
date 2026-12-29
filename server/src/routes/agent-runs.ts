@@ -1,4 +1,4 @@
-import { timestampMs, reversibleAgentActions } from "../modules/agentOperations/helpers.js";
+import { agentUndoDeadline, reversibleAgentActions } from "../modules/agentOperations/helpers.js";
 import { Router } from "express";
 import { authMiddleware, type AuthRequest } from "../middleware/auth.js";
 import { validateBody } from "../middleware/validate.js";
@@ -17,11 +17,15 @@ router.get("/agent-runs/:runId", async (req: AuthRequest, res) => {
   if (!row) return res.status(404).json({ error: "Agent Run 不存在或无权访问", code: "AGENT_RUN_NOT_FOUND" });
   const afterSequence = Math.max(0, Number(req.query.afterSequence) || 0);
   const run = toAgentRunSummary(row);
-  const actions = (await getRunActions(row.id, req.userId!)).map((action) => ({
+  const runActions = await getRunActions(row.id, req.userId!);
+  const isReversible = (action: (typeof runActions)[number]) =>
+    action.status === "executed" && reversibleAgentActions.has(action.actionType);
+  const deadline = agentUndoDeadline(runActions.filter(isReversible).map(action => action.executedAt));
+  const undoAvailableUntil = deadline === undefined ? undefined : new Date(deadline).toISOString();
+  const actions = runActions.map((action) => ({
     id: action.id, actionType: action.actionType, status: action.status,
     name: String(action.payload.name || action.payload.foodName || action.payload.title || ""),
-    undoAvailableUntil: reversibleAgentActions.has(action.actionType) && action.status === "executed" && action.executedAt
-      ? new Date(timestampMs(action.executedAt) + 10 * 60_000).toISOString() : undefined,
+    undoAvailableUntil: isReversible(action) ? undoAvailableUntil : undefined,
   }));
   return res.json({ run, actions, events: await listAgentEvents(row.id, req.userId!, afterSequence), solutionCards: buildAgentSolutionCards(run.id, run.artifacts) });
 });

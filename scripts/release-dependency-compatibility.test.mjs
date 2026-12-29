@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
@@ -107,4 +108,20 @@ test('Metro reads image dimensions from disk and from in-memory asset bytes', as
   const fromFile = await assets.getAssetData(file, 'shiyu-web.webp', [], 'web', '/assets');
   assert.deepEqual([fromFile.width, fromFile.height], [592, 592]);
   assert.deepEqual(assets.getAssetSize('webp', bytes, file), { width: 592, height: 592 });
+});
+
+test('Expo CLI unpacks the bundled native template with tar 8 and keeps path transforms', async () => {
+  const { extractNpmTarballAsync } = cliRequire('../src/utils/npm.js');
+  const template = clientRequire.resolve('expo/template.tgz');
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ddd-expo-template-'));
+  try {
+    const digest = await extractNpmTarballAsync(fs.createReadStream(template), {
+      cwd, name: 'PreviewTest', checksumAlgorithm: 'sha256',
+    });
+    assert.equal(digest, createHash('sha256').update(fs.readFileSync(template)).digest('hex'));
+    for (const file of ['android/gradlew', 'android/.gitignore',
+      'android/app/src/main/java/com/previewtest/MainApplication.kt', 'ios/PreviewTest/AppDelegate.swift']) {
+      assert.ok(fs.statSync(path.join(cwd, file)).isFile(), file);
+    }
+  } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
 });

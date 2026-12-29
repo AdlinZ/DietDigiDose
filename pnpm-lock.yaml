@@ -60,6 +60,9 @@ overrides:
   zod@4: 4.6.6
 
 patchedDependencies:
+  '@expo/cli@54.0.26':
+    hash: 98604f0ccf049dad0ac6f1d239145ddb9d09041ed5d66cfab01ed72347c32fad
+    path: patches/@expo__cli@54.0.26.patch
   '@siteed/audio-studio@3.2.1':
     hash: ff7583257734ef204ce228cc3b958f834f2a2b57b8df4725388dba0a901c9608
     path: patches/@siteed__audio-studio@3.2.1.patch
@@ -8602,7 +8605,7 @@ snapshots:
       '@eslint/core': 0.17.0
       levn: 0.4.1
 
-  '@expo/cli@54.0.26(expo-router@6.0.24)(expo@54.0.36)(react-native@0.81.5(@babel/core@7.29.6)(@types/react@19.1.17)(react@19.1.0))':
+  '@expo/cli@54.0.26(patch_hash=98604f0ccf049dad0ac6f1d239145ddb9d09041ed5d66cfab01ed72347c32fad)(expo-router@6.0.24)(expo@54.0.36)(react-native@0.81.5(@babel/core@7.29.6)(@types/react@19.1.17)(react@19.1.0))':
     dependencies:
       '@0no-co/graphql.web': 1.2.0
       '@expo/code-signing-certificates': 0.0.6
@@ -12141,7 +12144,7 @@ snapshots:
   expo@54.0.36(@babel/core@7.29.6)(@expo/metro-runtime@6.1.2)(expo-router@6.0.24)(react-native-webview@13.15.0(react-native@0.81.5(@babel/core@7.29.6)(@types/react@19.1.17)(react@19.1.0))(react@19.1.0))(react-native@0.81.5(@babel/core@7.29.6)(@types/react@19.1.17)(react@19.1.0))(react@19.1.0):
     dependencies:
       '@babel/runtime': 7.28.6
-      '@expo/cli': 54.0.26(expo-router@6.0.24)(expo@54.0.36)(react-native@0.81.5(@babel/core@7.29.6)(@types/react@19.1.17)(react@19.1.0))
+      '@expo/cli': 54.0.26(patch_hash=98604f0ccf049dad0ac6f1d239145ddb9d09041ed5d66cfab01ed72347c32fad)(expo-router@6.0.24)(expo@54.0.36)(react-native@0.81.5(@babel/core@7.29.6)(@types/react@19.1.17)(react@19.1.0))
       '@expo/config': 12.0.14
       '@expo/config-plugins': 54.0.5
       '@expo/devtools': 0.1.8(react-native@0.81.5(@babel/core@7.29.6)(@types/react@19.1.17)(react@19.1.0))(react@19.1.0)

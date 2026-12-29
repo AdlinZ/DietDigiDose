@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { applyMealPhotoPolicy, TASK_POLICY_KEY } from '../src/modules/aiRuntime/taskPolicy.js';
 import { test } from 'node:test';
 import Database from 'better-sqlite3';
 import { AIRuntimeService } from '../src/modules/aiRuntime/service.js';
@@ -149,5 +150,61 @@ test('accepted request snapshots survive a later publication, while newly accept
     });
     const next = await service.captureConfigurationSnapshot();
     await next(async () => assert.equal((await service.config()).chat.apiKey, 'synthetic-secret'));
+  } finally { db.close(); }
+});
+
+
+test('publishes vision and TTS policy together and pins the earlier settings during a run', async () => {
+  const { db, service } = setup();
+  try {
+    const previous = await service.taskPolicy();
+    const run = await service.captureConfigurationSnapshot();
+    const next = { ...previous, ttsModel: 'demo-speech', mealPhotoMinConfidence: 0.8,
+      mealPhotoOutput: 'name_only', receiptGuidance: '按票面逐行识别' };
+    await assert.rejects(service.saveValidatedSettings([{ key: TASK_POLICY_KEY,
+      value: JSON.stringify({ ...next, mealPhotoMinConfidence: 1.1 }) }], await service.draftSettings(), 0), /配置无效/);
+    await service.saveValidatedSettings([{ key: TASK_POLICY_KEY, value: JSON.stringify(next) }], await service.draftSettings(), 0);
+    assert.deepEqual(await service.taskPolicy(), previous);
+    assert.deepEqual(await service.taskPolicy(await service.draftSettings()), next);
+    await publish(service, 1);
+    assert.deepEqual(await run(() => service.taskPolicy()), previous);
+    const effective = await service.taskPolicy();
+    assert.deepEqual(effective, next);
+    assert.deepEqual(applyMealPhotoPolicy({ foodName: '番茄', calories: 42 }, effective), {
+      foodName: '番茄', calories: null, estimatedWeightGrams: null, proteinGrams: null, carbsGrams: null, fatGrams: null,
+      minimumConfidence: 0.8, outputMode: 'name_only',
+    });
+  } finally { db.close(); }
+});
+
+test('stale baseline blocks probes and edits before external work, but can be discarded once', async () => {
+  const { db, service } = setup();
+  try {
+    await service.saveResourceConfiguration(update());
+    await service.saveSettings([{ key: 'AI_MODEL', value: 'other-writer' }]);
+    let probes = 0;
+    await assert.rejects(service.testDraft(1, { service: 'chat', run: async () => { probes++; return { latencyMs: 1 }; } }), /版本/);
+    assert.equal(probes, 0);
+    await assert.rejects(service.saveResourceConfiguration(update(1)), /版本/);
+    const cleared = await service.discardDraft(1);
+    await assert.rejects(service.discardDraft(cleared.revision), /版本/);
+    assert.equal((await service.config()).chat.model, 'other-writer');
+  } finally { db.close(); }
+});
+
+test('speech impact follows individual legacy credential and URL fallbacks despite independent chat binding', async () => {
+  const { db, service } = setup();
+  try {
+    await service.saveResourceConfiguration(update()); await publish(service, 1);
+    const independent = new AIRuntimeService(new SqliteAIRuntimeRepository(db), {
+      AI_API_KEY: 'legacy-synthetic', TTS_API_KEY: 'speech-synthetic', TTS_BASE_URL: 'https://tts.invalid',
+    });
+    for (const [key, value] of [['AI_CHAT_API_KEY', 'new-synthetic'], ['AI_CHAT_BASE_URL', 'https://chat.invalid']]) {
+      const { values, revision } = await service.draftSettingsSnapshot();
+      await service.saveValidatedSettings([{ key, value }], values, revision);
+      assert.deepEqual((await service.resourceConfiguration()).lifecycle.changedServices, ['tts']);
+      assert.deepEqual((await independent.resourceConfiguration()).lifecycle.changedServices, []);
+      await service.discardDraft(revision + 1);
+    }
   } finally { db.close(); }
 });

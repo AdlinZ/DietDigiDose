@@ -349,3 +349,20 @@ it("logout before a pending response prevents any late native scheduling", async
   await act(async () => { finishOld(); });
   expect(mockScheduleNotifications).not.toHaveBeenCalled();
 });
+
+it("starts with compact groups and expands only the chosen settings section", async () => {
+  const group = (title: string) => tree.root.findByProps({ accessibilityLabel: title });
+  const detail = (title: string) => tree.root.findByProps({ testID: title + "-details" });
+  for (const title of ["账号与安全", "外观", "饮食目标", "做饭语音", "通知与提醒", "隐私与数据"]) {
+    expect(group(title).props.accessibilityState.expanded).toBe(false);
+    expect(detail(title).props.style.display).toBe("none");
+    expect(detail(title).props.accessibilityElementsHidden).toBe(true);
+  }
+  await act(async () => { group("通知与提醒").props.onPress(); });
+  expect(detail("通知与提醒").props.style.display).toBe("flex");
+  await act(async () => { group("账号与安全").props.onPress(); });
+  expect(detail("通知与提醒").props.style.display).toBe("none");
+  expect(detail("账号与安全").props.style.display).toBe("flex");
+  await act(async () => { group("账号与安全").props.onPress(); });
+  expect(detail("账号与安全").props.style.display).toBe("none");
+});

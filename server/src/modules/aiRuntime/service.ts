@@ -2,7 +2,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 import { sanitizeAIErrorMessage } from "../../services/aiErrors.js";
 import { RESOURCE_SETTING_KEY, legacyResourceDocument, resourceDocumentSchema, resourceUpdateSchema, applyResourceUpdate, publicResourceDocument, resolveResourceService, serviceIds, serviceCatalog, validateResourceDocument, type ServiceId, resolveToolService, toolServiceIds, toolServiceCatalog, type ToolServiceId } from "./resources.js";
-import { thinkingParameters, runtimePolicySchema } from "./policy.js";
+import { thinkingParameters, runtimePolicySchema, type ModelPolicy } from "./policy.js";
+import { readTaskPolicy, TASK_POLICY_KEY } from "./taskPolicy.js";
 import type { AIRuntimeRepository } from "./repository.js";
 import type { AIConfig, AIUsageInput } from "./types.js";
 
@@ -12,14 +13,14 @@ export const AI_SETTING_KEYS = [
   "AI_VISION_API_KEY", "AI_VISION_BASE_URL", "AI_VISION_MODEL",
   "AI_ASR_API_KEY", "AI_ASR_BASE_URL", "AI_ASR_MODEL",
   "AI_SUPERVISOR_MODEL", "AI_NUTRITION_MODEL", "AI_RECIPE_MODEL", "AI_OPERATIONS_MODEL",
-  "AI_SYSTEM_PROMPT", "AI_RUNTIME_POLICY", RESOURCE_SETTING_KEY,
+  "AI_DRAFT_PROMPT", "AI_SYSTEM_PROMPT", "AI_RUNTIME_POLICY", TASK_POLICY_KEY, RESOURCE_SETTING_KEY,
 ] as const;
 
 export const AI_DRAFT_KEY = "AI_CONFIGURATION_DRAFT_V1";
 const draftSchema = z.object({
   revision: z.number().int().nonnegative(), pending: z.boolean(),
   base: z.record(z.string(), z.string()), values: z.record(z.string(), z.string()),
-  test: z.object({ revision: z.number().int(), scope: z.enum(["configuration-validation", "connection-probe"]), success: z.boolean(),
+  test: z.object({ revision: z.number().int(), scope: z.enum(["configuration-validation", "connection-probe", "vision-probe"]), success: z.boolean(),
     service: z.enum(serviceIds).optional(), latencyMs: z.number().nonnegative().optional() }).optional(),
 });
 
@@ -71,7 +72,8 @@ export class AIRuntimeService {
     delete all[AI_DRAFT_KEY];
     const stored = raw ? draftSchema.parse(JSON.parse(raw)) : undefined;
     const draft = stored?.pending ? stored : { revision: Math.max(stored?.revision ?? 0, this.resourceDocument(all).revision), pending: false, base: all, values: all };
-    return { all, raw, draft };
+    const conflict = Object.entries(this.validationSnapshot(draft.base)).some(([key, value]) => (all[key] ?? null) !== value);
+    return { all, raw, draft, conflict };
   }
 
   async draftSettingsSnapshot() {
@@ -81,6 +83,7 @@ export class AIRuntimeService {
   async draftSettings() { return (await this.draftSettingsSnapshot()).values; }
 
   private validateValues(values: Record<string, string>) {
+    readTaskPolicy(values[TASK_POLICY_KEY]);
     const document = this.resourceDocument(values);
     const policy = runtimePolicySchema.parse(values.AI_RUNTIME_POLICY ? JSON.parse(values.AI_RUNTIME_POLICY) : {});
     for (const service of serviceIds) {
@@ -92,6 +95,7 @@ export class AIRuntimeService {
   }
 
   private async writeDraft(state: Awaited<ReturnType<AIRuntimeService["draftState"]>>, values: Record<string, string>) {
+    if (state.conflict) throw new AIResourceConflictError();
     try { this.validateValues(values); } catch { throw new AIResourceValidationError(); }
     const revision = state.draft.revision + 1;
     values = { ...values, [RESOURCE_SETTING_KEY]: JSON.stringify({ ...this.resourceDocument(values), revision }) };
@@ -100,18 +104,18 @@ export class AIRuntimeService {
   }
 
   async testDraft(revision: number, probe?: { service: ServiceId; signal?: AbortSignal;
-    run: (config: { apiKey: string; baseUrl: string; model: string }) => Promise<{ latencyMs: number }> }) {
+    run: (config: { apiKey: string; baseUrl: string; model: string }, visionPolicy: ModelPolicy) => Promise<{ latencyMs: number }> }) {
     probe?.signal?.throwIfAborted();
     const state = await this.draftState();
-    if (!state.draft.pending || state.draft.revision !== revision) throw new AIResourceConflictError();
+    if (state.conflict || !state.draft.pending || state.draft.revision !== revision) throw new AIResourceConflictError();
     try { this.validateValues(state.draft.values); } catch { throw new AIResourceValidationError(); }
     let test: NonNullable<ReturnType<typeof draftSchema.parse>["test"]> = { revision, scope: "configuration-validation", success: true };
     if (probe) {
       const { apiKey, baseUrl, model } = resolveResourceService(this.resourceDocument(state.draft.values), probe.service, this.resolveConfig(state.draft.values), state.draft.values);
-      test = { revision, scope: "connection-probe", service: probe.service, success: false };
+      test = { revision, scope: probe.service === "vision" ? "vision-probe" : "connection-probe", service: probe.service, success: false };
       try {
         if (!apiKey) throw new Error("Missing credential");
-        const result = await probe.run({ apiKey, baseUrl, model });
+        const result = await probe.run({ apiKey, baseUrl, model }, (await this.runtimePolicy(state.draft.values)).vision);
         test = { ...test, success: true, latencyMs: Math.max(0, result.latencyMs) };
       } catch { /* Provider bodies may contain credentials; persist only the bounded outcome. */ }
     }
@@ -123,7 +127,7 @@ export class AIRuntimeService {
 
   async discardDraft(revision: number) {
     const state = await this.draftState();
-    if (state.draft.revision !== revision) throw new AIResourceConflictError();
+    if (!state.draft.pending || state.draft.revision !== revision) throw new AIResourceConflictError();
     const cleared = { revision: revision + 1, pending: false, base: {}, values: {} };
     if (!await this.repository.compareAndSaveSetting(AI_DRAFT_KEY, state.raw, JSON.stringify(cleared), this.validationSnapshot(state.all))) throw new AIResourceConflictError();
     return this.resourceConfiguration();
@@ -131,7 +135,7 @@ export class AIRuntimeService {
 
   async publishDraft(revision: number) {
     const state = await this.draftState();
-    if (!state.draft.pending || state.draft.revision !== revision || state.draft.test?.revision !== revision || !state.draft.test.success) throw new AIResourceConflictError();
+    if (state.conflict || !state.draft.pending || state.draft.revision !== revision || state.draft.test?.revision !== revision || !state.draft.test.success) throw new AIResourceConflictError();
     try { this.validateValues(state.draft.values); } catch { throw new AIResourceValidationError(); }
     const values = state.draft.values;
     const cleared = { revision, pending: false, base: {}, values: {} };
@@ -170,9 +174,21 @@ export class AIRuntimeService {
     return { ...legacy, visionModel: vision.model, asrModel: asr.model, chat, vision, asr };
   }
 
+  async taskPolicy(settings?: Record<string, string>) {
+    const values = settings ?? await this.settings([TASK_POLICY_KEY]);
+    return readTaskPolicy(values[TASK_POLICY_KEY]);
+  }
+
   async runtimePolicy(settings?: Record<string, string>) {
     const values = settings ?? await this.settings();
     return runtimePolicySchema.parse(values.AI_RUNTIME_POLICY ? JSON.parse(values.AI_RUNTIME_POLICY) : {});
+  }
+
+  async recipeImportConfig(kind: "text" | "image") {
+    const settings = await this.settings();
+    const revision = this.resourceDocument(settings).revision;
+    const config = kind === "image" ? (await this.config(settings)).vision : await this.agentConfig("RECIPE", settings);
+    return { config, revision, systemPrompt: settings.AI_SYSTEM_PROMPT, policy: await this.runtimePolicy(settings) };
   }
 
   async agentConfig(agent: AIAgentRole, settings?: Record<string, string>) {
@@ -201,7 +217,7 @@ export class AIRuntimeService {
   }
 
   async resourceConfiguration() {
-    const { draft, all } = await this.draftState();
+    const { draft, all, conflict } = await this.draftState();
     const values = draft.values;
     const document = this.resourceDocument(values);
     const legacy = this.resolveConfig(values);
@@ -214,21 +230,29 @@ export class AIRuntimeService {
       Object.assign(effective, { [service]: { ...resolved, hasApiKey: !!apiKey, maskedKey: apiKey ? "********" : "" } });
     }
     const published = this.resourceDocument(all);
-    const changedServices = [...serviceIds, ...toolServiceIds].filter(service => {
+    const { ttsModel: nextSpeech, ...nextVision } = readTaskPolicy(values[TASK_POLICY_KEY]);
+    const { ttsModel: oldSpeech, ...oldVision } = readTaskPolicy(all[TASK_POLICY_KEY]);
+    const changedServices: string[] = [...serviceIds, ...toolServiceIds].filter(service => {
       const resolve = (doc: typeof document, settings: Record<string, string>) => serviceIds.includes(service as ServiceId)
         ? resolveResourceService(doc, service as ServiceId, this.resolveConfig(settings), settings)
         : resolveToolService(doc, service as ToolServiceId);
-      if (serviceIds.includes(service as ServiceId) && ["AI_RUNTIME_POLICY", "AI_SYSTEM_PROMPT"].some(key => values[key] !== all[key])) return true;
+      if (service === "vision" && JSON.stringify(nextVision) !== JSON.stringify(oldVision)) return true;
+      if (serviceIds.includes(service as ServiceId) && ["AI_RUNTIME_POLICY", "AI_SYSTEM_PROMPT", "AI_DRAFT_PROMPT"].some(key => values[key] !== all[key])) return true;
       const comparable = (value: object) => Object.fromEntries(Object.entries(value).filter(([key]) => key !== "revision"));
       return JSON.stringify(comparable(resolve(document, values))) !== JSON.stringify(comparable(resolve(published, all)));
     });
+    // Voice synthesis falls back to the legacy chat connection field by field.
+    const before = this.resolveConfig(all).chat, after = legacy.chat;
+    if (nextSpeech !== oldSpeech ||
+        (!this.environment.TTS_BASE_URL?.trim() && before.baseUrl !== after.baseUrl) ||
+        (!this.environment.TTS_API_KEY?.trim() && before.apiKey !== after.apiKey)) changedServices.push("tts");
     const changedSettings = AI_SETTING_KEYS.filter(key => key !== RESOURCE_SETTING_KEY && values[key] !== all[key]);
     return { ...publicResourceDocument(document), revision: draft.revision,
       lifecycle: { pending: draft.pending, publishedRevision: published.revision, test: draft.test ?? null,
         publishedEffective: Object.fromEntries(serviceIds.map(service => {
           const { apiKey, ...resolved } = resolveResourceService(published, service, this.resolveConfig(all), all);
           return [service, { ...resolved, hasApiKey: !!apiKey }];
-        })), changedServices, changedSettings, conflict: Object.entries(this.validationSnapshot(draft.base)).some(([key, value]) => (all[key] ?? null) !== value) }, migrated: !!values[RESOURCE_SETTING_KEY], catalog: [...serviceCatalog, ...toolServiceCatalog], effective };
+        })), changedServices, changedSettings, conflict }, migrated: !!values[RESOURCE_SETTING_KEY], catalog: [...serviceCatalog, ...toolServiceCatalog], effective };
   }
 
   async saveResourceConfiguration(input: unknown) {

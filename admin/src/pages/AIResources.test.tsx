@@ -181,9 +181,11 @@ it('tests the exact saved revision, invalidates results on edit, confirms impact
   vi.mocked(window.confirm).mockReturnValue(true);
   const pending = deferred(); vi.mocked(api.post).mockReturnValue(pending.promise);
   await click('确认影响并发布'); await click('确认影响并发布'); expect(api.post).toHaveBeenCalledTimes(2);
-  expect(window.confirm).toHaveBeenLastCalledWith(expect.stringContaining('影响服务：chat'));
+  expect(window.confirm).toHaveBeenLastCalledWith(expect.stringContaining('影响服务：对话'));
   await act(async () => pending.resolve({ ...tested, lifecycle: { ...tested.lifecycle, pending: false } }));
   expect(host.textContent).toContain('发布成功');
+  expect(host.textContent).toContain('无待发布草稿');
+  expect(host.textContent).not.toContain('本版本未测试');
 });
 it.each(['test', 'publish'] as const)('ignores late %s replies after close and requires reload after uncertain errors', async action => {
   const data = draftFixture(); data.lifecycle!.test = { revision: 3, scope: 'configuration-validation', success: true };
@@ -204,4 +206,31 @@ it('sends a versioned service probe, labels its limited scope, and cancels pendi
   expect(host.textContent).toContain('不证明视觉、ASR、工具或生产能力');
   vi.mocked(api.post).mockImplementation((_url, _body, config) => new Promise((_resolve, reject) => { config?.signal?.addEventListener?.('abort', () => reject(Error('cancelled'))); }));
   await click('测试 对话 草稿连接'); await click('取消测试'); expect(host.textContent).toContain('操作未确认');
+});
+
+it('distinguishes synthetic image verification from text connectivity', async () => {
+  const data = draftFixture(); get.mockResolvedValue({ data }); await mount('services');
+  vi.mocked(api.post).mockResolvedValue({ data: { ...data, lifecycle: { ...data.lifecycle, test: { revision: 3, scope: 'vision-probe', service: 'vision', success: true } } } });
+  await click('测试 图像分析 草稿识图');
+  expect(api.post).toHaveBeenLastCalledWith('/admin/ai-config/resources/test', { revision: 3, service: 'vision' }, { signal: expect.any(AbortSignal), timeout: 25_000 });
+  expect(host.textContent).toContain('合成图片识别探针成功');
+  expect(host.textContent).toContain('不代表菜品或小票识别准确率');
+});
+
+it('blocks editing and probing a conflicted baseline but keeps explicit discard available', async () => {
+  const data = draftFixture();
+  data.lifecycle!.conflict = true;
+  data.lifecycle!.changedServices.push('tts');
+  get.mockResolvedValue({ data });
+  await mount('services');
+  expect(host.textContent).toContain('发布影响：对话、云端语音合成');
+  expect([...host.querySelectorAll('button')].find(b => b.textContent === '校验草稿配置')!.disabled).toBe(true);
+  await click('测试 对话 草稿连接');
+  await click('校验草稿配置');
+  await submit();
+  expect(api.post).not.toHaveBeenCalled();
+  expect(put).not.toHaveBeenCalled();
+  vi.mocked(api.post).mockResolvedValue({ data: fixture() });
+  await click('放弃已保存草稿');
+  expect(api.post).toHaveBeenCalledWith('/admin/ai-config/resources/discard', { revision: 3 }, expect.anything());
 });

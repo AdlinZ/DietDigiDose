@@ -1,3 +1,4 @@
+import { useActionAlert } from "@/components/useActionAlert";
 import { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
@@ -13,7 +14,7 @@ import FontAwesome6 from "@/components/ThemedFontAwesome6";
 import * as ImagePicker from "expo-image-picker";
 import { Screen } from "@/components/Screen";
 import { useAuth, useAuthFetch } from "@/contexts/AuthContext";
-import { useSafeRouter } from "@/hooks/useSafeRouter";
+import { useSafeRouter, useSafeSearchParams } from "@/hooks/useSafeRouter";
 import { recipesApi } from "@/services/api";
 
 type IngredientGroup = "主料" | "辅料" | "调味料";
@@ -69,7 +70,9 @@ export default function RecipeSubmitScreen() {
   const router = useSafeRouter();
   const { isAuthenticated, token } = useAuth();
   const authFetch = useAuthFetch();
-  const [activeTab, setActiveTab] = useState<"submit" | "mine">("submit");
+  const actionAlert = useActionAlert(token);
+  const { tab } = useSafeSearchParams<{ tab?: string }>();
+  const [activeTab, setActiveTab] = useState<"submit" | "mine">(tab === "mine" ? "mine" : "submit");
   const [form, setForm] = useState(emptyForm);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -195,7 +198,7 @@ export default function RecipeSubmitScreen() {
   };
 
   const withdrawRecipe = (recipe: MyRecipe) => {
-    Alert.alert("撤回投稿", `确定撤回《${recipe.title}》吗？`, [
+    actionAlert.show("撤回投稿", `确定撤回《${recipe.title}》吗？`, [
       { text: "取消", style: "cancel" },
       {
         text: "确认撤回",
@@ -205,7 +208,7 @@ export default function RecipeSubmitScreen() {
             await recipesApi.withdraw(authFetch, recipe.id);
             fetchMine();
           } catch (error) {
-            Alert.alert("撤回失败", error instanceof Error ? error.message : "请稍后重试");
+            actionAlert.show("撤回失败", error instanceof Error ? error.message : "请稍后重试");
           }
         },
       },
@@ -244,14 +247,17 @@ export default function RecipeSubmitScreen() {
           <FontAwesome6 name="arrow-left" size={15} colorClassName="accent-ink" />
         </TouchableOpacity>
         <View className="ml-3 flex-1">
-          <Text className="text-lg font-black text-ink">食谱创作中心</Text>
+          <Text className="text-lg font-black text-ink">{tab === "mine" ? "食谱管理" : "食谱投稿"}</Text>
           <Text className="text-[11px] text-copy-muted">分享好味道，审核后公开展示</Text>
         </View>
       </View>
 
+      <TouchableOpacity onPress={() => router.push("/recipe-import")} className="mx-5 mt-3 rounded-2xl bg-brand-soft p-4">
+        <Text className="font-bold text-brand">智能导入 · 仅保存到我的食谱 ›</Text>
+      </TouchableOpacity>
       <View className="mx-5 my-3 flex-row rounded-2xl bg-background-secondary p-1">
         <TabButton active={activeTab === "submit"} label={editingId ? "修改投稿" : "投稿食谱"} onPress={() => setActiveTab("submit")} />
-        <TabButton active={activeTab === "mine"} label={`我的投稿 ${myRecipes.length}`} onPress={() => setActiveTab("mine")} />
+        <TabButton active={activeTab === "mine"} label={`我的食谱 ${myRecipes.length}`} onPress={() => setActiveTab("mine")} />
       </View>
 
       {activeTab === "submit" ? (
@@ -580,6 +586,7 @@ export default function RecipeSubmitScreen() {
           )}
         </ScrollView>
       )}
+    {actionAlert.dialog}
     </Screen>
   );
 }

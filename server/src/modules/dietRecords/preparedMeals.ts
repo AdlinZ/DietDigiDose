@@ -1,10 +1,49 @@
 import { mealEventIdentity } from "./mealEventIdentity.js";
 import { mealProductionSchema, preparedMealEventSchema, type MealProduction, type PreparedMeal, type PreparedMealEventInput } from "@dietdigidose/contracts";
 import { currentDateKey, currentTimeKey } from "../../utils/date.js";
-import { InventoryQuantityError } from "../../services/inventoryQuantity.js";
-import type { PreparedDietRecord } from "./types.js";
+import { calculateInventoryConsumption, InventoryQuantityError } from "../../services/inventoryQuantity.js";
+import type { PreparedCookingCompletion, PreparedDietRecord } from "./types.js";
 
 export const roundServings = (value: number) => Math.round(value * 1_000_000) / 1_000_000;
+
+// Separate devices use distinct keys for the same queue item. Compare the original
+// receipt, never today's inventory or the portions remaining after later eating.
+export function assertSameQueuedProduction(input: PreparedCookingCompletion, receipt: {
+  prepared_meal?: PreparedMeal;
+  inventory_consumption_changes?: Array<{ item_id: number; version: number; quantity_before: number | null;
+    quantity_unit: string | null; consumed_value: number | null }>;
+}) {
+  const production = input.production!;
+  const meal = receipt.prepared_meal;
+  const changes = receipt.inventory_consumption_changes ?? [];
+  const requested = input.inventory_consumptions.length ? input.inventory_consumptions
+    : input.inventory_item_ids.map(item_id => ({ item_id, mode: "all" as const }));
+  const conflict = () => new InventoryQuantityError("COOKING_PRODUCTION_CONFLICT",
+    "这道菜已在另一端完成，份量或用料与本次不同。本次未保存，请核对待吃餐和库存。");
+  if (!meal || meal.queue_item_id !== production.queue_item_id ||
+      meal.produced_servings !== production.produced_servings ||
+      meal.remaining_servings !== roundServings(production.produced_servings - production.eaten_servings) ||
+      requested.length !== changes.length) throw conflict();
+
+  const batches = new Map(changes.map(change => [change.item_id, change]));
+  for (const use of requested) {
+    const change = batches.get(use.item_id);
+    if (!change) throw conflict();
+    batches.delete(use.item_id);
+    const version = change.version - 1;
+    let transition;
+    try {
+      transition = calculateInventoryConsumption({
+        id: use.item_id, version, food_name: meal.food_name, is_available: true,
+        quantity: null, quantity_value: change.quantity_before, quantity_unit: change.quantity_unit,
+      }, { version, ...use });
+    } catch (error) {
+      if (error instanceof InventoryQuantityError) throw conflict();
+      throw error;
+    }
+    if (transition.amountUsed !== change.consumed_value) throw conflict();
+  }
+}
 
 export function undoMealIntake(meal: PreparedMeal, event: { servings: number; result_json: unknown }) {
   const result = typeof event.result_json === "string" ? JSON.parse(event.result_json) : event.result_json;

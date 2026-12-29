@@ -1,3 +1,4 @@
+import { draftSchema, generateDraft } from "./draft.js";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { Router, type NextFunction, type Response as ExpressResponse } from "express";
@@ -12,6 +13,11 @@ import { communityCommentSchema, communityPostSchema } from "../../validation/sc
 import { CommunityError } from "./errors.js";
 import type { CommunityService } from "./service.js";
 import type { AuthUser, Row } from "./types.js";
+
+const draftRateLimit = sharedRateLimit({
+  namespace: "community-draft", limit: 20, windowMs: 60_000,
+  key: getRateLimitClientIp, message: "生成过于频繁，请稍后再试", code: "COMMUNITY_DRAFT_LIMIT",
+});
 
 const shareRateLimit = sharedRateLimit({
   namespace: "community-share-ip",
@@ -131,6 +137,31 @@ export function createCommunityRouter(service: CommunityService) {
 
   router.get("/shares/:code", (req, res, next) => {
     void service.resolveShare(req.params.code).then((share) => res.json(share)).catch((error) => handle(error, res, next));
+  });
+
+  router.get("/draft-sources", authMiddleware, async (req: AuthRequest, res, next) => {
+    try {
+      const user = await authenticated(service, req, res);
+      if (!user) return;
+      res.set("Cache-Control", "no-store").json(await service.draftSources(user.id, String(req.query.key || "") || undefined));
+    } catch (error) { handle(error, res, next); }
+  });
+
+  router.post("/draft", authMiddleware, draftRateLimit, validateBody(draftSchema), async (req: AuthRequest, res) => {
+    const user = await authenticated(service, req, res);
+    if (!user) return;
+    const source = req.body.source && (await service.draftSources(user.id, req.body.source))[0];
+    if (req.body.source && !source) {
+      res.status(404).json({ error: "记录不可用，请重新选择" });
+      return;
+    }
+    const controller = new AbortController();
+    res.once("close", () => controller.abort());
+    try {
+      res.json(await generateDraft(user.id, req.body, source, controller.signal));
+    } catch {
+      if (!res.destroyed) res.status(503).json({ error: "生成失败，请重试或手动编辑" });
+    }
   });
 
   router.post("/posts", authMiddleware, validateBody(communityPostSchema), async (req: AuthRequest, res, next) => {

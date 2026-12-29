@@ -1,3 +1,4 @@
+import { songti } from "@/utils/typography";
 import { SavedInventoryEvidence } from "./SavedInventoryEvidence";
 import { useKitchenwareAttributesForm } from "./useKitchenwareAttributesForm";
 import { useState, useEffect, useCallback, useRef } from "react";
@@ -14,15 +15,17 @@ import {
   TextInput,
   KeyboardAvoidingView,
   Alert,
-  DeviceEventEmitter,
   Platform,
   PanResponder,
-  useWindowDimensions,
 } from "react-native";
 import { useAppThemeColors } from "@/hooks/useAppThemeColors";
+import { KitchenHeader } from "@/components/KitchenHeader";
+import { FoodIntakeActions } from "@/components/FoodIntakeActions";
 import { Screen } from "@/components/Screen";
-import { RecipeCover } from "@/components/RecipeCover";
-import { useFocusEffect } from "expo-router";
+import { RecipeBrowseArt, RecipeBrowseControls } from "./RecipeBrowseVisuals";
+import { requestJson } from "@/services/api/client";
+import { Redirect, useFocusEffect } from "expo-router";
+import { useIsFocused } from "@react-navigation/native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuth, useAuthFetch } from "@/contexts/AuthContext";
 import { useSafeRouter, useSafeSearchParams } from "@/hooks/useSafeRouter";
@@ -38,20 +41,25 @@ import {
   getPrivateStorageGeneration,
 } from "@/utils/userStorage";
 import { dateKeyAfterDays } from "@/utils/date";
-import { daysUntilDateKey, getExpirationBadgeConfig, getInventoryStatus, formatInventoryQuantity } from "@/utils/inventory";
+import { daysUntilDateKey, getExpirationBadgeConfig, getExpiringItems, getInventoryStatus, formatInventoryQuantity } from "@/utils/inventory";
 import { aiApi, authApi, cookingQueueApi, foodsApi, healthApi, householdApi, insightsApi, recommendationsApi, recipesApi, shoppingListApi, type Household, type HouseholdActivityLog, type HouseholdInventoryItem, type RecipeRecommendationItem, type RecipeRecommendationPage } from "@/services/api";
 import type { DetectedFood, InventoryItem, KitchenwareCatalogItem, KitchenwareItem, Recipe, StorageLocation } from "./types";
 import { buildInventoryStorageGroups } from "./storageGroups";
+import { PantryOverview, PantryCard } from "./PantryVisuals";
+import { pantryVisible, type PantryFreshness } from "./pantryDisplay";
 import { inferFoodCategory, MAX_AI_IMAGE_BASE64_LENGTH, mergeDetectedFoods, normalizeDetectedFoods } from "./scan";
 import { useInventoryData } from "./useInventoryData";
 import { useInventoryMutations } from "./useInventoryMutations";
+import { InventoryFilters } from "@/screens/inventory/BrowseFilters";
 import { InventorySegmentTabs, type InventorySegment } from "./InventorySegmentTabs";
 import { KitchenwareSection, type KitchenwareStarterKit } from "./KitchenwareSection";
 import { InventoryEntryForm } from "./InventoryEntryForm";
+import { BrowseEmptyState } from "./BrowseEmptyState";
 import { ManualInventoryEntry } from "./ManualInventoryEntry";
 import { InventoryTextIntake } from "./InventoryTextIntake";
 import { useRecognitionReview } from "./useRecognitionReview";
 import { buildRecognitionIntake, quantityFields } from "./intakeEntry";
+import { buildSavedInventoryPatch, storageLocationChange } from "./savedEdit";
 import { normalizeShoppingItems } from "@/utils/shoppingList";
 import { analyzeRecipeInventoryMatch, filterAndRankRecipes, filterInventoryItems, filterKitchenware } from "./selectors";
 import {
@@ -73,7 +81,6 @@ import {
   COMMON_INGREDIENTS,
   inferCategoryByName,
   inferIngredientDefaults,
-  inferShelfLifeDays,
   searchCommonIngredients,
   type CommonIngredient,
 } from "@/utils/ingredientRules";
@@ -87,20 +94,28 @@ const KITCHENWARE_STARTER_KITS = [
 ] as const;
 
 export default function InventoryScreen() {
-  const { width: windowWidth } = useWindowDimensions();
+  const { action, highlightItemId, segment } = useSafeSearchParams<{ action?: string; highlightItemId?: number; segment?: InventorySegment }>();
+  if (segment === "recipes" && action !== "add" && !highlightItemId) return <Redirect href="/recipes" />;
+  return <PantryAndRecipes />;
+}
+
+export function RecipeLibraryScreen({ embedded = false }: { embedded?: boolean }) {
+  return <PantryAndRecipes recipeLibraryOnly embedded={embedded} />;
+}
+
+function PantryAndRecipes({ recipeLibraryOnly = false, embedded = false }: { recipeLibraryOnly?: boolean; embedded?: boolean }) {
+  const focused = useIsFocused();
   const insets = useSafeAreaInsets();
   const colors = useAppThemeColors();
   const [refreshing, setRefreshing] = useState(false);
   const refreshInFlight = useRef(false);
-  const noticeCardWidth = Math.max(windowWidth - 40, 280);
-  const [inventoryGridWidth, setInventoryGridWidth] = useState(0);
-  const inventoryCardWidth = inventoryGridWidth > 0
-    ? Math.floor((inventoryGridWidth - 10) / 2)
-    : undefined;
+  const [pantrySearch,setPantrySearch]=useState("");
+  const [freshnessFilter,setFreshnessFilter]=useState<PantryFreshness|"all">("all");
+  const [groupByStorage,setGroupByStorage]=useState(false);
   const router = useSafeRouter();
-  const { action, highlightItemId } = useSafeSearchParams<{ action?: string; highlightItemId?: number }>();
+  const { action, highlightItemId, segment } = useSafeSearchParams<{ action?: string; highlightItemId?: number; segment?: InventorySegment }>();
   const { isAuthenticated, token, user } = useAuth();
-  const inventoryScanJobStorageKey = getUserStorageKey(
+  const inventoryScanJobStorageKey = recipeLibraryOnly ? null : getUserStorageKey(
     INVENTORY_SCAN_JOB_STORAGE_KEY,
     user?.id,
   );
@@ -112,19 +127,22 @@ export default function InventoryScreen() {
     setItems,
     recipes,
     recipeTotal,
-    recipeLibrarySummary,
     hasMoreRecipes: hasMoreRecipePages,
     kitchenware,
     kitchenwareCatalog,
     loadingItems,
     loadingRecipes,
+    inventoryUnavailable,
+    recipesUnavailable,
+    retryInventory,
+    retryRecipes,
     loadingMoreRecipes,
     loadingKitchenware,
     sectionErrors,
     refresh: fetchData,
     reloadRecipes,
     loadMoreRecipes,
-  } = useInventoryData(authFetch, isAuthenticated, user?.id);
+  } = useInventoryData(authFetch, isAuthenticated, user?.id, recipeLibraryOnly ? "recipes" : "pantry");
   const inventoryMutations = useInventoryMutations(authFetch, user?.id);
   const [healthProfile, setHealthProfile] = useState<HealthProfile | null>(null);
 
@@ -136,16 +154,22 @@ export default function InventoryScreen() {
     void healthApi.profile<HealthProfile>(authFetch).then(setHealthProfile).catch(() => setHealthProfile(null));
   }, [authFetch, isAuthenticated]);
 
-  // Top Level Segment State
-  const [activeSegment, setActiveSegment] = useState<InventorySegment>("inventory");
-
+  const activeSegment: InventorySegment = recipeLibraryOnly ? "recipes"
+    : !highlightItemId && action !== "add" && segment === "kitchenware" ? "kitchenware" : "inventory";
+  const setActiveSegment = (next: InventorySegment) => router.setParams({ segment: next, action: undefined, highlightItemId: undefined });
+  const scrollRef = useRef<ScrollView>(null);
+  const recipeScrollOffset = useRef(0);
+  const recipeReturnOffset = useRef<number | null>(null);
   useEffect(() => {
-    if (highlightItemId) setActiveSegment("inventory");
-  }, [highlightItemId]);
-
-  useEffect(() => {
-    DeviceEventEmitter.emit("inventory-segment-change", activeSegment);
-  }, [activeSegment]);
+    if (!recipeLibraryOnly || !focused || recipeReturnOffset.current == null) return;
+    const restore = () => {
+      if (recipeReturnOffset.current != null) scrollRef.current?.scrollTo({ y: recipeReturnOffset.current, animated: false });
+    };
+    const frame = requestAnimationFrame(restore);
+    const timer = setTimeout(() => { restore(); recipeReturnOffset.current = null; }, 320);
+    return () => { cancelAnimationFrame(frame); clearTimeout(timer); };
+  }, [focused, recipeLibraryOnly]);
+  useEffect(() => { scrollRef.current?.scrollTo({ y: 0, animated: false }); }, [activeSegment]);
 
   // Kitchenware State
   const [activeKitchenwareCategory, setActiveKitchenwareCategory] = useState("全部");
@@ -247,11 +271,6 @@ export default function InventoryScreen() {
   const longPressedItemId = useRef<number | null>(null);
   const storageFolderRefs = useRef<Partial<Record<StorageLocation, View | null>>>({});
   const [activeInventoryCategory, setActiveInventoryCategory] = useState("全部");
-  const [activeNoticeSlide, setActiveNoticeSlide] = useState(0);
-  const noticeScrollViewRef = useRef<ScrollView>(null);
-  const activeNoticeSlideRef = useRef(activeNoticeSlide);
-  const noticeLastInteractionAtRef = useRef(0);
-  activeNoticeSlideRef.current = activeNoticeSlide;
   const [modalVisible, setModalVisible] = useState(false);
   const [editingItem, setEditingItem] = useState<InventoryItem | null>(null);
   const [entryMode, setEntryMode] = useState<"choose" | "manual">("choose");
@@ -274,11 +293,20 @@ export default function InventoryScreen() {
     setSavingDetectedFoods(false);
     setBatchReviewVisible(Boolean(value.foods.length || value.pending));
     setPendingScanJobId(value.jobId);
-  });
+  }, !recipeLibraryOnly);
   const detectedFoods = review.value.foods;
   const setDetectedFoods = review.setFoods;
   const [savingDetectedFoods, setSavingDetectedFoods] = useState(false);
   const [pendingScanJobId, setPendingScanJobId] = useState<string | null>(null);
+  const reviewOnlyScan = useRef<string | null>(null);
+  const catalogScan = useRef<{jobId:string;owner:number}|null>(null);
+  const [scanPreview,setScanPreview] = useState<{jobId:string;owner:number;uri:string}|null>(null);
+  const resumeManualCatalog = () => {
+    const origin=catalogScan.current;
+    if(origin&&origin.jobId===review.value.jobId&&origin.owner===recognitionOwner.current){
+      setEntryMode("manual");setEditingItem(null);setModalVisible(true);
+    }
+  };
   const intakeBatchKey = review.value.batchKey;
   const pendingIntakeSource = review.value.source;
   const setPendingIntakeSource = (source: "barcode" | "receipt" | "image") => { void review.update({ source }).catch(() => undefined); };
@@ -308,14 +336,14 @@ export default function InventoryScreen() {
   const [activeHousehold, setActiveHousehold] = useState<Household | null>(null);
 
   const refreshHouseholds = useCallback(async () => {
-    if (!isAuthenticated) return;
+    if (recipeLibraryOnly || !isAuthenticated) return;
     try {
       const list = await householdApi.mine(authFetch);
       setHouseholds(list);
     } catch {
       // ignore
     }
-  }, [authFetch, isAuthenticated]);
+  }, [authFetch, isAuthenticated, recipeLibraryOnly]);
 
   useEffect(() => {
     void refreshHouseholds();
@@ -357,44 +385,19 @@ export default function InventoryScreen() {
   useEffect(() => {
     let active = true;
     setExpiringAlertsEnabled(false);
-    if (!token || !user?.id) return () => { active = false; };
+    if (recipeLibraryOnly || !token || !user?.id) return () => { active = false; };
     void authApi.notificationPreferences<NotificationPreferences>(token)
       .then((preferences) => {
         if (active) setExpiringAlertsEnabled(preferences.expiring_alert);
       })
       .catch(() => undefined);
     return () => { active = false; };
-  }, [token, user?.id]);
+  }, [recipeLibraryOnly, token, user?.id]);
 
   useEffect(() => {
-    if (!user?.id) return;
+    if (recipeLibraryOnly || !user?.id) return;
     void scheduleExpiringStockAlerts(items, user.id, expiringAlertsEnabled);
-  }, [expiringAlertsEnabled, items, user?.id]);
-
-  // 保鲜库顶部通知卡片自动轮播 (Auto Play Notice Carousel)
-  useEffect(() => {
-    if (activeSegment !== "inventory") return;
-
-    const expiredCount = items.filter((i) => getInventoryStatus(i).freshness === "expired").length;
-    const urgentExpiringItems = items.filter((i) => getInventoryStatus(i).freshness === "expiring");
-    const count =
-      (expiredCount > 0 ? 1 : 0) +
-      (urgentExpiringItems.length > 0 ? 1 : (expiredCount > 0 ? 0 : 1)) +
-      1 +
-      (items.length > 0 ? 1 : 0);
-
-    if (count <= 1) return;
-
-    const intervalId = setInterval(() => {
-      if (Date.now() - noticeLastInteractionAtRef.current < 6000) return;
-      const nextSlide = (activeNoticeSlideRef.current + 1) % count;
-      const xOffset = nextSlide * (noticeCardWidth + 10);
-      noticeScrollViewRef.current?.scrollTo({ x: xOffset, animated: true });
-      setActiveNoticeSlide(nextSlide);
-    }, 4000);
-
-    return () => clearInterval(intervalId);
-  }, [activeSegment, items, noticeCardWidth]);
+  }, [expiringAlertsEnabled, items, recipeLibraryOnly, user?.id]);
 
   const openHistoryModal = async () => {
     if (activeHousehold) {
@@ -593,11 +596,14 @@ export default function InventoryScreen() {
   };
 
   const applyIngredientDefaults = (name: string, explicitLocation?: StorageLocation) => {
-    const defaults = inferIngredientDefaults(name, explicitLocation || (storageLocation as StorageLocation));
     setFoodName(name);
-    setCategory(defaults.category);
-    setStorageLocation(defaults.storageLocation);
-    setExpirationDate(defaults.expirationDate);
+    // Choosing a corrected name for an existing item must not overwrite saved fields.
+    if (!editingItem) {
+      const defaults = inferIngredientDefaults(name, explicitLocation || (storageLocation as StorageLocation));
+      setCategory(defaults.category);
+      setStorageLocation(defaults.storageLocation);
+      setExpirationDate(defaults.expirationDate);
+    }
     setSuggestions([]);
   };
 
@@ -638,11 +644,10 @@ export default function InventoryScreen() {
   }, [foodName]);
 
   const handleStorageLocationChange = (newLoc: StorageLocation) => {
-    setStorageLocation(newLoc);
-    if (foodName.trim()) {
-      const days = inferShelfLifeDays(foodName.trim(), newLoc);
-      setExpirationDate(dateKeyAfterDays(days));
-    }
+    const change = storageLocationChange(storageLocation, newLoc, foodName, !!editingItem);
+    if (!change) return;
+    setStorageLocation(change.storageLocation);
+    if (change.expirationDate !== undefined) setExpirationDate(change.expirationDate);
   };
 
   const handleAddPresetToBatch = (preset: CommonIngredient) => {
@@ -652,7 +657,9 @@ export default function InventoryScreen() {
       foodName: preset.name,
       quantity: "",
       suggestedStorageLocation: defaults.storageLocation,
-      estimatedExpireDays: defaults.shelfLifeDays,
+      estimatedExpireDays: null,
+      expirationDate: "",
+      source: "manual",
       selected: true,
     };
     setDetectedFoods((prev) => [newItem, ...prev]);
@@ -713,23 +720,40 @@ export default function InventoryScreen() {
     throw new Error("识别仍在后台进行。你可以关闭窗口或退出 App，稍后回到库存页即可继续查看结果。");
   };
 
-  const startScanConversation = async (base64: string, imageUri: string) => {
+  const presentReadyScan = async (items: DetectedFood[], jobId: string, isActive = () => true) => {
+    if (reviewOnlyScan.current !== jobId) return presentScanRecognition(items, jobId, isActive);
+    if (isActive() && review.canPresent(jobId)) presentRecognition(items, true, jobId, "image");
+  };
+
+  const startScanConversation = async (base64: string, imageUri: string, directReview = false, fromCatalog = false) => {
     if (!review.ready || review.value.pending) throw new Error("请先恢复并重试上次入库，再开始新识别");
     if (base64.length > MAX_AI_IMAGE_BASE64_LENGTH) {
       throw new Error("图片文件过大，请裁剪到只保留订单或商品区域后重试。");
     }
 
+    const startOwner = recognitionOwner.current;
+    const isActive = () => recognitionOwner.current === startOwner && Boolean(startOwner);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 20000);
     try {
       const data = await aiApi.createInventoryScan<{ jobId?: string }>(authFetch, base64, controller.signal);
       if (!data.jobId) throw new Error("AI 识别任务创建失败，请稍后重试");
 
+      if (!isActive()) return;
+      reviewOnlyScan.current = directReview ? data.jobId : null;
+      if(startOwner){setScanPreview({jobId:data.jobId,owner:startOwner,uri:imageUri});catalogScan.current=fromCatalog?{jobId:data.jobId,owner:startOwner}:null;}
       setPendingScanJobId(data.jobId);
       if (inventoryScanJobStorageKey) {
-        await AsyncStorage.setItem(inventoryScanJobStorageKey, data.jobId);
+        await AsyncStorage.setItem(inventoryScanJobStorageKey, directReview ? "review:" + data.jobId : data.jobId);
       }
+      if (!isActive()) return;
       setModalVisible(false);
+      if (directReview) {
+        setScanningReceipt(true);
+        try { await presentReadyScan(await waitForScanJob(data.jobId), data.jobId, isActive); }
+        finally { if (isActive()) setScanningReceipt(false); }
+        return;
+      }
       router.push("/ai-assistant", {
         inventory_scan_job_id: data.jobId,
         inventory_scan_image_uri: imageUri,
@@ -745,28 +769,30 @@ export default function InventoryScreen() {
   };
 
   useEffect(() => {
-    if (!review.ready) return;
+    if (recipeLibraryOnly || !review.ready) return;
     if (review.value.foods.length || review.value.pending) return;
     setPendingScanJobId(null);
     if (!isAuthenticated || !inventoryScanJobStorageKey) return;
     let active = true;
     const restorePendingScan = async () => {
-      const jobId = await AsyncStorage.getItem(inventoryScanJobStorageKey);
-      if (!jobId || !active) return;
+      const stored = await AsyncStorage.getItem(inventoryScanJobStorageKey);
+      if (!stored || !active) return;
+      const jobId = stored.startsWith("review:") ? stored.slice(7) : stored;
+      reviewOnlyScan.current = stored.startsWith("review:") ? jobId : null;
       setPendingScanJobId(jobId);
       setScanningReceipt(true);
       try {
         const job = await getScanJob(jobId);
         if (!active) return;
         if (job.status === "completed") {
-          await presentScanRecognition(normalizeDetectedFoods(job.items, jobId), jobId, () => active);
+          await presentReadyScan(normalizeDetectedFoods(job.items, jobId), jobId, () => active);
         } else if (job.status === "failed") {
           await AsyncStorage.removeItem(inventoryScanJobStorageKey);
           setPendingScanJobId(null);
           Alert.alert("上次图片识别失败", job.error || "请换一张更清晰的图片重试。");
         } else {
           const recognized = await waitForScanJob(jobId);
-          if (active) await presentScanRecognition(recognized, jobId, () => active);
+          if (active) await presentReadyScan(recognized, jobId, () => active);
         }
       } catch {
         // Keep the job id: a temporary network failure must not discard a recoverable result.
@@ -776,19 +802,19 @@ export default function InventoryScreen() {
     };
     void restorePendingScan();
     return () => { active = false; };
-  }, [isAuthenticated, inventoryScanJobStorageKey, review.ready]);
+  }, [isAuthenticated, inventoryScanJobStorageKey, recipeLibraryOnly, review.ready]);
 
-  const presentRecognition = (recognized: DetectedFood[], _openManualForm = false, jobId = pendingScanJobId) => {
+  const presentRecognition = (recognized: DetectedFood[], _openManualForm = false, jobId = pendingScanJobId, source = pendingIntakeSource) => {
     if (recognized.length === 0) {
       Alert.alert("暂未识别到食材", "请确认图片清晰、商品名称可见；你也可以改为手动录入。");
       return;
     }
     const prepared = recognized.map((item) => ({
       ...item,
-      source: item.source || pendingIntakeSource,
+      source: item.source || source,
       expirationDate: item.expirationDate || (item.estimatedExpireDays == null ? "" : suggestedDate(item.estimatedExpireDays)),
     }));
-    void review.update({ foods: prepared, batchKey: `inventory-intake-${jobId || Date.now()}`, source: pendingIntakeSource, jobId }).catch(() => undefined);
+    void review.update({ foods: prepared, batchKey: `inventory-intake-${jobId || Date.now()}`, source, jobId }).catch(() => undefined);
     setModalVisible(false);
     setBatchReviewVisible(true);
   };
@@ -824,9 +850,11 @@ export default function InventoryScreen() {
   };
 
   const openBarcodeScanner = async () => {
-    if (!review.ready || review.value.pending) {
+    if (!review.ready) return;
+    if (review.value.pending || review.value.foods.length) {
+      setModalVisible(false);
       setBatchReviewVisible(true);
-      Alert.alert("请先处理上次入库", "确认上次入库结果后再开始新的录入。");
+      if (review.value.pending) Alert.alert("请先处理上次入库", "确认上次入库结果后再开始新的录入。");
       return;
     }
     if (Platform.OS !== "web" && !cameraPermission?.granted) {
@@ -855,7 +883,7 @@ export default function InventoryScreen() {
     try {
       const job = await getScanJob(pendingScanJobId);
       if (job.status === "completed") {
-        await presentScanRecognition(normalizeDetectedFoods(job.items, pendingScanJobId), pendingScanJobId);
+        await presentReadyScan(normalizeDetectedFoods(job.items, pendingScanJobId), pendingScanJobId);
       } else if (job.status === "failed") {
         if (inventoryScanJobStorageKey) {
           await AsyncStorage.removeItem(inventoryScanJobStorageKey);
@@ -863,7 +891,7 @@ export default function InventoryScreen() {
         setPendingScanJobId(null);
         Alert.alert("图片识别失败", job.error || "请换一张更清晰的图片重试。");
       } else {
-        await presentScanRecognition(await waitForScanJob(pendingScanJobId), pendingScanJobId);
+        await presentReadyScan(await waitForScanJob(pendingScanJobId), pendingScanJobId);
       }
     } catch (error) {
       Alert.alert("识别仍在处理中", error instanceof Error ? error.message : "请稍后再查看结果。");
@@ -883,14 +911,18 @@ export default function InventoryScreen() {
       const request = review.current.current.pending ?? buildRecognitionIntake(detectedFoods, intakeBatchKey, pendingIntakeSource, review.value.jobId);
       await review.submit(request, async value => {
         await inventoryMutations.bulkIntake.mutateAsync(value);
-        if (current() && review.value.jobId && inventoryScanJobStorageKey
-          && await AsyncStorage.getItem(inventoryScanJobStorageKey) === review.value.jobId) await AsyncStorage.removeItem(inventoryScanJobStorageKey);
+        if (current() && review.value.jobId && inventoryScanJobStorageKey) {
+          const stored = await AsyncStorage.getItem(inventoryScanJobStorageKey);
+          if (current() && (stored === review.value.jobId || stored === "review:" + review.value.jobId)) await AsyncStorage.removeItem(inventoryScanJobStorageKey);
+        }
       }, current);
       if (!current()) return;
       await Promise.allSettled(request.items.map(item => addInventoryLog({ foodName: item.food_name, action: "add", quantity: item.quantity, storageLocation: item.storage_location }, owner)));
       if (!current()) return;
       setPendingScanJobId(null);
       setBatchReviewVisible(false);
+      resumeManualCatalog();
+      catalogScan.current=null;setScanPreview(null);
       Alert.alert("已一键批量入库", `已成功将 ${request.items.length} 种食材导入你的保鲜库！`);
     } catch (error) {
       if (!current()) return;
@@ -900,12 +932,16 @@ export default function InventoryScreen() {
     }
   };
 
-  const selectFoodPhoto = async (source: "camera" | "library", useAiAssist = false) => {
+  const selectFoodPhoto = async (source: "camera" | "library", useAiAssist = false, directReview = false, fromCatalog = false): Promise<void> => {
     try {
       if (source === "camera") {
         const permission = await ImagePicker.requestCameraPermissionsAsync();
         if (!permission.granted) {
-          Alert.alert("需要相机权限", "允许相机权限后，即可直接拍摄食材照片。");
+          Alert.alert("相机权限未开启", "不用开启相机权限，也可以选照片或手动存食材。", [
+            { text: "取消", style: "cancel" },
+            { text: "从相册选", onPress: () => void selectFoodPhoto("library", useAiAssist, directReview, fromCatalog) },
+            { text: "手动录入", onPress: () => modalVisible ? setEntryMode("manual") : openAddModal() },
+          ]);
           return;
         }
       }
@@ -917,11 +953,15 @@ export default function InventoryScreen() {
       if (result.canceled || !asset?.base64) return;
 
       const imageData = `data:${asset.mimeType || "image/jpeg"};base64,${asset.base64}`;
-      setImageUrl(imageData);
-      if (!useAiAssist) return;
+      // Recognition has its own review flow; do not attach its image to the manual draft.
+      if (!useAiAssist) {
+        setImageUrl(imageData);
+        return;
+      }
 
+      setPendingIntakeSource("image");
       setAiAssisting(true);
-      await startScanConversation(asset.base64, asset.uri);
+      await startScanConversation(asset.base64, asset.uri, directReview, fromCatalog);
     } catch (error) {
       Alert.alert("图片识别失败", error instanceof Error ? error.message : "请检查网络或重新拍摄一张清晰的食材照片。");
     } finally {
@@ -929,28 +969,33 @@ export default function InventoryScreen() {
     }
   };
 
-  const openAiFoodAssist = () => {
+  const openAiFoodAssist = (direct = false, chooseSource = false) => {
+    if (activeHousehold) {
+      Alert.alert("请切回个人保鲜库", "家庭食材请先使用手动录入，不会把识别结果写到另一个库存。");
+      return;
+    }
     if (!review.ready || review.value.pending) {
       setBatchReviewVisible(true);
       Alert.alert("请先处理上次入库", "确认上次入库结果后再开始新的录入。");
       return;
     }
-    setPendingIntakeSource("image");
+    if (aiAssisting || scanningReceipt) return;
+    if (direct && pendingScanJobId) { void openPendingScanResult(); return; }
     // React Native 的 Alert 在 Web 端没有稳定的操作按钮支持；浏览器里直接打开相册选择器。
     if (Platform.OS === "web") {
-      void selectFoodPhoto("library", true);
+      void selectFoodPhoto("library", true, direct, chooseSource);
       return;
     }
-    Alert.alert("AI 辅助录入", "单个食材、购物清单或订单截图都可以。识别出多项时，你可以逐项确认后批量入库。", [
+    if (direct && !chooseSource) { void selectFoodPhoto("camera", true, true); return; }
+    Alert.alert("AI 辅助录入", chooseSource ? "拍照识别结果单独确认，本次已选食材会保留，之后继续添加。" : "单个食材、购物清单或订单截图都可以。识别出多项时，你可以逐项确认后批量入库。", [
       { text: "取消", style: "cancel" },
-      { text: "相册选择", onPress: () => selectFoodPhoto("library", true) },
-      { text: "现在拍照", onPress: () => selectFoodPhoto("camera", true) },
+      { text: "相册选择", onPress: () => selectFoodPhoto("library", true, direct, chooseSource) },
+      { text: "现在拍照", onPress: () => selectFoodPhoto("camera", true, direct, chooseSource) },
     ]);
   };
 
   const handleScanReceiptAndBatchAdd = async () => {
     try {
-      setPendingIntakeSource("receipt");
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ImagePicker.MediaTypeOptions.Images,
         quality: 0.6,
@@ -959,6 +1004,7 @@ export default function InventoryScreen() {
 
       if (result.canceled || !result.assets?.[0]?.base64) return;
 
+      setPendingIntakeSource("receipt");
       setScanningReceipt(true);
       await startScanConversation(result.assets[0].base64, result.assets[0].uri);
     } catch (error) {
@@ -970,7 +1016,8 @@ export default function InventoryScreen() {
 
   // Recipe State
   const [activeRecipeCategory, setActiveRecipeCategory] = useState("全部");
-  const [activeRecipeLibrary, setActiveRecipeLibrary] = useState<"official" | "personal">("official");
+  const [recipeLibrary, setRecipeLibrary] = useState<"official" | "personal">("official");
+  const activeRecipeLibrary = isAuthenticated ? recipeLibrary : "official";
   const [recipeSearchQuery, setRecipeSearchQuery] = useState("");
   const [visibleRecipeCount, setVisibleRecipeCount] = useState(12);
   const [recommendationItems, setRecommendationItems] = useState<Array<RecipeRecommendationItem<Recipe>>>([]);
@@ -980,12 +1027,76 @@ export default function InventoryScreen() {
   const [recommendationCursor, setRecommendationCursor] = useState<string | null>(null);
   const [prefetchedRecommendationPage, setPrefetchedRecommendationPage] = useState<RecipeRecommendationPage<Recipe> | null>(null);
   const [loadingRecommendations, setLoadingRecommendations] = useState(false);
+  const [recommendationKey, setRecommendationKey] = useState("");
+  const [recommendationFailed, setRecommendationFailed] = useState(false);
+  const currentRecommendationKey = JSON.stringify([user?.id, activeRecipeCategory, activeRecipeLibrary, cookTimeLimit, matchStatusFilter, recipeSearchQuery.trim()]);
+  const recommendationKeyRef = useRef(currentRecommendationKey);
+  recommendationKeyRef.current = currentRecommendationKey;
+  const currentRecommendations = isAuthenticated && recommendationKey === currentRecommendationKey ? recommendationItems : [];
+
+  const [favoriteSnapshot, setFavoriteSnapshot] = useState<{ owner: number; ids: Set<number> } | null>(null);
+  const favoriteOwner = useRef(user?.id);
+  favoriteOwner.current = user?.id;
+  const [favoriteBusy, setFavoriteBusy] = useState<number | null>(null);
+  const favoriteMutationRef = useRef(false);
+  const [favoriteNotice, setFavoriteNotice] = useState("");
+  const [expandedRecipe, setExpandedRecipe] = useState<number | null>(null);
+  const [recipeRefreshVersion, setRecipeRefreshVersion] = useState(0);
+  useEffect(() => { if (!favoriteNotice) return; const timer=setTimeout(()=>setFavoriteNotice(""),2200); return ()=>clearTimeout(timer); }, [favoriteNotice]);
+  const favoriteIds = isAuthenticated && favoriteSnapshot?.owner === user?.id ? favoriteSnapshot?.ids : undefined;
+
+  useEffect(() => {
+    if (!recipeLibraryOnly || !focused || !isAuthenticated || user?.id == null) {
+      if (!isAuthenticated) { setFavoriteSnapshot(null); setFavoriteNotice(""); }
+      return;
+    }
+    let current = true;
+    const owner = user.id;
+    void requestJson<Array<{id: number}>>(authFetch, "/api/v1/recipes/favorites", { cache: "no-store" })
+      .then(rows => { if (current && favoriteOwner.current === owner) setFavoriteSnapshot({ owner, ids: new Set(rows.map(row => row.id)) }); })
+      .catch(() => { if (current && favoriteOwner.current === owner) setFavoriteSnapshot(null); });
+    return () => { current = false; };
+  }, [authFetch, focused, isAuthenticated, recipeLibraryOnly, recipeRefreshVersion, user?.id]);
+
+  const toggleBrowseFavorite = async (recipe: Recipe) => {
+    if (!isAuthenticated || user?.id == null) {
+      router.push("/login", { returnTo: { pathname: "/recipe-detail", params: { id: recipe.id, pendingAction: "favorite" } } });
+      return;
+    }
+    if (favoriteMutationRef.current) return;
+    favoriteMutationRef.current = true;
+    setFavoriteBusy(recipe.id);
+    setFavoriteNotice("");
+    const owner = user.id;
+    try {
+      const state = await requestJson<{is_favorited: boolean}>(authFetch, `/api/v1/recipes/${recipe.id}/favorite`, { cache: "no-store" });
+      if (favoriteOwner.current !== owner) return;
+      if (state.is_favorited) await recipesApi.unfavorite(authFetch, recipe.id);
+      else await recipesApi.favorite(authFetch, recipe.id);
+      if (favoriteOwner.current !== owner) return;
+      setFavoriteSnapshot(previous => {
+        if (!previous || previous.owner !== owner) return previous;
+        const ids = new Set(previous.ids);
+        if (state.is_favorited) ids.delete(recipe.id); else ids.add(recipe.id);
+        return { owner, ids };
+      });
+      setRecipeRefreshVersion(value => value + 1);
+      setFavoriteNotice(state.is_favorited ? "已取消收藏" : "已收藏");
+    } catch {
+      if (favoriteOwner.current === owner) setFavoriteNotice("收藏操作未完成，请重试。");
+    } finally {
+      favoriteMutationRef.current = false;
+      setFavoriteBusy(null);
+    }
+  };
 
   useEffect(() => {
     setVisibleRecipeCount(12);
-  }, [activeRecipeCategory, cookTimeLimit, matchStatusFilter, recipeSearchQuery]);
+    setExpandedRecipe(null);
+  }, [activeRecipeCategory, activeRecipeLibrary, cookTimeLimit, matchStatusFilter, recipeSearchQuery]);
 
   useEffect(() => {
+    if (!recipeLibraryOnly || !focused) return;
     const timer = setTimeout(() => {
       void reloadRecipes({
         category: activeRecipeCategory === "全部" || activeRecipeCategory === "冰箱可做"
@@ -993,15 +1104,19 @@ export default function InventoryScreen() {
           : activeRecipeCategory,
         search: recipeSearchQuery,
         maxCookTime: cookTimeLimit,
-        scope: isAuthenticated ? activeRecipeLibrary : "official",
+        scope: activeRecipeLibrary,
       });
     }, 300);
     return () => clearTimeout(timer);
-  }, [activeRecipeCategory, activeRecipeLibrary, cookTimeLimit, isAuthenticated, recipeSearchQuery, reloadRecipes]);
+  }, [activeRecipeCategory, activeRecipeLibrary, cookTimeLimit, focused, isAuthenticated, recipeLibraryOnly, recipeSearchQuery, recipeRefreshVersion, reloadRecipes]);
 
   useEffect(() => {
+    if (!recipeLibraryOnly || !focused) return;
     if (!isAuthenticated) {
+      setLoadingRecommendations(false);
       setRecommendationItems([]);
+      setRecommendationKey("");
+      setRecommendationFailed(false);
       setRecommendationRequestId(null);
       setRecommendationCursor(null);
       setPrefetchedRecommendationPage(null);
@@ -1009,8 +1124,9 @@ export default function InventoryScreen() {
       return;
     }
     let active = true;
+    setLoadingRecommendations(true);
+    setRecommendationFailed(false);
     const timer = setTimeout(() => {
-      setLoadingRecommendations(true);
       void recommendationsApi.recipes<Recipe>(authFetch, {
         surface: "inventory",
         category: activeRecipeCategory === "全部" ? undefined : activeRecipeCategory,
@@ -1022,6 +1138,7 @@ export default function InventoryScreen() {
         pageSize: 24,
       }).then((page) => {
         if (!active) return;
+        setRecommendationKey(currentRecommendationKey);
         setRecommendationItems(page.items);
         setRecommendationRequestId(page.requestId);
         setRecommendationVersion(page.scoringVersion);
@@ -1045,13 +1162,13 @@ export default function InventoryScreen() {
         }).catch(() => undefined)));
       }).catch((error) => {
         console.warn("Unified recipe recommendations unavailable", error);
-        if (active) setRecommendationItems([]);
+        if (active) { setRecommendationItems([]); setRecommendationKey(currentRecommendationKey); setRecommendationFailed(true); setRecommendationCursor(null); setPrefetchedRecommendationPage(null); }
       }).finally(() => {
         if (active) setLoadingRecommendations(false);
       });
     }, 300);
     return () => { active = false; clearTimeout(timer); };
-  }, [activeRecipeCategory, authFetch, cookTimeLimit, isAuthenticated, matchStatusFilter, recipeSearchQuery]);
+  }, [activeRecipeCategory, activeRecipeLibrary, authFetch, cookTimeLimit, focused, isAuthenticated, matchStatusFilter, recipeLibraryOnly, recipeSearchQuery, recipeRefreshVersion]);
 
   const inventoryCategories = ["全部", "家庭共享", "蔬菜", "肉食", "水果", "乳制品", "粮油干货"];
   const recipeCategories = ["全部", "减脂", "增肌", "营养餐单", "快手菜"];
@@ -1078,32 +1195,24 @@ export default function InventoryScreen() {
     setExpirationDate(dateKeyAfterDays(5));
     setStorageLocation("冷藏");
     setImageUrl("");
-    setEntryMode("choose");
+    setEntryMode("manual");
     setModalVisible(true);
   }, [isAuthenticated, router]);
 
   useEffect(() => {
-    const sub = DeviceEventEmitter.addListener("open-add-food", () => {
-      setActiveSegment("inventory");
-      openAddModal();
-    });
-    return () => sub.remove();
-  }, [openAddModal]);
-
-  useEffect(() => {
-    const sub = DeviceEventEmitter.addListener("open-add-kitchenware", () => {
-      setActiveSegment("kitchenware");
-      openKitchenwareModal();
-    });
-    return () => sub.remove();
-  }, []);
-
-  useEffect(() => {
-    if (action !== "add") return;
-    setActiveSegment("inventory");
+    if (recipeLibraryOnly || action !== "add") return;
     openAddModal();
-    router.setParams({ action: undefined });
-  }, [action, openAddModal]);
+    router.setParams({ action: undefined, segment: "inventory" });
+  }, [action, openAddModal, recipeLibraryOnly]);
+
+  const photoActionHandled = useRef(false);
+  useEffect(() => {
+    if (action !== "photo") { photoActionHandled.current = false; return; }
+    if (recipeLibraryOnly || !isAuthenticated || !review.ready || photoActionHandled.current) return;
+    photoActionHandled.current = true;
+    router.setParams({ segment: "inventory" }, ["action"]);
+    openAiFoodAssist(true);
+  }, [action, isAuthenticated, recipeLibraryOnly, review.ready, router, openAiFoodAssist]);
 
   const openEditModal = (item: InventoryItem) => {
     setEditingItem(item);
@@ -1144,15 +1253,22 @@ export default function InventoryScreen() {
         ...(editingItem?.version ? { version: editingItem.version } : {}),
       };
 
-      if (activeHousehold && editingItem) {
-        await householdApi.inventoryUpdate(authFetch, activeHousehold.id, editingItem.id, payload);
-        await loadFamilyInventory();
+      if (editingItem) {
+        const patch = buildSavedInventoryPatch(editingItem, {
+          foodName, category, quantity, expirationDate, storageLocation: storageLocation as StorageLocation, imageUrl,
+        }, !!activeHousehold);
+        if (patch) {
+          if (activeHousehold) {
+            await householdApi.inventoryUpdate(authFetch, activeHousehold.id, editingItem.id, patch);
+            await loadFamilyInventory();
+          } else {
+            await inventoryMutations.updateInventory.mutateAsync({ id: editingItem.id, input: patch });
+            await addInventoryLog({ foodName: payload.food_name, action: "edit", quantity: payload.quantity, storageLocation: payload.storage_location }, user?.id);
+          }
+        }
       } else if (activeHousehold) {
         await householdApi.inventoryCreate(authFetch, activeHousehold.id, payload);
         await loadFamilyInventory();
-      } else if (editingItem) {
-        await inventoryMutations.updateInventory.mutateAsync({ id: editingItem.id, input: payload });
-        await addInventoryLog({ foodName: payload.food_name, action: "edit", quantity: payload.quantity, storageLocation: payload.storage_location }, user?.id);
       } else {
         await inventoryMutations.createInventory.mutateAsync(payload);
         await addInventoryLog({ foodName: payload.food_name, action: "add", quantity: payload.quantity, storageLocation: payload.storage_location }, user?.id);
@@ -1263,7 +1379,7 @@ export default function InventoryScreen() {
     // 长按已进入拖拽态时，优先由卡片接管手势，避免 ScrollView 抢走上下滑动。
     onMoveShouldSetPanResponderCapture: () => longPressedItemId.current === item.id,
     onMoveShouldSetPanResponder: (_event, gesture) =>
-      Math.abs(gesture.dx) > 5 || Math.abs(gesture.dy) > 5,
+      longPressedItemId.current===item.id && (Math.abs(gesture.dx) > 5 || Math.abs(gesture.dy) > 5),
     onPanResponderGrant: () => {
       dragPan.setValue({ x: 0, y: 0 });
       setDraggedItemId(item.id);
@@ -1323,24 +1439,75 @@ export default function InventoryScreen() {
     }
   };
 
-  const filteredItems = filterInventoryItems(items, activeInventoryCategory);
+  const filteredItems = pantryVisible(filterInventoryItems(items, activeInventoryCategory),pantrySearch,freshnessFilter);
   const expiredItemsForCleanup = getExpiredItems();
+  const expiringFoods = getExpiringItems(items).map(item => item.food_name);
 
-  const filteredRecipes = filterAndRankRecipes(recipes, items, activeRecipeCategory, recipeSearchQuery, cookTimeLimit, matchStatusFilter);
+  // Catalog scope and pagination remain authoritative; the recommendation service verifies quantity-sensitive filters.
+  const quantityFilter = matchStatusFilter !== "全部";
+  const recipeSearch = recipeSearchQuery.trim().toLocaleLowerCase();
+  const catalogCandidates = recipes.filter(recipe => !recipeSearch || [recipe.title, recipe.description, ...(recipe.tags ?? []), ...(recipe.ingredients ?? []).map(ingredient => ingredient.name)].some(value => value?.toLocaleLowerCase().includes(recipeSearch)));
+  const catalogFiltered = filterAndRankRecipes(catalogCandidates, items, activeRecipeCategory, "", cookTimeLimit, "全部");
+  const filteredRecipes = quantityFilter ? catalogFiltered.filter(recipe => {
+    const rec = currentRecommendations.find(item => item.recipeId === recipe.id);
+    if (!rec || !Array.isArray(rec.features.uncertainIngredients) || rec.degraded.includes("inventory_quantity_unknown")) return false;
+    if (matchStatusFilter === "完全可做") return rec.features.uncertainIngredients.length === 0 && rec.features.inventoryCoverage === 100;
+    if (matchStatusFilter === "缺1-2样") return rec.features.uncertainIngredients.length === 0 && rec.features.missingIngredients.length >= 1 && rec.features.missingIngredients.length <= 2;
+    return rec.features.expiringIngredients.length > 0;
+  }) : catalogFiltered;
+  const moreRecommendationPages = quantityFilter && isAuthenticated && recommendationKey === currentRecommendationKey && Boolean(recommendationCursor);
+  const recipeListBusy = loadingRecipes || (quantityFilter && isAuthenticated && recommendationKey !== currentRecommendationKey);
+  const recipeListUnavailable = recipesUnavailable || (quantityFilter && isAuthenticated && recommendationFailed);
+  const moreRecipePages = (!quantityFilter || isAuthenticated) && (hasMoreRecipePages || moreRecommendationPages);
   const filteredKitchenware = filterKitchenware(kitchenware, activeKitchenwareCategory);
   const visibleRecipes = filteredRecipes.slice(0, visibleRecipeCount);
   const hasMoreVisibleRecipes = visibleRecipeCount < filteredRecipes.length;
 
   const handleShowMoreRecipes = async () => {
     if (!hasMoreVisibleRecipes && hasMoreRecipePages) await loadMoreRecipes();
+    if (!hasMoreVisibleRecipes && moreRecommendationPages && recommendationCursor && !loadingRecommendations) {
+      const cursor = recommendationCursor; const key = currentRecommendationKey;
+      setLoadingRecommendations(true);
+      try {
+        const page = await recommendationsApi.recipes<Recipe>(authFetch, { surface: "inventory", pageSize: 24, cursor });
+        if (key === recommendationKeyRef.current) {
+          setRecommendationItems(prev => appendUniqueItemsByKey(prev, page.items, item => item.recipeId));
+          setRecommendationCursor(page.nextCursor); setPrefetchedRecommendationPage(null);
+        }
+      } catch { if (key === recommendationKeyRef.current) setRecipeRefreshVersion(value => value + 1); } finally { if (key === recommendationKeyRef.current) setLoadingRecommendations(false); }
+    }
     setVisibleRecipeCount((count) => count + 12);
   };
 
+  const personalCatalog = !editingItem && !activeHousehold && entryMode === "manual";
+  const quickIntake = false;
+  const pantryTabs = activeSegment !== "recipes" ? (<InventorySegmentTabs
+            active={activeSegment}
+            counts={{ inventory: items.length, kitchenware: kitchenware.length }}
+            signedIn={isAuthenticated}
+            hideDockAdd={activeSegment === "inventory" && isAuthenticated && !activeHousehold}
+            onHistory={openHistoryModal}
+            trailing={activeSegment==="inventory"&&isAuthenticated?<View className="ml-auto flex-row items-center gap-1"><TouchableOpacity accessibilityLabel="到期优先" accessibilityState={{selected:!groupByStorage}} onPress={()=>setGroupByStorage(false)} className={!groupByStorage?"min-h-10 justify-center rounded-full border border-brand bg-brand-soft px-2":"min-h-10 justify-center rounded-full border border-line bg-kitchen-paper px-2"}><Text className="text-[11px] font-bold text-ink">到期优先</Text></TouchableOpacity><TouchableOpacity accessibilityLabel="按位置分组" accessibilityState={{selected:groupByStorage}} onPress={()=>setGroupByStorage(true)} className={groupByStorage?"min-h-10 justify-center rounded-full border border-brand bg-brand-soft px-2":"min-h-10 justify-center rounded-full border border-line bg-kitchen-paper px-2"}><Text className="text-[11px] font-bold text-ink">按位置分组</Text></TouchableOpacity></View>:undefined}
+            onChange={setActiveSegment}
+            onAdd={() => {
+              if (activeSegment === "inventory") openAddModal();
+              else if (isAuthenticated) openKitchenwareModal();
+              else router.push("/login", { returnTo: { pathname: "/inventory", params: { segment: "kitchenware" } } });
+            }}
+          />) : null;
   return (
-    <Screen safeAreaEdges={["top", "left", "right"]}>
+    <Screen safeAreaEdges={embedded ? ["left", "right"] : ["top", "left", "right"]}>
+      {recipeLibraryOnly ? (!embedded && (
+        <View className="border-b border-line bg-canvas" />
+      )) : <KitchenHeader active="inventory" onSegment={setActiveSegment} />}
       <ScrollView
+        ref={scrollRef}
+        accessibilityLabel={recipeLibraryOnly ? "食谱列表" : undefined}
+        onScroll={recipeLibraryOnly ? event => { recipeScrollOffset.current = event.nativeEvent.contentOffset.y; } : undefined}
+        onScrollBeginDrag={recipeLibraryOnly ? () => { recipeReturnOffset.current = null; } : undefined}
+        scrollEventThrottle={recipeLibraryOnly ? 16 : undefined}
+        keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
-        stickyHeaderIndices={[0]}
         contentContainerStyle={{ paddingBottom: insets.bottom + 140 }}
         refreshControl={<RefreshControl
           refreshing={refreshing}
@@ -1358,14 +1525,9 @@ export default function InventoryScreen() {
         />}
         className="bg-canvas"
       >
-        {/* 三类资产是页面唯一顶栏，滚动时保持吸顶。 */}
-        <InventorySegmentTabs
-          active={activeSegment}
-          counts={{ inventory: items.length, recipes: recipeTotal, kitchenware: kitchenware.length }}
-          onChange={setActiveSegment}
-        />
+        {activeSegment !== "inventory" || !isAuthenticated ? pantryTabs : null}
 
-        {sectionErrors[activeSegment] ? (
+        {sectionErrors[activeSegment] && !(activeSegment === "inventory" && inventoryUnavailable) && !(activeSegment === "recipes" && recipesUnavailable) ? (
           <TouchableOpacity
             onPress={() => void fetchData()}
             className="mx-5 mt-3 rounded-2xl border border-warm/30 bg-warm-soft p-3"
@@ -1397,442 +1559,46 @@ export default function InventoryScreen() {
               </View>
             ) : (
               <>
-                {/* 🎠 单行极简横向轮播通知卡片集 (Single Swipeable Smart Notice Carousel) */}
-                <View className="bg-canvas px-5 pt-4 pb-2">
-                  {(() => {
-                    const expiredCount = items.filter((i) => getInventoryStatus(i).freshness === "expired").length;
-                    const urgentExpiringItems = items.filter((i) => getInventoryStatus(i).freshness === "expiring");
-                    const firstUrgentItem = urgentExpiringItems[0];
-                    const noticeSlidesCount =
-                      (expiredCount > 0 ? 1 : 0) +
-                      (urgentExpiringItems.length > 0 ? 1 : (expiredCount > 0 ? 0 : 1)) +
-                      1 +
-                      (items.length > 0 ? 1 : 0);
-
-                    return (
-                      <View>
-                        <View>
-                        <ScrollView
-                          ref={noticeScrollViewRef}
-                          horizontal
-                          nestedScrollEnabled
-                          directionalLockEnabled
-                          snapToInterval={noticeCardWidth + 10}
-                          snapToAlignment="start"
-                          decelerationRate="fast"
-                          disableIntervalMomentum
-                          showsHorizontalScrollIndicator={false}
-                          className="flex-row"
-                          contentContainerStyle={{ gap: 10 }}
-                          onScrollBeginDrag={() => {
-                            noticeLastInteractionAtRef.current = Date.now();
-                          }}
-                          onMomentumScrollEnd={() => {
-                            noticeLastInteractionAtRef.current = Date.now();
-                          }}
-                          onScroll={(e) => {
-                            const offset = e.nativeEvent.contentOffset.x;
-                            const index = Math.round(offset / (noticeCardWidth + 10));
-                            if (index !== activeNoticeSlide && index >= 0 && index < noticeSlidesCount) {
-                              setActiveNoticeSlide(index);
-                            }
-                          }}
-                          scrollEventThrottle={16}
-                        >
-                          {/* 🚨 Slide A: 红色已过期警告 (单独一页) */}
-                          {expiredCount > 0 && (
-                            <View style={{ width: noticeCardWidth }}>
-                              <View className="flex-row items-center justify-between rounded-[20px] border border-critical/30 bg-danger-soft p-3.5 shadow-2xs">
-                                <View className="flex-row items-center gap-2.5 flex-1 mr-2">
-                                  <View className="h-10 w-10 items-center justify-center rounded-2xl bg-danger-soft">
-                                    <FontAwesome6 name="triangle-exclamation" size={13} colorClassName="accent-critical" />
-                                  </View>
-                                  <View className="flex-1">
-                                    <Text className="mb-0.5 text-[13px] font-black text-critical">
-                                      有 {expiredCount} 种食材已过期
-                                    </Text>
-                                    <Text numberOfLines={1} className="text-[11px] font-medium text-critical">
-                                      及时下架移出，保持食材库新鲜健康
-                                    </Text>
-                                  </View>
-                                </View>
-                                <TouchableOpacity
-                                  onPress={handleBatchClearExpired}
-                                  disabled={clearingExpired}
-                                  className="rounded-xl bg-critical-fill px-3 py-1.5 active:bg-critical-fill disabled:opacity-50"
-                                >
-                                  {clearingExpired ? (
-                                    <ActivityIndicator size="small" colorClassName="accent-on-brand" />
-                                  ) : (
-                                    <Text className="text-xs font-bold text-white">一键清理</Text>
-                                  )}
-                                </TouchableOpacity>
-                              </View>
-                            </View>
-                          )}
-
-                          {/* ⏰ Slide B: 黄色临期预警 (单独一页) 或 绿包保鲜周报 */}
-                          {urgentExpiringItems.length > 0 ? (
-                            <View style={{ width: noticeCardWidth }}>
-                              <TouchableOpacity
-                                activeOpacity={0.9}
-                                onPress={() =>
-                                  router.push({
-                                    pathname: "/ai-assistant",
-                                    params: {
-                                      prefill_food: firstUrgentItem?.food_name || "",
-                                      prompt: `我保鲜库里有【${urgentExpiringItems
-                                        .map((i) => i.food_name)
-                                        .join("、")}】等临期食材，请帮我生成一份今晚就能消耗它们的美味救急餐单！`,
-                                    },
-                                  })
-                                }
-                                className="flex-row items-center justify-between rounded-[20px] border border-warm bg-warm-soft p-3.5 active:opacity-90"
-                              >
-                                <View className="flex-row items-center gap-2.5 flex-1 mr-2">
-                                  <View className="h-10 w-10 items-center justify-center rounded-2xl bg-warm-soft">
-                                    <FontAwesome6 name="bell" size={12} colorClassName="accent-warm" />
-                                  </View>
-                                  <View className="flex-1">
-                                    <Text className="mb-0.5 text-[13px] font-black text-ink">
-                                      {urgentExpiringItems.length} 件需要优先处理
-                                    </Text>
-                                    <Text numberOfLines={1} className="text-[11px] font-medium text-copy-muted">
-                                      {firstUrgentItem?.food_name}{urgentExpiringItems.length > 1 ? "等食材临近到期" : "临近到期"}
-                                    </Text>
-                                  </View>
-                                </View>
-
-                                <View className="flex-row items-center gap-1">
-                                  <Text className="text-[11px] font-black text-warm">去处理</Text>
-                                  <FontAwesome6 name="chevron-right" size={9} colorClassName="accent-warm" />
-                                </View>
-                              </TouchableOpacity>
-                            </View>
-                          ) : expiredCount === 0 ? (
-                            <View style={{ width: noticeCardWidth }}>
-                              <TouchableOpacity
-                                activeOpacity={0.9}
-                                onPress={() =>
-                                  router.push({
-                                    pathname: "/ai-assistant",
-                                    params: { prompt: "帮我用冰箱库现有食材搭配一份健康营养的餐单" },
-                                  })
-                                }
-                                className="flex-row items-center justify-between rounded-[20px] border border-brand bg-brand-soft p-3.5"
-                              >
-                                <View className="flex-row items-center gap-2.5 flex-1 mr-2">
-                                  <View className="w-9 h-9 rounded-xl bg-surface/70 items-center justify-center">
-                                    <FontAwesome6 name="heart-pulse" size={14} colorClassName="accent-brand" />
-                                  </View>
-                                  <View className="flex-1">
-                                    <Text className="text-xs font-black text-ink mb-0.5">智能保鲜周报</Text>
-                                    <Text className="text-[11px] text-copy-muted font-medium">
-                                      全库 {items.length} 件食材均在最佳赏味期
-                                    </Text>
-                                  </View>
-                                </View>
-                                <View className="flex-row items-center gap-1">
-                                  <Text className="text-[11px] font-black text-brand">去配餐</Text>
-                                  <FontAwesome6 name="chevron-right" size={9} colorClassName="accent-brand" />
-                                </View>
-                              </TouchableOpacity>
-                            </View>
-                          ) : null}
-
-                          {/* Slide C: 📸 AI 拍照小票/食材一键入库 */}
-                          <View style={{ width: noticeCardWidth }}>
-                            <TouchableOpacity
-                              onPress={pendingScanJobId ? openPendingScanResult : handleScanReceiptAndBatchAdd}
-                              disabled={scanningReceipt}
-                              className="bg-background-secondary p-3.5 rounded-[20px] flex-row items-center justify-between active:opacity-90"
-                            >
-                              <View className="flex-row items-center gap-2.5 flex-1 mr-2">
-                                <View className="w-10 h-10 rounded-2xl bg-brand-soft items-center justify-center">
-                                  <FontAwesome6 name="receipt" size={14} colorClassName="accent-brand" />
-                                </View>
-                                <View className="flex-1">
-                                  <Text className="text-[13px] font-black text-ink mb-0.5">{pendingScanJobId ? "上次识别结果待确认" : "AI 拍照小票/食材一键入库"}</Text>
-                                  <Text className="text-[11px] text-copy-muted">{pendingScanJobId ? "点此继续查看并确认入库" : "自动识别食材名分量与建议保质期"}</Text>
-                                </View>
-                              </View>
-                              {scanningReceipt ? (
-                                <ActivityIndicator size="small" colorClassName="accent-ink" />
-                              ) : pendingScanJobId ? (
-                                <View className="flex-row items-center gap-1">
-                                  <Text className="text-[11px] font-black text-brand">查看</Text>
-                                  <FontAwesome6 name="chevron-right" size={9} colorClassName="accent-brand" />
-                                </View>
-                              ) : (
-                                <View className="flex-row items-center gap-1">
-                                  <Text className="text-[11px] font-black text-brand">拍照</Text>
-                                  <FontAwesome6 name="chevron-right" size={9} colorClassName="accent-brand" />
-                                </View>
-                              )}
-                            </TouchableOpacity>
-                          </View>
-
-                          {/* Slide D: 🪄 现有食材极速烹饪匹配 */}
-                          {items.length > 0 && (
-                            <View style={{ width: noticeCardWidth }}>
-                              <TouchableOpacity
-                                onPress={() =>
-                                  router.push({
-                                    pathname: "/ai-assistant",
-                                    params: { prompt: "帮我用冰箱库现有食材搭配一份减脂晚餐食谱" },
-                                  })
-                                }
-                                className="bg-brand-soft p-3.5 rounded-[20px] flex-row items-center justify-between"
-                              >
-                                <View className="flex-row items-center gap-2.5 flex-1 mr-2">
-                                  <View className="w-10 h-10 rounded-2xl bg-surface/70 items-center justify-center">
-                                    <FontAwesome6 name="wand-magic-sparkles" size={14} colorClassName="accent-brand" />
-                                  </View>
-                                  <View className="flex-1">
-                                    <Text className="text-[13px] font-black text-ink mb-0.5">现有食材极速烹饪匹配</Text>
-                                    <Text className="text-[11px] text-copy-muted">用现有 {items.length} 种食材极速匹配食谱</Text>
-                                  </View>
-                                </View>
-                                <View className="flex-row items-center gap-1">
-                                  <Text className="text-[11px] font-black text-brand">去匹配</Text>
-                                  <FontAwesome6 name="chevron-right" size={9} colorClassName="accent-brand" />
-                                </View>
-                              </TouchableOpacity>
-                            </View>
-                          )}
-                        </ScrollView>
-                        </View>
-
-                        {/* 轮播指示点 */}
-                        <View className="flex-row items-center justify-center gap-1.5 mt-2">
-                          {Array.from({ length: noticeSlidesCount }).map((_, idx) => (
-                            <View
-                              key={idx}
-                              className={`h-1 rounded-full ${
-                                activeNoticeSlide === idx ? "w-3.5 bg-brand-fill" : "w-1 bg-background-secondary"
-                              }`}
-                            />
-                          ))}
-                        </View>
-                      </View>
-                    );
-                  })()}
+                <View className="mx-4 mb-2 flex-row items-center gap-2">
+                  <View className="min-h-10 min-w-0 flex-1 flex-row items-center gap-2"><FontAwesome6 name="house" size={13} colorClassName="accent-brand"/><Text numberOfLines={1} className="flex-1 text-xs font-bold text-ink">{activeHousehold?activeHousehold.name:"个人保鲜库"}</Text></View><TouchableOpacity onPress={openHistoryModal} accessibilityRole="button" accessibilityLabel="操作历史" className="min-h-10 flex-row items-center gap-1.5 rounded-full border border-line bg-kitchen-paper px-3"><FontAwesome6 name="clock-rotate-left" size={13} colorClassName="accent-brand"/><Text className="text-xs font-bold text-ink">历史</Text></TouchableOpacity>
+                  <TouchableOpacity accessibilityRole="button" accessibilityLabel="打开库存周报" onPress={()=>router.push("/inventory-insights")} className="min-h-11 flex-row items-center gap-1.5 rounded-full border border-line bg-kitchen-paper px-3"><FontAwesome6 name="chart-line" size={13} colorClassName="accent-brand"/><Text className="text-xs font-bold text-ink">周报</Text></TouchableOpacity>
                 </View>
+                <View className="mx-4 mb-3 min-h-11 flex-row items-center gap-2 rounded-full border border-line bg-kitchen-paper px-3.5"><FontAwesome6 name="magnifying-glass" size={15} colorClassName="accent-copy-muted"/><TextInput accessibilityLabel="搜索库存食材" value={pantrySearch} onChangeText={setPantrySearch} placeholder="搜索食材、分类或位置" className="min-w-0 flex-1 py-2 text-sm text-ink" returnKeyType="search"/>{pantrySearch.length>0&&<TouchableOpacity accessibilityLabel="清空库存搜索" onPress={()=>setPantrySearch("")} className="p-2"><FontAwesome6 name="circle-xmark" size={14} colorClassName="accent-copy-muted"/></TouchableOpacity>}</View>
+                {!loadingItems&&!inventoryUnavailable&&<PantryOverview items={items} filter={freshnessFilter} onFilter={setFreshnessFilter} onClear={handleBatchClearExpired} clearing={clearingExpired} hasRecipe={expiringFoods.length>0||items.some(i=>i.is_available&&getInventoryStatus(i).freshness!=="expired")} onRecipe={()=>router.push({pathname:"/ai-assistant",params:expiringFoods.length?{prefill_food:expiringFoods[0],prompt:"保鲜库里的"+expiringFoods.join("、")+"即将到期，帮我优先用这些食材搭配今晚的餐单。"}:{prompt:"帮我用保鲜库现有食材搭配一份晚餐食谱"}})}/>}
+                {(pendingScanJobId || scanningReceipt) && (
+                  <TouchableOpacity accessibilityRole="button" disabled={scanningReceipt} onPress={openPendingScanResult}
+                    className="mx-4 min-h-11 flex-row items-center gap-2 px-2">
+                    <FontAwesome6 name="receipt" size={14} colorClassName="accent-brand" />
+                    <Text className="flex-1 text-sm font-semibold text-brand">{scanningReceipt ? "正在识别…" : "查看上次识别结果"}</Text>
+                    <FontAwesome6 name="chevron-right" size={10} colorClassName="accent-brand" />
+                  </TouchableOpacity>
+                )}
+                {!activeHousehold && <View className="mx-4 mb-2"><FoodIntakeActions onManual={openAddModal} onPhoto={() => openAiFoodAssist(true)} photoBusy={aiAssisting || !review.ready} /></View>}
+                {pantryTabs}
 
-                {/* Category Slider & Smart Storage Filter (Wrapped in White Bento Card Container) */}
-                <View className="px-5 pt-2 pb-3">
-                  <View className="bg-surface rounded-[24px] p-4 border border-line shadow-2xs">
-                    <View className="mb-3 flex-row items-center justify-between px-0.5">
-                      <View className="flex-row items-center gap-2">
-                        <View className="w-6 h-6 rounded-lg bg-brand/10 items-center justify-center">
-                          <FontAwesome6 name="sliders" size={10} colorClassName="accent-brand" />
-                        </View>
-                        <Text className="text-[12px] font-black text-ink">按位置或品类查看</Text>
-                      </View>
+                <InventoryFilters category={activeInventoryCategory} onChange={setActiveInventoryCategory} />
 
-                      <TouchableOpacity
-                        onPress={openHistoryModal}
-                        className="flex-row items-center gap-1.5 rounded-full border border-line bg-background-secondary px-2.5 py-1 active:bg-background-secondary"
-                      >
-                        <FontAwesome6 name="clock-rotate-left" size={10} colorClassName="accent-copy-muted" />
-                        <Text className="text-[10px] font-bold text-copy-muted">操作历史</Text>
-                      </TouchableOpacity>
-                    </View>
-
-                    <View>
-                      <ScrollView
-                        horizontal
-                        showsHorizontalScrollIndicator={false}
-                        className="flex-row"
-                        contentContainerStyle={{ gap: 8 }}
-                      >
-                      {["全部", "冷藏库", "冷冻库", "常温库", "位置待确认", "蔬菜", "肉食", "水果", "乳制品", "粮油干货"].map((cat) => {
-                        const cleanCat = cat.split(" ")[0];
-                        const isActive = activeInventoryCategory === cleanCat;
-                        return (
-                          <TouchableOpacity
-                            key={cat}
-                            onPress={() => setActiveInventoryCategory(cleanCat)}
-                            accessibilityRole="button"
-                            accessibilityState={{ selected: isActive }}
-                            className={`rounded-full border px-3 py-1.5 ${
-                              isActive
-                                ? "border-brand bg-brand-fill"
-                                : "border-line bg-background-secondary"
-                            }`}
-                          >
-                            <Text
-                              className={`text-xs ${
-                                isActive ? "font-black text-white" : "font-semibold text-copy-muted"
-                              }`}
-                            >
-                              {cat}
-                            </Text>
-                          </TouchableOpacity>
-                        );
-                      })}
-                      </ScrollView>
-                    </View>
-                  </View>
-                </View>
-
-                {/* 保鲜分区：由页面主滚动容器统一承载，避免底部导航遮挡嵌套列表 */}
-                <View className="px-4 pt-3">
+                <View className="px-4">
                   {loadingItems ? (
                     <View className="py-16 items-center">
                       <ActivityIndicator size="large" colorClassName="accent-brand" />
                     </View>
-                  ) : filteredItems.length === 0 ? (
-                    <View className="py-16 items-center bg-surface/60 rounded-[28px] border border-line p-6">
-                      <FontAwesome6 name="snowflake" size={36} colorClassName="accent-warm" />
-                      <Text className="text-base font-bold text-ink mt-3">保鲜仓暂无此类食材</Text>
-                      <Text className="text-xs text-copy-muted mt-1">点击右上角“录入食材”添加食材到冰箱吧！</Text>
-                    </View>
+                  ) : inventoryUnavailable || filteredItems.length === 0 ? (
+                    <BrowseEmptyState kind="inventory" unavailable={inventoryUnavailable} hasItems={items.length > 0}
+                      onRetry={() => void retryInventory()} onPrimary={openAddModal} hideEmptyAdd={!activeHousehold}
+                      onReset={() => {setActiveInventoryCategory("全部");setPantrySearch("");setFreshnessFilter("all");}} />
                   ) : (
+                    !groupByStorage ? <View>{filteredItems.map(item=><PantryCard key={item.id} item={item} onEdit={()=>openEditModal(item)} onOutcome={()=>void handleQuickConsumeItem(item)} highlight={Number(highlightItemId)===item.id}/>)}</View> : (
                     <View>
-                      {buildInventoryStorageGroups(filteredItems).map((group) => {
-                        // 若过滤了特定分类，允许无食材的大文件夹隐藏
-                        if (group.items.length === 0 && (activeInventoryCategory !== "全部" || group.key === "位置待确认")) return null;
-
-                        return (
-                          <View
-                            key={group.key}
-                            ref={(node) => {
-                              if (group.key !== "位置待确认") storageFolderRefs.current[group.key as StorageLocation] = node;
-                            }}
-                            className={`mb-4 rounded-[26px] border p-4 ${group.folderBg}`}
-                          >
-                            {/* 手机系统大文件夹 标题 Header */}
-                            <View className="flex-row items-center justify-between mb-3 px-1">
-                              <View className="flex-1 flex-row items-center gap-2.5 pr-2">
-                                <View className={`h-10 w-10 items-center justify-center rounded-2xl ${group.iconBg}`}>
-                                  <FontAwesome6 name={group.icon as any} size={14} colorClassName={group.iconColorClass} />
-                                </View>
-                                <View>
-                                  <Text className="text-[15px] font-black text-ink">{group.title}</Text>
-                                  <Text className="text-[11px] text-copy-muted font-medium mt-0.5">{group.subtitle}</Text>
-                                </View>
-                              </View>
-
-                              <View className="flex-row items-center gap-2">
-                                <View className="bg-background-secondary px-2.5 py-1 rounded-full">
-                                  <Text className="text-[11px] font-bold text-copy-muted">
-                                    {group.items.length} 项
-                                  </Text>
-                                </View>
-                                {group.key !== "位置待确认" && <TouchableOpacity
-                                  onPress={() => {
-                                    setStorageLocation(group.key);
-                                    openAddModal();
-                                  }}
-                                  accessibilityLabel={`存入${group.key}食材`}
-                                  className="h-9 w-9 items-center justify-center rounded-full bg-brand-fill active:opacity-80"
-                                >
-                                  <FontAwesome6 name="plus" size={11} colorClassName="accent-on-brand" />
-                                </TouchableOpacity>}
-                              </View>
-                            </View>
-
-                            {/* 手机系统大文件夹核心：App 图标式多列网格 (Grid Layout) */}
-                            {group.items.length === 0 ? (
-                              <View className="py-6 items-center bg-surface/60 rounded-[22px] border border-dashed border-line">
-                                <Text className="text-xs text-copy-muted">文件夹空空如也，点击右上角 + 入库</Text>
-                              </View>
-                            ) : (
-                              <View
-                                className="flex-row flex-wrap gap-2.5"
-                                onLayout={(event) => {
-                                  const nextWidth = Math.floor(event.nativeEvent.layout.width);
-                                  if (nextWidth !== inventoryGridWidth) setInventoryGridWidth(nextWidth);
-                                }}
-                              >
-                                {group.items.map((item) => {
-                                  const status = getInventoryStatus(item);
-                                  const badge = getExpirationBadgeConfig(status);
-
-                                  return (
-                                    <Animated.View
-                                      key={item.id}
-                                      {...createItemPanResponder(item).panHandlers}
-                                      style={[
-                                        { width: inventoryCardWidth || "48%" },
-                                        draggedItemId === item.id && {
-                                          zIndex: 30,
-                                          elevation: 30,
-                                          opacity: 0.92,
-                                          transform: [...dragPan.getTranslateTransform(), { scale: 1.04 }],
-                                        },
-                                      ]}
-                                      className={`relative min-h-[154px] items-start overflow-hidden rounded-[20px] border bg-brand-soft p-3 ${Number(highlightItemId) === item.id ? "border-warm/30" : "border-line"}`}
-                                    >
-                                      {/* 点击查看详情；长按可拖动到其他保鲜分区 */}
-                                      <TouchableOpacity
-                                        activeOpacity={0.8}
-                                        delayLongPress={250}
-                                        onLongPress={() => handleItemLongPress(item.id)}
-                                        onPress={() => {
-                                          if (longPressedItemId.current === item.id) {
-                                            longPressedItemId.current = null;
-                                            setDraggedItemId(null);
-                                            return;
-                                          }
-                                          openEditModal(item);
-                                        }}
-                                        accessibilityLabel={`${item.food_name}，${formatInventoryQuantity(item.quantity)}，${badge.label}`}
-                                        className="w-full items-start"
-                                      >
-                                        <View className="w-full flex-row items-start justify-between">
-                                          {item.image_url ? (
-                                            <Image
-                                              source={{ uri: item.image_url }}
-                                              className="h-12 w-12 rounded-2xl bg-brand-soft"
-                                            />
-                                          ) : (
-                                            <View className="h-12 w-12 items-center justify-center rounded-2xl bg-brand-soft">
-                                              <FontAwesome6 name="lemon" size={19} colorClassName="accent-brand" />
-                                            </View>
-                                          )}
-                                          <View className={`ml-2 rounded-full px-2 py-1 ${badge.badgeBg}`}>
-                                            <Text className={`text-[9px] font-black ${badge.textColor}`}>{badge.label}</Text>
-                                          </View>
-                                        </View>
-
-                                        <Text
-                                          numberOfLines={2}
-                                          className="mt-2.5 min-h-[34px] text-[13px] font-black leading-[17px] text-ink"
-                                        >
-                                          {item.food_name}
-                                        </Text>
-                                        <View className="mt-2 flex-row items-center gap-1.5">
-                                          <FontAwesome6 name="weight-scale" size={9} colorClassName="accent-copy-muted" />
-                                          <Text className="text-[11px] font-semibold text-copy-muted">{formatInventoryQuantity(item.quantity)}</Text>
-                                        </View>
-                                      </TouchableOpacity>
-                                    </Animated.View>
-                                  );
-                                })}
-
-                                {/* 结尾智能 + 入库网格槽位 (类似于手机大文件夹里的 + 按钮) */}
-                                {group.key !== "位置待确认" && <TouchableOpacity
-                                  onPress={() => {
-                                    setStorageLocation(group.key);
-                                    openAddModal();
-                                  }}
-                                  style={{ width: inventoryCardWidth || "48%" }}
-                                  className="min-h-[146px] items-center justify-center rounded-[20px] border border-dashed border-line bg-surface p-3 active:bg-surface"
-                                >
-                                  <View className="mb-2 h-10 w-10 items-center justify-center rounded-full bg-background-secondary">
-                                    <FontAwesome6 name="plus" size={14} colorClassName="accent-copy-muted" />
-                                  </View>
-                                  <Text className="text-[11px] font-black text-copy-muted">存入{group.key}</Text>
-                                  <Text className="mt-1 text-[9px] text-copy-muted">拍照或手动录入</Text>
-                                </TouchableOpacity>}
-                              </View>
-                            )}
-                          </View>
-                        );
+                      <Text className="mb-2 text-xs text-copy-muted">长按食材可拖动到其他存放区</Text>
+                      {buildInventoryStorageGroups(filteredItems).map(group=>{
+                        if(group.items.length===0&&(activeInventoryCategory!=="全部"||group.key==="位置待确认"||pantrySearch||freshnessFilter!=="all"))return null;
+                        return <View key={group.key} ref={node=>{if(group.key!=="位置待确认")storageFolderRefs.current[group.key as StorageLocation]=node;}} className="mb-3 rounded-[20px] border border-line bg-canvas px-2.5 py-2">
+                          <View className="mb-2 flex-row items-center justify-between gap-2 px-1"><View className="flex-1 flex-row items-center gap-2"><View className={"h-9 w-9 items-center justify-center rounded-xl "+group.iconBg}><FontAwesome6 name={group.icon as any} size={14} colorClassName={group.iconColorClass}/></View><View><Text className="text-sm font-bold text-ink">{group.title}</Text><Text className="text-[11px] text-copy-muted">{group.items.length} 项</Text></View></View>{group.key!=="位置待确认"&&<TouchableOpacity accessibilityLabel={"存入"+group.key+"食材"} onPress={()=>{setStorageLocation(group.key);openAddModal();}} className="h-11 w-11 items-center justify-center"><View className="h-8 w-8 items-center justify-center rounded-full bg-brand-fill"><FontAwesome6 name="plus" size={12} colorClassName="accent-on-brand"/></View></TouchableOpacity>}</View>
+                          {group.items.length===0?<View className="rounded-xl border border-dashed border-line p-4"><Text className="text-center text-xs text-copy-muted">暂无食材，可拖入或添加</Text></View>:group.items.map(item=><Animated.View key={item.id} {...createItemPanResponder(item).panHandlers} style={draggedItemId===item.id?{zIndex:30,elevation:30,opacity:0.92,transform:dragPan.getTranslateTransform()}:undefined}><PantryCard item={item} onEdit={()=>{if(longPressedItemId.current===item.id){longPressedItemId.current=null;setDraggedItemId(null);return;}openEditModal(item);}} onLongPress={()=>handleItemLongPress(item.id)} onOutcome={()=>void handleQuickConsumeItem(item)} highlight={Number(highlightItemId)===item.id}/></Animated.View>)}
+                        </View>;
                       })}
-                    </View>
+                    </View>)
                   )}
                 </View>
               </>
@@ -1840,205 +1606,47 @@ export default function InventoryScreen() {
           </View>
         )}
         {activeSegment === "recipes" && (
-          <View className="flex-1 pt-3">
-            {/* Search Input & Filter (Wrapped in White Bento Card Container) */}
-            <View className="mx-5 mb-4 rounded-[24px] border border-line bg-surface p-4 shadow-2xs">
-              {/* Bento Card Header: 标题与投稿收藏按钮 */}
-              <View className="mb-3 flex-row items-center justify-between pb-3 border-b border-line">
-                <View className="flex-1 pr-2">
-                  <View className="flex-row items-center gap-2">
-                    <View className="w-6 h-6 rounded-lg bg-brand/10 items-center justify-center">
-                      <FontAwesome6 name="utensils" size={11} colorClassName="accent-brand" />
-                    </View>
-                    <Text className="text-[14px] font-black text-ink">今天想吃什么？</Text>
-                  </View>
-                  <Text className="mt-0.5 text-[10px] font-medium text-copy-muted">优先展示与你保鲜库食材更匹配的菜谱</Text>
-                </View>
-                <TouchableOpacity
-                  onPress={() => router.push("/recipe-submit")}
-                  className="flex-row items-center rounded-full border border-line bg-brand-soft px-3 py-1.5 active:opacity-80"
-                >
-                  <FontAwesome6 name="pen" size={10} colorClassName="accent-brand" />
-                  <Text className="ml-1.5 text-[10px] font-black text-brand">投稿与收藏</Text>
-                </TouchableOpacity>
-              </View>
-
-              <View className="mb-2 flex-row rounded-xl bg-background-secondary p-1">
-                {([
-                  { key: "official" as const, label: "官方库", count: isAuthenticated ? recipeLibrarySummary.official : recipeTotal },
-                  { key: "personal" as const, label: "我的食谱", count: recipeLibrarySummary.personal },
-                ]).map((library) => (
-                  <TouchableOpacity
-                    key={library.key}
-                    disabled={!isAuthenticated && library.key === "personal"}
-                    onPress={() => setActiveRecipeLibrary(library.key)}
-                    accessibilityRole="tab"
-                    accessibilityState={{ selected: activeRecipeLibrary === library.key, disabled: !isAuthenticated && library.key === "personal" }}
-                    className={`flex-1 flex-row items-center justify-center rounded-lg px-2 py-2 ${
-                      activeRecipeLibrary === library.key ? "bg-surface shadow-xs" : "bg-transparent"
-                    } ${!isAuthenticated && library.key === "personal" ? "opacity-45" : ""}`}
-                  >
-                    <Text className={`text-[11px] ${activeRecipeLibrary === library.key ? "font-black text-brand" : "font-bold text-copy-muted"}`}>
-                      {library.label} · {library.count}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-
-              <View className="mb-3 flex-row items-center justify-between rounded-xl bg-background-secondary px-3 py-2">
-                <Text className="text-[11px] font-bold text-ink">{activeRecipeLibrary === "official" ? "平台审核食谱" : "投稿与收藏"}</Text>
-                <Text className="text-[10px] text-copy-muted">
-                  已加载 {recipes.length} / 共 {recipeTotal} 道
-                </Text>
-              </View>
-
-              {/* Search Bar */}
-              <View className="flex-row items-center rounded-xl border border-line/80 bg-background-secondary px-3.5 py-2.5 mb-3">
-                <FontAwesome6 name="magnifying-glass" size={13} colorClassName="accent-copy-muted" className="mr-2" />
-                <TextInput
-                  value={recipeSearchQuery}
-                  onChangeText={setRecipeSearchQuery}
-                  placeholder="搜索菜名、食材或营养目标"
-                  placeholderTextColorClassName="accent-copy-muted"
-                  className="flex-1 text-[13px] text-ink py-0"
-                />
-                {recipeSearchQuery.length > 0 && (
-                  <TouchableOpacity onPress={() => setRecipeSearchQuery("")}>
-                    <FontAwesome6 name="xmark" size={13} colorClassName="accent-copy-muted" />
-                  </TouchableOpacity>
-                )}
-              </View>
-
-              {/* Recipe Filter Categories */}
-              <View className="gap-2.5">
-                <View>
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={{ gap: 8 }}
-                    className="flex-row"
-                  >
-                    {["全部", "冰箱全可做", "减脂低卡", "增肌高蛋白", "15分钟快手菜"].map((cat) => {
-                      const cleanCat = cat.replace(/[^a-z0-9\u4e00-\u9fa5]/gi, "");
-                      const isActive =
-                        activeRecipeCategory === cleanCat ||
-                        (cat.includes("冰箱") && activeRecipeCategory === "冰箱可做") ||
-                        (cat === "全部" && activeRecipeCategory === "全部");
-                      return (
-                        <TouchableOpacity
-                          key={cat}
-                          onPress={() => {
-                            if (cat.includes("冰箱")) setActiveRecipeCategory("冰箱可做");
-                            else if (cat.includes("减脂")) setActiveRecipeCategory("减脂");
-                            else if (cat.includes("增肌")) setActiveRecipeCategory("增肌");
-                            else if (cat.includes("快手")) setActiveRecipeCategory("快手菜");
-                            else setActiveRecipeCategory("全部");
-                          }}
-                          accessibilityRole="button"
-                          accessibilityState={{ selected: isActive }}
-                          className={`rounded-full border px-3 py-1.5 ${
-                            isActive
-                              ? "border-brand bg-brand-fill"
-                              : "border-line bg-background-secondary"
-                          }`}
-                        >
-                          <Text
-                            className={`text-xs ${
-                              isActive ? "font-black text-white" : "font-semibold text-copy-muted"
-                            }`}
-                          >
-                            {cat}
-                          </Text>
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </ScrollView>
-                </View>
-
-                {/* Quick Filter Pills */}
-                <View>
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={{ gap: 8 }}
-                    className="flex-row"
-                  >
-                    {[
-                      { label: "全部时间", limit: 0 },
-                      { label: "15分快手", limit: 15 },
-                      { label: "30分内", limit: 30 },
-                    ].map((timeOption) => (
-                      <TouchableOpacity
-                        key={timeOption.limit}
-                        onPress={() => setCookTimeLimit(timeOption.limit)}
-                        className={`rounded-full border px-3 py-1 ${
-                          cookTimeLimit === timeOption.limit
-                            ? "border-brand/40 bg-brand/10"
-                            : "border-line bg-background-secondary"
-                        }`}
-                      >
-                        <Text
-                          className={`text-[11px] ${
-                            cookTimeLimit === timeOption.limit ? "font-bold text-brand" : "text-copy-muted"
-                          }`}
-                        >
-                          {timeOption.label}
-                        </Text>
-                      </TouchableOpacity>
-                    ))}
-
-                    <View className="h-4 w-px bg-line self-center mx-0.5" />
-
-                    {[
-                      { label: "匹配全部", key: "全部" },
-                      { label: "完全可做", key: "完全可做" },
-                      { label: "缺1-2样", key: "缺1-2样" },
-                      { label: "优先临期", key: "优先临期" },
-                    ].map((statusOption) => (
-                      <TouchableOpacity
-                        key={statusOption.key}
-                        onPress={() => setMatchStatusFilter(statusOption.key)}
-                        className={`rounded-full border px-3 py-1 ${
-                          matchStatusFilter === statusOption.key
-                            ? "border-warm/30 bg-warm-soft"
-                            : "border-line bg-background-secondary"
-                        }`}
-                      >
-                        <Text
-                          className={`text-[11px] ${
-                            matchStatusFilter === statusOption.key ? "font-bold text-warm" : "text-copy-muted"
-                          }`}
-                        >
-                          {statusOption.label}
-                        </Text>
-                      </TouchableOpacity>
-                    ))}
-                  </ScrollView>
-                </View>
-              </View>
+          <View className="flex-1">
+            <TouchableOpacity accessibilityRole="button" onPress={() => router.push(isAuthenticated ? "/recipe-import" : "/login")} className="self-end rounded-full bg-brand-fill px-3 py-2"><Text className="text-xs font-bold text-on-brand">智能导入</Text></TouchableOpacity>
+            <RecipeBrowseControls
+              scope={activeRecipeLibrary} onScope={setRecipeLibrary} canViewPersonal={isAuthenticated}
+              onLogin={() => router.push("/login", { returnTo: { pathname: "/recipes" } })}
+              onFavorites={() => { recipeReturnOffset.current = recipeScrollOffset.current; if (isAuthenticated) router.push("/favorites"); else router.push("/login", { returnTo: { pathname: "/favorites" } }); }}
+              favoriteCount={favoriteIds?.size}
+              search={recipeSearchQuery} onSearch={setRecipeSearchQuery}
+              category={activeRecipeCategory} onCategory={setActiveRecipeCategory}
+              time={cookTimeLimit} onTime={setCookTimeLimit}
+              match={matchStatusFilter} onMatch={value => {if (!isAuthenticated && value !== "全部") router.push("/login", { returnTo: { pathname: "/recipes" } }); else setMatchStatusFilter(value);}}
+            />
+            <View className="mx-4 mb-1 flex-row items-center justify-between gap-2">
+              <Text className="flex-1 text-xs text-copy-muted">{recipeListBusy ? "正在加载食谱…" : recipeListUnavailable ? "食谱暂未加载" : `已找到 ${filteredRecipes.length} 道${activeRecipeLibrary === "personal" ? "个人" : "官方"}食谱${moreRecipePages ? " · 还可继续加载" : ""}`}</Text>
+              <TouchableOpacity accessibilityLabel="刷新食谱" className="min-h-8 flex-row items-center gap-1 px-2" onPress={() => {setRecipeRefreshVersion(value => value + 1); void retryRecipes();}}>
+                <FontAwesome6 name="rotate-right" size={12} colorClassName="accent-copy-muted"/><Text className="text-xs text-copy-muted">刷新</Text>
+              </TouchableOpacity>
             </View>
-
-            {/* Recipe List: 2-Column Waterfall Bento Cards */}
+            {!!favoriteNotice && <Text accessibilityLiveRegion="polite" className="mx-4 mb-2 text-xs text-brand">{favoriteNotice}</Text>}
+            {/* Food journal: editorial recipe list */}
             <View className="px-4 pb-4 pt-1">
-              {loadingRecipes ? (
+              {recipeListBusy ? (
                 <View className="py-16 items-center">
                   <ActivityIndicator size="large" colorClassName="accent-brand" />
                 </View>
-              ) : filteredRecipes.length === 0 ? (
-                <View className="py-16 items-center bg-surface/60 rounded-[28px] border border-line p-6">
-                  <FontAwesome6 name="utensils" size={36} colorClassName="accent-warm" />
-                  <Text className="mt-3 text-base font-bold text-ink">
-                    {activeRecipeCategory === "冰箱可做" ? "暂时没有库存可做的食谱" : "未找到符合条件的食谱"}
-                  </Text>
-                  <Text className="mt-1 text-center text-xs text-copy-muted">
-                    尝试重置筛选条件，或拍照录入更多冰箱食材
-                  </Text>
-                </View>
+              ) : recipeListUnavailable || filteredRecipes.length === 0 ? (
+                <BrowseEmptyState kind="recipes" unavailable={recipeListUnavailable}
+                  hasMore={moreRecipePages} loadingMore={loadingMoreRecipes}
+                  hasFilters={Boolean(recipeSearchQuery.trim() || cookTimeLimit || activeRecipeCategory !== "全部" || matchStatusFilter !== "全部")}
+                  personal={activeRecipeLibrary === "personal"} onRetry={() => {setRecipeRefreshVersion(v=>v+1);void retryRecipes();}}
+                  onPrimary={() => void handleShowMoreRecipes()} onReset={() => {
+                    setRecipeSearchQuery("");
+                    setActiveRecipeCategory("全部");
+                    setCookTimeLimit(0);
+                    setMatchStatusFilter("全部");
+                  }} />
               ) : (
-                <View className="flex-row flex-wrap justify-between gap-y-3.5">
-                  {visibleRecipes.map((recipe) => {
+                <View className="gap-3">
+                  {visibleRecipes.map((recipe, index) => {
                     const localAnalysis = analyzeRecipeInventoryMatch(recipe, items, { healthProfile, kitchenware });
-                    const recommendation = recommendationItems.find((item) => item.recipeId === recipe.id);
+                    const recommendation = currentRecommendations.find((item) => item.recipeId === recipe.id);
                     const uncertainQuantity = !recommendation || !Array.isArray(recommendation.features.uncertainIngredients) || !!recommendation.features.uncertainIngredients?.length
                       || recommendation.degraded.includes("inventory_quantity_unknown");
                     const analysis = recommendation ? { ...localAnalysis,
@@ -2051,15 +1659,16 @@ export default function InventoryScreen() {
                     } : localAnalysis;
                     const expiringMatch = analysis.expiringIngredients[0];
 
+                    const featured = index === 0 && activeRecipeLibrary === "official" && activeRecipeCategory === "全部"
+                      && !recipeSearchQuery.trim() && !cookTimeLimit && matchStatusFilter === "全部";
+                    const favorite = favoriteIds?.has(recipe.id) ?? false;
                     return (
-                      <View
-                        key={recipe.id}
-                        style={{ width: "48.5%" }}
-                        className="flex-col justify-between overflow-hidden rounded-[22px] border border-line bg-surface active:opacity-95"
-                      >
-                        <TouchableOpacity
-                          activeOpacity={0.85}
-                          onPressIn={() => void recipesApi.prefetchDetail(recipe.id).catch(() => undefined)}
+                      <View key={recipe.id} className="overflow-hidden rounded-[20px] border border-line bg-kitchen-paper">
+                        <View className={featured ? "relative" : "flex-row items-start gap-3 p-3"}>
+                          <TouchableOpacity
+                            className={featured ? "w-full" : "min-w-0 flex-1 flex-row items-start gap-3"}
+                            activeOpacity={0.85}
+                          onPressIn={recipe.source === "private_import" ? undefined : () => void recipesApi.prefetchDetail(recipe.id).catch(() => undefined)}
                           onPress={() => {
                             if (recommendation && recommendationRequestId) {
                               void recommendationsApi.event(authFetch, {
@@ -2071,101 +1680,46 @@ export default function InventoryScreen() {
                                 idempotencyKey: `inventory-view-${recommendationRequestId}-${recipe.id}`,
                               }).catch(() => undefined);
                             }
+                            recipeReturnOffset.current = recipeScrollOffset.current;
                             router.push("/recipe-detail", { id: recipe.id, recommendationRequestId: recommendation ? recommendationRequestId ?? undefined : undefined });
                           }}
-                        >
-                          <View className="relative">
-                            <RecipeCover
-                              uri={recipe.image_url}
-                              className="h-32 w-full"
-                              placeholderClassName="h-32 w-full items-center justify-center bg-brand-soft"
-                            />
-                            {/* 卡路里胶囊 */}
-                            <View className="absolute top-2 right-2 flex-row items-center gap-1 rounded-full bg-black/60 px-2 py-0.5">
-                              <FontAwesome6 name="fire" size={9} colorClassName="accent-highlight" />
-                              <Text className="text-[10px] font-black text-white">
-                                {recipe.calories == null ? '营养待补全' : `${recipe.nutrition_is_estimated ? '约' : ''}${recipe.calories} kcal`}
-                              </Text>
+
+                          >
+                            {!featured && <RecipeBrowseArt recipe={recipe} featured={false}/>}
+                            <View className={featured ? "w-full" : "min-w-0 flex-1"}>
+                              {featured && <View className="relative"><RecipeBrowseArt recipe={recipe} featured/><View className="absolute left-3 top-3 rounded-full border border-line bg-kitchen-paper px-3 py-1.5"><Text className="text-xs font-bold text-brand-strong">{!uncertainQuantity && analysis.matchStatus === "full" ? "今日顺手" : "官方食谱"}</Text></View></View>}
+                              <View className={featured ? "px-3 pb-3 pt-2.5 pr-5" : "min-w-0 flex-1 pr-1"}>
+                                <Text numberOfLines={2} className={featured ? "text-lg font-bold text-ink" : "pr-5 text-sm font-bold text-ink"}>{recipe.title}</Text>
+                                {!!recipe.description && <Text numberOfLines={featured ? 2 : 1} className="mt-1 text-xs leading-5 text-copy-muted">{recipe.description}</Text>}
+                                <View className="mt-1.5 flex-row flex-wrap gap-1">
+                                  {!uncertainQuantity && analysis.matchStatus === "full" ? <View className="rounded-md bg-kitchen-sage px-2 py-1"><Text className="text-[11px] font-semibold text-brand-strong">✓ 完全可做</Text></View> : null}
+                                  {!uncertainQuantity && expiringMatch && <View className="rounded-md border border-line bg-kitchen-sand px-2 py-1"><Text className="text-[11px] font-semibold text-warm">优先临期 · {expiringMatch.name} · 剩{expiringMatch.daysLeft}天</Text></View>}
+                                  {analysis.missingIngredients.length > 0 ? <View className="rounded-md border border-line px-2 py-1"><Text numberOfLines={1} className="text-[11px] text-ink">缺 {analysis.missingIngredients.length} 样 · {analysis.missingIngredients[0].name}</Text></View> : uncertainQuantity ? <View className="rounded-md border border-line px-2 py-1"><Text className="text-[11px] text-copy-muted">食材用量待核对</Text></View> : null}
+                                </View>
+                                {!!analysis.healthConflicts.length && <Text className="mt-1 text-xs font-bold text-critical" numberOfLines={2}>健康冲突：{analysis.healthConflicts.map(risk => risk.name).join("、")}</Text>}
+                                <Text className="mt-2 text-xs text-copy-muted">{recipe.cook_time == null ? "用时未标注" : `${recipe.cook_time} 分钟`}{recipe.difficulty ? ` · ${recipe.difficulty}` : ""} · {recipe.calories == null ? "营养待补全" : `${recipe.nutrition_is_estimated ? "约" : ""}${recipe.calories} kcal`}</Text>
+                              </View>
                             </View>
-
-                            {/* 冰箱食材匹配角标 (左下角: 优先展示临期 > 完全可做 > 缺少X种) */}
-                            {uncertainQuantity ? (
-                              <View className="absolute bottom-2 left-2 rounded-full bg-black/65 px-2 py-0.5"><Text className="text-[9px] font-bold text-amber-200">原料用量待核对</Text></View>
-                            ) : expiringMatch ? (
-                              <View className="absolute bottom-2 left-2 flex-row items-center gap-1 rounded-full bg-warm-fill px-2 py-0.5 shadow-2xs">
-                                <FontAwesome6 name="clock-rotate-left" size={8} colorClassName="accent-on-brand" />
-                                <Text className="text-[9px] font-black text-white">
-                                  优先消耗 {expiringMatch.name} (剩{expiringMatch.daysLeft}天)
-                                </Text>
-                              </View>
-                            ) : analysis.matchStatus === "full" ? (
-                              <View className="absolute bottom-2 left-2 rounded-full bg-brand-fill px-2 py-0.5 shadow-2xs">
-                                <Text className="text-[9px] font-black text-white">已知原料足量</Text>
-                              </View>
-                            ) : analysis.missingIngredients.length > 0 ? (
-                              <View className="absolute bottom-2 left-2 rounded-full bg-black/65 px-2 py-0.5">
-                                <Text className="text-[9px] font-bold text-amber-200">
-                                  缺 {analysis.missingIngredients.length} 种
-                                </Text>
-                              </View>
-                            ) : (
-                              <View className="absolute bottom-2 left-2 rounded-full bg-black/40 px-2 py-0.5">
-                                <Text className="text-[9px] font-bold text-white">{recipe.category}</Text>
-                              </View>
-                            )}
-                          </View>
-
-                          <View className="p-3 pb-2.5">
-                            {recipe.nutrition_is_estimated ? <Text className="mb-1 text-[9px] font-black text-warm">营养估算</Text> : null}
-                            <Text className="mb-1 text-[9px] font-black text-brand">库存覆盖 {analysis.coveragePercent}%</Text>
-                            <Text numberOfLines={2} className="min-h-[36px] text-sm font-black leading-[18px] text-ink">
-                              {recipe.title}
-                            </Text>
-                            <Text className="mt-1 min-h-[32px] text-[10px] font-medium leading-4 text-copy-muted" numberOfLines={2}>
-                              {recipe.description}
-                            </Text>
-                            {recommendation ? (
-                              <Text className="mt-1.5 text-[9px] font-bold text-brand" numberOfLines={2}>
-                                推荐依据：{recommendation.reasons.join("；")} · {recommendation.scoringVersion}
-                              </Text>
-                            ) : null}
-
-                            {/* 缺失/已有食材标签提醒 */}
-                            {analysis.missingIngredients.length > 0 ? (
-                              <Text className="mt-1.5 text-[10px] font-medium text-warm" numberOfLines={1}>
-                                缺: {analysis.missingIngredients.map((i) => i.name).slice(0, 2).join("、")}
-                              </Text>
-                            ) : analysis.matchedIngredients.length > 0 ? (
-                              <Text className="mt-1.5 text-[10px] font-medium text-brand" numberOfLines={1}>
-                                {recommendation ? "已知足量" : "名称匹配"}: {analysis.matchedIngredients.map((i) => i.name).slice(0, 2).join("、")}
-                              </Text>
-                            ) : null}
-                            {analysis.availableSubstitutes.length ? (
-                              <Text className="mt-1 text-[9px] font-bold text-brand" numberOfLines={1}>
-                                可替代：{analysis.availableSubstitutes.map((item) => `${item.missing}→${item.substitute}`).join("、")}
-                              </Text>
-                            ) : null}
-                            {analysis.healthConflicts.length ? (
-                              <Text className="mt-1 text-[9px] font-black text-critical" numberOfLines={2}>
-                                健康冲突：{analysis.healthConflicts.map((risk) => `${risk.name}（${risk.severity === "severe" ? "严重" : "需确认"}）`).join("、")}
-                              </Text>
-                            ) : null}
-                            {analysis.missingKitchenware.length ? (
-                              <Text className="mt-1 text-[9px] font-black text-critical" numberOfLines={1}>缺厨具：{analysis.missingKitchenware.join("、")}</Text>
-                            ) : null}
-
-                            <View className="mt-2 flex-row items-center gap-1.5">
-                              <FontAwesome6 name="clock" size={9} colorClassName="accent-copy-muted" />
-                              <Text className="text-[9px] font-bold text-copy-muted">{recipe.cook_time == null ? '用时未标注' : `${recipe.cook_time} 分钟`}</Text>
-                              <View className="h-1 w-1 rounded-full bg-background-secondary" />
-                              <Text className="text-[9px] font-bold text-brand">蛋白 {recipe.protein}g</Text>
-                            </View>
-                            <Text className="mt-1 text-[8px] text-copy-muted" numberOfLines={1}>
-                              规则匹配 · {analysis.dataUpdatedAt ? `库存更新于 ${new Date(analysis.dataUpdatedAt).toLocaleDateString()}` : "基于当前库存快照"}
-                            </Text>
-                          </View>
+                          </TouchableOpacity>
+                          <TouchableOpacity accessibilityRole="button" accessibilityLabel={`${favorite ? "取消收藏" : "收藏"} ${recipe.title}`}
+                            accessibilityState={{selected:favorite, disabled:favoriteBusy!==null}} disabled={favoriteBusy!==null} style={{zIndex:20,elevation:4}}
+                            className={`absolute items-center justify-center rounded-full ${featured ? "right-3 top-3 h-10 w-10 border border-line bg-kitchen-paper" : "right-2 top-2 h-8 w-8"}`}
+                            onPress={() => void toggleBrowseFavorite(recipe)}>
+                            <FontAwesome6 name="heart" solid={favorite} size={featured ? 20 : 15} colorClassName={favorite?"accent-warm":"accent-copy-muted"}/>
+                          </TouchableOpacity>
+                        </View>
+                        <TouchableOpacity accessibilityRole="button" accessibilityLabel={`展开操作 ${recipe.title}`} accessibilityState={{expanded:expandedRecipe===recipe.id}}
+                          onPress={() => setExpandedRecipe(current => current===recipe.id ? null : recipe.id)} className="min-h-7 flex-row items-center justify-end gap-1 px-3 pb-1">
+                          <Text className="text-[11px] text-copy-muted">食材与操作</Text><FontAwesome6 name={expandedRecipe===recipe.id?"chevron-up":"chevron-down"} size={9} colorClassName="accent-copy-muted"/>
                         </TouchableOpacity>
-
+                        {expandedRecipe===recipe.id && <View className="border-t border-line px-3 pt-2">
+                          <Text className="text-xs text-brand">库存覆盖 {analysis.coveragePercent}%{uncertainQuantity?"（用量待核对）":""}</Text>
+                          {recipe.protein != null && <Text className="mt-1 text-xs text-copy-muted">蛋白质 {recipe.protein}g{recipe.nutrition_is_estimated?" · 估算":""}</Text>}
+                          {recommendation && <Text className="mt-1 text-xs text-copy-muted">推荐依据：{recommendation.reasons.join("；")} · {recommendation.scoringVersion}</Text>}
+                          {analysis.missingIngredients.length > 0 ? <Text className="mt-1 text-xs text-warm">缺：{analysis.missingIngredients.map(i=>i.name).join("、")}</Text> : analysis.matchedIngredients.length > 0 ? <Text className="mt-1 text-xs text-brand">{recommendation && !uncertainQuantity?"已知足量":"名称匹配"}：{analysis.matchedIngredients.map(i=>i.name).join("、")}</Text> : null}
+                          {!!analysis.availableSubstitutes.length && <Text className="mt-1 text-xs text-brand">可替代：{analysis.availableSubstitutes.map(item=>`${item.missing}→${item.substitute}`).join("、")}</Text>}
+                          {!!analysis.missingKitchenware.length && <Text className="mt-1 text-xs text-critical">缺厨具：{analysis.missingKitchenware.join("、")}</Text>}
+                          <Text className="mb-2 mt-1 text-[10px] text-copy-muted">{analysis.dataUpdatedAt ? `库存更新于 ${new Date(analysis.dataUpdatedAt).toLocaleDateString()}` : "基于当前库存快照"}</Text>
                         {/* 底部快捷操作 */}
                         <View className="px-3 pb-3">
                           {analysis.missingIngredients.length > 0 ? (
@@ -2209,10 +1763,11 @@ export default function InventoryScreen() {
                             </TouchableOpacity>
                           </View>
                         </View>
+                        </View>}
                       </View>
                     );
                   })}
-                  {(hasMoreVisibleRecipes || hasMoreRecipePages) && (
+                  {(hasMoreVisibleRecipes || moreRecipePages) && (
                     <View className="w-full items-center pt-1">
                       <TouchableOpacity
                         onPress={() => void handleShowMoreRecipes()}
@@ -2257,19 +1812,45 @@ export default function InventoryScreen() {
           })}
         />
 
-        {/* 全屏录入页：避免小屏设备上的底部弹层拥挤，底部主操作始终可达。 */}
+        {/* 个人快录用底部卡片；编辑、家庭库存及其他录入方式保留全屏。 */}
         <Modal
           visible={modalVisible && isAuthenticated}
           animationType="slide"
-          presentationStyle="fullScreen"
+          transparent
+          presentationStyle="overFullScreen"
           onRequestClose={() => setModalVisible(false)}
         >
           <KeyboardAvoidingView
             behavior={Platform.OS === "ios" ? "padding" : undefined}
-            className="flex-1 bg-canvas"
-            style={{ paddingTop: insets.top }}
+            className={quickIntake ? "flex-1 items-center justify-end bg-black/40" : "flex-1 bg-canvas"}
           >
-            <View className="border-b border-line bg-surface">
+          <View
+            accessibilityViewIsModal
+            accessibilityLabel={quickIntake ? "存食材快录卡" : undefined}
+            className={quickIntake ? "w-full max-w-[560px] overflow-hidden rounded-t-[28px] bg-canvas" : "flex-1 bg-canvas"}
+            style={quickIntake ? { height: 416 + insets.bottom, maxHeight: "96%" } : { paddingTop: insets.top }}
+          >
+            {personalCatalog ? null : quickIntake ? (
+              <View className="px-5 pb-2 pt-3">
+                <View className="mb-2 h-1 w-8 self-center rounded-full bg-line" />
+                <View className="flex-row items-center gap-1">
+                  <TouchableOpacity onPress={() => setModalVisible(false)} accessibilityRole="button" accessibilityLabel="关闭食材录入页面"
+                    className="-ml-2 h-11 w-11 items-center justify-center">
+                    <FontAwesome6 name="xmark" size={16} colorClassName="accent-copy-muted" />
+                  </TouchableOpacity>
+                  <Text className="flex-1 text-lg font-bold text-ink">存食材</Text>
+                  <TouchableOpacity onPress={() => openAiFoodAssist(true)} disabled={aiAssisting} accessibilityRole="button" accessibilityLabel="拍照识别"
+                    className="h-11 flex-row items-center gap-1.5 px-2">
+                    <FontAwesome6 name="camera" size={15} colorClassName="accent-brand" />
+                    <Text className="text-xs font-bold text-brand">拍照</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={() => setEntryMode("choose")} accessibilityRole="button" accessibilityLabel="更多录入方式"
+                    className="h-11 w-11 items-center justify-center">
+                    <FontAwesome6 name="ellipsis" size={16} colorClassName="accent-brand" />
+                  </TouchableOpacity>
+                </View>
+              </View>
+            ) : <View className="border-b border-line bg-surface">
               <View className="h-14 w-full max-w-[720px] self-center flex-row items-center px-4">
                 <View className="w-[84px] items-start">
                   <TouchableOpacity
@@ -2282,25 +1863,25 @@ export default function InventoryScreen() {
                 </View>
                 <View className="flex-1 items-center">
                   <Text className="text-[16px] font-black text-ink">
-                    {editingItem ? "编辑食材" : entryMode === "choose" ? "添加食材" : "新建食材"}
+                    {editingItem ? "编辑食材" : "添加食材"}
                   </Text>
                 </View>
                 <View className="w-[84px] items-end">
                   {!editingItem && entryMode === "manual" ? (
                     <TouchableOpacity
                       onPress={() => setEntryMode("choose")}
-                      accessibilityLabel="切换到智能录入"
+                      accessibilityLabel="更多录入方式"
                       className="h-9 flex-row items-center gap-1.5 px-1 active:opacity-70"
                     >
                       <FontAwesome6 name="wand-magic-sparkles" size={10} colorClassName="accent-brand" />
-                      <Text className="text-[11px] font-black text-brand">AI 录入</Text>
+                      <Text className="text-[11px] font-black text-brand">更多方式</Text>
                     </TouchableOpacity>
                   ) : (
                     <View className="h-9" />
                   )}
                 </View>
               </View>
-            </View>
+            </View>}
 
             {!editingItem && entryMode === "choose" ? (
               <ScrollView
@@ -2315,7 +1896,7 @@ export default function InventoryScreen() {
                   </View>
 
                   <TouchableOpacity
-                    onPress={openAiFoodAssist}
+                    onPress={() => openAiFoodAssist()}
                     disabled={aiAssisting}
                     className="min-h-[190px] overflow-hidden rounded-[28px] bg-brand-fill p-6 active:opacity-90 disabled:opacity-60"
                   >
@@ -2376,7 +1957,7 @@ export default function InventoryScreen() {
                 </View>
               </ScrollView>
             ) : !editingItem && !activeHousehold ? (
-              <ManualInventoryEntry saveIntake={input => inventoryMutations.bulkIntake.mutateAsync(input)} onSaved={() => setModalVisible(false)} onPhoto={source => void selectFoodPhoto(source)} photoUrl={imageUrl} bottomInset={insets.bottom} />
+              <ManualInventoryEntry saveIntake={input => inventoryMutations.bulkIntake.mutateAsync(input)} onSaved={() => setModalVisible(false)} onPhoto={source => void selectFoodPhoto(source)} photoUrl={imageUrl} bottomInset={insets.bottom} catalogMode inventory={items} onRecognize={() => openAiFoodAssist(true, true)} onClose={() => setModalVisible(false)} onMore={() => setEntryMode("choose")} />
             ) : (
               <InventoryEntryForm
                 evidencePanel={modalVisible && editingItem && !activeHousehold && user?.id && token ? <SavedInventoryEvidence key={`${user.id}:${editingItem.id}:${token}`} itemId={editingItem.id} version={editingItem.version} accountScope={`${user.id}:${token}`} authFetch={authFetch} /> : undefined}
@@ -2417,6 +1998,7 @@ export default function InventoryScreen() {
                 onSave={() => void handleSaveItem()}
               />
             )}
+          </View>
           </KeyboardAvoidingView>
         </Modal>
 
@@ -2426,7 +2008,8 @@ export default function InventoryScreen() {
           saving={savingDetectedFoods}
           locked={Boolean(review.value.pending)}
           error={review.error || (review.value.pending ? "上次入库结果尚未确认，重试将沿用原始请求；确认前不能修改项目。" : "")}
-          onClose={() => setBatchReviewVisible(false)}
+          photoUri={scanPreview&&scanPreview.owner===user?.id&&scanPreview.jobId===review.value.jobId?scanPreview.uri:undefined}
+          onClose={() => {setBatchReviewVisible(false);resumeManualCatalog();}}
           onChange={setDetectedFoods}
           onSave={saveDetectedFoods}
           onAddItem={handleAddPresetToBatch}

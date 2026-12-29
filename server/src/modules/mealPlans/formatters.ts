@@ -1,3 +1,4 @@
+import { parseLegacyRecipeIngredient } from "../../utils/legacyRecipeIngredient.js";
 import type { MealPlanItemView, MealPlanView } from "./types.js";
 
 export type Row = Record<string, unknown>;
@@ -8,7 +9,10 @@ export function parseJson<T>(value: unknown, fallback: T): T {
 }
 
 export function ingredient(value: unknown) {
-  if (typeof value === "string") return value.trim() ? { name: value.trim(), amount: "适量" } : null;
+  if (typeof value === "string") {
+    const { name, amount } = parseLegacyRecipeIngredient(value);
+    return name ? { name, amount: amount || "适量" } : null;
+  }
   if (!value || typeof value !== "object") return null;
   const item = value as Row;
   const name = String(item.name || item.food_name || "").trim();

@@ -47,3 +47,12 @@ test("clearing name or invalidating a date drops previous confirmation", () => {
     expect(entry.fieldEvidence.food_name).toBeUndefined(); expect(entry.fieldEvidence.expiration_date).toBeUndefined();
   }
 });
+
+test("manual supplements in a photo review never impersonate a scan identity or invent expiry",()=>{
+  const recognized={id:"scan:0",foodName:"米",quantity:"1袋",suggestedStorageLocation:"常温",estimatedExpireDays:null,selected:true,source:"image" as const};
+  const manual={id:"manual-1",foodName:"牛奶",quantity:"",suggestedStorageLocation:"冷藏",estimatedExpireDays:null,selected:true,source:"manual" as const};
+  const request=buildRecognitionIntake([recognized,manual],"recognition-review-request","image","scan");
+  expect(request.items[0]).toMatchObject({source:"image",source_item_id:"scan:0"});
+  expect(request.items[1]).toMatchObject({source:"manual",quantity_value:null,expiration_date:""});
+  expect(request.items[1].source_item_id).toBeUndefined();
+});

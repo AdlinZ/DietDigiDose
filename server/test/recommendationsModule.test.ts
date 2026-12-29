@@ -14,7 +14,7 @@ function repository(overrides: Partial<RecommendationsRepository> = {}) {
     planningState: async () => ({ items: [],plans: [],shopping: [] }),
     preparedMeals: async () => [], profile: async () => null, inventory: async () => [], kitchenware: async () => [],
     recipes: async () => [{ id: 1, title: "番茄汤", ingredients_json: [{ name: "番茄" }], steps_json: ["煮熟"], status: "approved" }],
-    favoriteRecipeIds: async () => [], recentRecipeIds: async () => [], skippedRecipeIds: async () => [],
+    favoriteRecipeIds: async () => [], recentRecipeIds: async () => [], consumedRecipeIdsOn: async () => [], skippedRecipeIds: async () => [],
     dietTotals: async () => ({ calories: 0, protein: 0 }), dailyCaloriesTarget: async () => 2000,
     createRequest: async () => {},
     ...overrides,
@@ -626,4 +626,35 @@ test("learned taste preferences dynamically update candidate scoring, preserve n
     assert.equal(withTempSkip.results[0].score, baseScore);
     assert.equal(withTempSkip.results[0].reasons.some(r => r.includes("不喜欢")), false);
   }
+});
+
+test("home prefers a different dish after confirmed intake, without hiding the dish or altering search", async () => {
+  const rows = [1, 2].map(id => ({ id, title: `候选${id}`, serving_size: 1, cook_time: 10, prep_time: 5,
+    ingredients_json: [{ name: "番茄", amount: "100g" }], steps_json: ["测试"], status: "approved" }));
+  const service = new RecommendationsService(repository({ recipes: async () => rows,
+    favoriteRecipeIds: async () => [1], consumedRecipeIdsOn: async (_id, date) => date === "2026-12-17" ? [1] : [] }), kitchenware);
+  const date = "2026-12-17";
+  const home = await service.compute(7, { surface: "home" }, {}, date);
+  assert.deepEqual(home.results.map(row => row.recipeId), [2, 1]);
+  assert(home.results[1].reasons[0].includes("已记录食用"));
+  assert.equal(home.results[1].features.recentRepeat, true);
+  assert.deepEqual((await service.compute(7, { surface: "home" }, {}, "2026-12-18")).results.map(row => row.recipeId), [1, 2]);
+  assert.deepEqual((await service.compute(7, { surface: "home", search: "候选" }, {}, date)).results.map(row => row.recipeId), [1, 2]);
+  assert.deepEqual((await service.compute(7, { surface: "inventory" }, {}, date)).results.map(row => row.recipeId), [1, 2]);
+});
+
+test("SQLite finds only the account's live recipe-linked intake for the specified day", async () => {
+  const db = new Database(":memory:");
+  try {
+    db.exec(`CREATE TABLE diet_records(id INTEGER, user_id INTEGER, recorded_at TEXT);
+      CREATE TABLE prepared_meal_events(diet_record_id INTEGER, user_id INTEGER, event_type TEXT, prepared_meal_id TEXT);
+      CREATE TABLE prepared_meals(id TEXT, user_id INTEGER, recipe_id INTEGER);
+      INSERT INTO prepared_meals VALUES ('meal',7,4),('no-intake',7,5),('other',8,94),('deleted',7,61);
+      INSERT INTO diet_records VALUES(1,7,'2026-12-17'),(2,8,'2026-12-17'),(4,7,'2026-12-16');
+      INSERT INTO prepared_meal_events VALUES(1,7,'eat','meal'),(2,8,'eat','other'),(3,7,'eat','deleted'),(4,7,'eat','no-intake');`);
+    const repo = new SqliteRecommendationsRepository(db);
+    assert.deepEqual(await repo.consumedRecipeIdsOn(7, "2026-12-17"), [4]);
+    assert.deepEqual(await repo.consumedRecipeIdsOn(7, "2026-12-16"), [5]);
+    assert.deepEqual(await repo.consumedRecipeIdsOn(8, "2026-12-17"), [94]);
+  } finally { db.close(); }
 });

@@ -10,6 +10,10 @@ DietDigiDose includes or redistributes the following third-party material. The p
 
 The PNG contains content-provenance metadata identifying `gpt-image` as the software agent, `trainedAlgorithmicMedia` as the digital source type, and OpenAI Media Service as the signer. It was generated for this project rather than copied from a third-party photo library. This entry is included for provenance transparency; the image is not presented as a photograph of a real meal.
 
+## Kitchen icons
+
+The Web export uses subsets of Ionicons (Ionic, [MIT](LICENSES/Ionicons-MIT.txt)) and Material Community Icons (Pictogrammers, [font notice](LICENSES/Pictogrammers.txt), [Apache 2.0](LICENSES/Apache-2.0.txt)) from the pinned `@expo/vector-icons` package. The script `client/scripts/subset-kitchen-icons.py` removes unused glyphs and renames the font families while preserving the original outlines and code points.
+
 ## HeroUI Native
 
 - Upstream: <https://github.com/heroui-inc/heroui-native>

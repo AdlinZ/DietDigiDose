@@ -1,3 +1,4 @@
+import { postRequestHash, replayPost } from "./postRequest.js";
 import type Database from "better-sqlite3";
 import type { CommunityRepository } from "./repository.js";
 import type { AcceptResult, CreatePostInput, JoinResult, LevelSource, PostListInput, Row, ShareResult, ToggleResult } from "./types.js";
@@ -18,6 +19,28 @@ export class SqliteCommunityRepository implements CommunityRepository {
   private readonly database: Database.Database;
 
   constructor(database: Database.Database) { this.database = database; }
+
+  private hasPost(id: number) {
+    return Boolean(this.database.prepare("SELECT 1 FROM community_posts WHERE id=? AND deleted_at IS NULL").get(id));
+  }
+
+  private readPost(viewer: number | null, id: unknown, owner?: number) {
+    const condition = owner === undefined ? "" : " AND p.user_id=?";
+    return this.database.prepare(`${selectPosts(viewer)} WHERE p.id=? AND p.deleted_at IS NULL${condition}`)
+      .get(...(owner === undefined ? [id] : [id, owner])) as Row | undefined;
+  }
+
+  async draftSources(userId: number, key?: string) {
+    const sql = `SELECT * FROM (
+        SELECT 'meal:' || id AS key, food_name AS name, reported_cooking_minutes AS minutes,
+          NULL AS amount, CAST(produced_at AS TEXT) AS day FROM prepared_meals WHERE user_id=?1
+        UNION ALL
+        SELECT 'diet:' || id, food_name, NULL, amount, CAST(recorded_at AS TEXT)
+          FROM diet_records WHERE user_id=?1
+      ) AS sources` +
+      (key ? " WHERE key=?2" : " ORDER BY day DESC LIMIT 30");
+    return this.database.prepare(sql).all(key ? {1: userId, 2: key} : {1: userId}) as Row[];
+  }
   async authUser(userId:number) { return (this.database.prepare("SELECT id,username,avatar_url,role,is_verified_expert FROM users WHERE id=?").get(userId) as any)||null; }
   async searchUsers(viewerId:number|null,pattern:string) { return (viewerId?this.database.prepare(`SELECT id,username,avatar_url,bio FROM users WHERE id<>?
     AND username LIKE ? ESCAPE '\\' AND is_disabled=0 ORDER BY id DESC LIMIT 12`).all(viewerId,pattern):this.database.prepare(`SELECT id,username,avatar_url,bio FROM users
@@ -55,10 +78,10 @@ export class SqliteCommunityRepository implements CommunityRepository {
     if(input.latestCursor){filters.push("(p.created_at<? OR (p.created_at=? AND p.id<?))");values.push(input.latestCursor.createdAt,input.latestCursor.createdAt,input.latestCursor.id);}
     if(input.snapshotMaxId!==undefined){filters.push("p.id<=?");values.push(input.snapshotMaxId);} return this.database.prepare(`${selectPosts(input.userId)} WHERE ${filters.join(" AND ")}
       ORDER BY p.created_at DESC,p.id DESC LIMIT ? OFFSET ?`).all(...values,input.limit,input.offset) as Row[]; }
-  async viewPost(userId:number|null,postId:number): Promise<Row | null> { return this.database.transaction(()=>{ const post=this.database.prepare(`${selectPosts(userId)} WHERE p.id=? AND p.deleted_at IS NULL`).get(postId) as Row|undefined;
+  async viewPost(userId:number|null,postId:number): Promise<Row | null> { return this.database.transaction(()=>{ const post=this.readPost(userId, postId);
     if(!post)return null; this.database.prepare("UPDATE community_posts SET views_count=COALESCE(views_count,0)+1 WHERE id=?").run(postId); return {...post,views_count:Number(post.views_count||0)+1}; })(); }
   async share(postId:number,userId:number|null,codes:string[],expiresAt:string):Promise<ShareResult|"not_found"> { return this.database.transaction(()=>{
-    if(!this.database.prepare("SELECT 1 FROM community_posts WHERE id=? AND deleted_at IS NULL").get(postId))return "not_found" as const;
+    if(!this.hasPost(postId))return "not_found" as const;
     this.database.prepare("DELETE FROM community_share_codes WHERE datetime(expires_at)<=CURRENT_TIMESTAMP").run(); const existing=this.database.prepare(`SELECT code,expires_at FROM community_share_codes
       WHERE post_id=? AND ((created_by=?) OR (created_by IS NULL AND ? IS NULL)) AND datetime(expires_at)>CURRENT_TIMESTAMP ORDER BY datetime(expires_at) DESC LIMIT 1`)
       .get(postId,userId,userId) as {code:string;expires_at:string}|undefined; if(existing)return {...existing,created:false};
@@ -67,12 +90,31 @@ export class SqliteCommunityRepository implements CommunityRepository {
   async resolveShare(code:string) { return (this.database.prepare(`SELECT s.post_id,s.expires_at,p.content,COALESCE(u.username,p.username) AS username
     FROM community_share_codes s JOIN community_posts p ON p.id=s.post_id LEFT JOIN users u ON u.id=p.user_id
     WHERE s.code=? AND s.expires_at>CURRENT_TIMESTAMP AND p.deleted_at IS NULL`).get(code) as Row|undefined)||null; }
-  async createPost(input:CreatePostInput) { return this.database.transaction(()=>{ if(input.linkedRecipeId&&!this.database.prepare(`SELECT 1 FROM recipes WHERE id=? AND deleted_at IS NULL
-      AND status='approved' AND COALESCE(quality_status,'trusted')<>'needs_review'`).get(input.linkedRecipeId))return {kind:"linked_recipe_not_public" as const};
-    const inserted=this.database.prepare(`INSERT INTO community_posts (user_id,username,avatar_url,category,content,image_url,image_urls,event_start_at,event_end_at,
-      question_status,ip_location,linked_recipe_id,likes_count) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0)`).run(input.userId,input.username,input.avatarUrl,input.category,input.content,
-      input.imageUrls[0]||null,input.imageUrls.length?JSON.stringify(input.imageUrls):null,input.eventStartAt,input.eventEndAt,input.questionStatus,input.ipLocation,input.linkedRecipeId);
-    const post=this.database.prepare(`${selectPosts(input.userId)} WHERE p.id=?`).get(inserted.lastInsertRowid) as Row; return {kind:"created" as const,post}; })(); }
+  async createPost(input: CreatePostInput) {
+    return this.database.transaction(() => {
+      const { userId, requestKey } = input;
+      if (requestKey) {
+        const receipt = this.database.prepare("SELECT post_id, request_hash FROM community_post_create_requests WHERE user_id=? AND request_key=?")
+          .get(userId, requestKey) as Row | undefined;
+        if (receipt) {
+          const post = this.readPost(userId, receipt.post_id, userId);
+          return replayPost(receipt, postRequestHash(input), post);
+        }
+      }
+      if(input.linkedRecipeId&&!this.database.prepare(`SELECT 1 FROM recipes WHERE id=? AND deleted_at IS NULL
+        AND status='approved' AND COALESCE(quality_status,'trusted')<>'needs_review'`).get(input.linkedRecipeId))return {kind:"linked_recipe_not_public" as const};
+      const inserted=this.database.prepare(`INSERT INTO community_posts (user_id,username,avatar_url,category,content,image_url,image_urls,event_start_at,event_end_at,
+        question_status,ip_location,linked_recipe_id,likes_count) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0)`).run(input.userId,input.username,input.avatarUrl,input.category,input.content,
+        input.imageUrls[0]||null,input.imageUrls.length?JSON.stringify(input.imageUrls):null,input.eventStartAt,input.eventEndAt,input.questionStatus,input.ipLocation,input.linkedRecipeId);
+      if (requestKey) {
+        this.database.prepare("INSERT INTO community_post_create_requests(user_id,request_key,request_hash,post_id) VALUES(?,?,?,?)")
+          .run(userId, requestKey, postRequestHash(input), inserted.lastInsertRowid);
+      }
+      const post = this.readPost(userId, inserted.lastInsertRowid, userId);
+      if (!post) throw new Error("Created post is missing");
+      return { kind: "created" as const, post };
+    }).immediate();
+  }
   async toggleJoin(userId:number,postId:number,now:number):Promise<JoinResult> { return this.database.transaction(()=>{ const post=this.database.prepare(`SELECT id,category,event_end_at FROM community_posts
     WHERE id=? AND deleted_at IS NULL`).get(postId) as any; if(!post||post.category!=="活动")return {kind:"not_found" as const};
     const exists=Boolean(this.database.prepare("SELECT 1 FROM community_event_participants WHERE post_id=? AND user_id=?").get(postId,userId));
@@ -91,7 +133,7 @@ export class SqliteCommunityRepository implements CommunityRepository {
     FROM community_comments c JOIN community_posts p ON p.id=c.post_id LEFT JOIN users u ON u.id=c.user_id WHERE c.post_id=? AND p.deleted_at IS NULL
     ORDER BY is_accepted DESC,c.likes_count DESC,c.created_at DESC`).all(userId??-1,postId) as Row[]; }
   async createComment(userId:number,postId:number,username:string,avatarUrl:string|null,content:string,imageUrl:string|null) { return this.database.transaction(()=>{
-    if(!this.database.prepare("SELECT 1 FROM community_posts WHERE id=? AND deleted_at IS NULL").get(postId))return null;
+    if(!this.hasPost(postId))return null;
     const inserted=this.database.prepare("INSERT INTO community_comments (post_id,user_id,username,avatar_url,content,image_url) VALUES (?,?,?,?,?,?)")
       .run(postId,userId,username,avatarUrl,content,imageUrl); this.database.prepare("UPDATE community_posts SET comment_count=COALESCE(comment_count,0)+1 WHERE id=?").run(postId);
     return this.database.prepare("SELECT * FROM community_comments WHERE id=?").get(inserted.lastInsertRowid) as Row; })(); }
@@ -111,7 +153,7 @@ export class SqliteCommunityRepository implements CommunityRepository {
       const table = kind === "comment" ? "community_comments" : "community_posts";
       const relationTable = kind === "bookmark" ? "community_post_bookmarks" : kind === "post" ? "community_post_likes" : "community_comment_likes";
       const column = kind === "comment" ? "comment_id" : "post_id";
-      const existsTarget = kind !== "comment" ? this.database.prepare("SELECT 1 FROM community_posts WHERE id=? AND deleted_at IS NULL").get(id)
+      const existsTarget = kind !== "comment" ? this.hasPost(id)
         : this.database.prepare(`SELECT 1 FROM community_comments c JOIN community_posts p ON p.id=c.post_id WHERE c.id=? AND p.deleted_at IS NULL`).get(id);
       if (!existsTarget) return { kind: "not_found" };
       const current = Boolean(this.database.prepare(`SELECT 1 FROM ${relationTable} WHERE ${column}=? AND user_id=?`).get(id, userId));

@@ -14,7 +14,7 @@ export class PostgresAdminRecipesRepository implements AdminRecipesRepository {
   async list(input: AdminRecipeQuery) {
     const values: unknown[] = [];
     const parameter = (value: unknown) => { values.push(value); return `$${values.length}`; };
-    const filters = [input.deleted === "deleted" ? "r.deleted_at IS NOT NULL" : input.deleted === "all" ? "TRUE" : "r.deleted_at IS NULL"];
+    const filters = ["COALESCE(r.source, '') <> 'private_import'", input.deleted === "deleted" ? "r.deleted_at IS NOT NULL" : input.deleted === "all" ? "TRUE" : "r.deleted_at IS NULL"];
     if (input.source === "user") filters.push(`r.source = ${parameter("user")}`);
     else if (input.source === "official") filters.push("(r.source IS NULL OR r.source <> 'user')");
     if (input.reviewStatus) filters.push(`r.status = ${parameter(input.reviewStatus)}`);
@@ -38,7 +38,7 @@ export class PostgresAdminRecipesRepository implements AdminRecipesRepository {
   }
 
   async duplicateSources(excludeRecipeId?: number) { return (await this.pool.query(`SELECT id, title, ingredients_json, steps_json
-    FROM recipes WHERE deleted_at IS NULL ${excludeRecipeId ? "AND id <> $1" : ""}`, excludeRecipeId ? [excludeRecipeId] : [])).rows as Row[]; }
+    FROM recipes WHERE COALESCE(source,'') <> 'private_import' AND deleted_at IS NULL ${excludeRecipeId ? "AND id <> $1" : ""}`, excludeRecipeId ? [excludeRecipeId] : [])).rows as Row[]; }
 
   async create(input: AdminRecipeWrite, context: AuditContext) {
     return this.tx(async (client) => {
@@ -67,7 +67,7 @@ export class PostgresAdminRecipesRepository implements AdminRecipesRepository {
         steps_json=$12::jsonb, ingredients_json=$13::jsonb, canonical_key=$14, source_content_hash=$15,
         serving_size=$16, prep_time=$17, cuisine=$18, meal_types_json=$19::jsonb, required_kitchenware_json=$20::jsonb,
         optional_kitchenware_json=$21::jsonb, source_url=$22, data_license=$23, source_revision=$24,
-        source_attribution=$25, updated_at=CURRENT_TIMESTAMP WHERE id=$26 AND deleted_at IS NULL
+        source_attribution=$25, updated_at=CURRENT_TIMESTAMP WHERE id=$26 AND deleted_at IS NULL AND COALESCE(source,'') <> 'private_import'
         AND ${adminRecipeUpdateColumns.map((column, index) => `${column} IS NOT DISTINCT FROM $${27 + index}${adminRecipeJsonColumns.has(column) ? "::jsonb" : ""}`).join(" AND ")}`,
       [...this.writeValues(input), ...this.metadataValues(input), recipeId, ...adminRecipeExpectedValues(expected, true)]);
       if (result.rowCount !== 1) return false;
@@ -78,11 +78,11 @@ export class PostgresAdminRecipesRepository implements AdminRecipesRepository {
     });
   }
 
-  async find(recipeId: number) { return ((await this.pool.query(`SELECT *, ${[...adminRecipeJsonColumns].map(column => `${column}::text AS __update_${column}`).join(", ")} FROM recipes WHERE id=$1 AND deleted_at IS NULL`, [recipeId])).rows[0] as Row | undefined) || null; }
+  async find(recipeId: number) { return ((await this.pool.query(`SELECT *, ${[...adminRecipeJsonColumns].map(column => `${column}::text AS __update_${column}`).join(", ")} FROM recipes WHERE id=$1 AND deleted_at IS NULL AND COALESCE(source,'') <> 'private_import'`, [recipeId])).rows[0] as Row | undefined) || null; }
 
   async replaceKitchenware(recipeId: number, required: unknown[], optional: unknown[], requirements: RequirementWrite[], event: AdminAudit) {
     return this.tx(async (client) => {
-      const locked = await client.query("SELECT 1 FROM recipes WHERE id=$1 AND deleted_at IS NULL FOR UPDATE", [recipeId]);
+      const locked = await client.query("SELECT 1 FROM recipes WHERE id=$1 AND deleted_at IS NULL AND COALESCE(source,'') <> 'private_import' FOR UPDATE", [recipeId]);
       if (!locked.rows[0]) return false;
       await this.replaceRequirements(client, recipeId, requirements);
       await client.query(`UPDATE recipes SET required_kitchenware_json=$1::jsonb, optional_kitchenware_json=$2::jsonb,
@@ -107,7 +107,7 @@ export class PostgresAdminRecipesRepository implements AdminRecipesRepository {
         WHEN cook_time <= 60 THEN '60分钟' ELSE '60分钟以上' END ORDER BY value`),
       this.pool.query(`SELECT source, data_license, COUNT(*)::integer AS count FROM recipes WHERE ${COVERAGE_BOUNDARY}
         GROUP BY source, data_license ORDER BY count DESC`),
-      this.pool.query(`SELECT id, title, quality_status, quality_issues_json FROM recipes WHERE deleted_at IS NULL
+      this.pool.query(`SELECT id, title, quality_status, quality_issues_json FROM recipes WHERE COALESCE(source,'') <> 'private_import' AND deleted_at IS NULL
         AND (status <> 'approved' OR quality_status='needs_review' OR data_license IS NULL OR source_content_hash IS NULL)
         ORDER BY id DESC LIMIT 200`),
       this.pool.query("SELECT * FROM recipe_duplicate_candidates WHERE status='pending' ORDER BY similarity DESC LIMIT 200"),
@@ -136,12 +136,12 @@ export class PostgresAdminRecipesRepository implements AdminRecipesRepository {
 
   async reviewQuality(recipeId: number, status: "trusted" | "needs_review", reason: string, event: AdminAudit) { return this.reviewTransaction(
     `UPDATE recipes SET quality_status=$1, quality_reviewed_by=$2, quality_reviewed_at=CURRENT_TIMESTAMP,
-      quality_review_reason=$3, updated_at=CURRENT_TIMESTAMP WHERE id=$4 AND deleted_at IS NULL`,
+      quality_review_reason=$3, updated_at=CURRENT_TIMESTAMP WHERE id=$4 AND deleted_at IS NULL AND COALESCE(source,'') <> 'private_import'`,
     [status, event.adminUserId, reason, recipeId], event); }
 
   async reviewExecution(recipeId: number, execution: import("@dietdigidose/contracts").ReviewedRecipeExecution | null, expected: Row, event: AdminAudit) {
     return this.reviewTransaction(`UPDATE recipes SET execution_json=$1::jsonb, updated_at=CURRENT_TIMESTAMP
-      WHERE id=$2 AND deleted_at IS NULL AND title IS NOT DISTINCT FROM $3 AND serving_size IS NOT DISTINCT FROM $4
+      WHERE id=$2 AND deleted_at IS NULL AND COALESCE(source,'') <> 'private_import' AND title IS NOT DISTINCT FROM $3 AND serving_size IS NOT DISTINCT FROM $4
       AND cook_time IS NOT DISTINCT FROM $5 AND prep_time IS NOT DISTINCT FROM $6
       AND ingredients_json IS NOT DISTINCT FROM $7::jsonb AND steps_json IS NOT DISTINCT FROM $8::jsonb
       AND required_kitchenware_json IS NOT DISTINCT FROM $9::jsonb AND optional_kitchenware_json IS NOT DISTINCT FROM $10::jsonb AND execution_json IS NOT DISTINCT FROM $11::jsonb`,
@@ -155,7 +155,7 @@ export class PostgresAdminRecipesRepository implements AdminRecipesRepository {
       updated_at=CURRENT_TIMESTAMP WHERE id=$3 AND source='user' AND deleted_at IS NULL`, [reviewerId, reason, recipeId], event); }
 
   async remove(recipeId: number, reviewerId: number, event: AdminAudit) { return this.reviewTransaction(
-    "UPDATE recipes SET deleted_at=CURRENT_TIMESTAMP, deleted_by=$1 WHERE id=$2 AND deleted_at IS NULL", [reviewerId, recipeId], event); }
+    "UPDATE recipes SET deleted_at=CURRENT_TIMESTAMP, deleted_by=$1 WHERE id=$2 AND deleted_at IS NULL AND COALESCE(source,'') <> 'private_import'", [reviewerId, recipeId], event); }
 
   private writeValues(input: AdminRecipeWrite) { return [input.title, input.description, input.imageUrl, input.cookTime, input.difficulty,
     input.calories, input.protein, input.carbs, input.fat, input.category, JSON.stringify(input.tags), JSON.stringify(input.steps),

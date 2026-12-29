@@ -13,7 +13,7 @@ const selectQueue = `
     r.cook_time AS current_cook_time, r.calories AS current_calories,
     r.difficulty AS current_difficulty, r.ingredients_json AS current_ingredients_json
   FROM cooking_queue_items q
-  LEFT JOIN recipes r ON r.id = q.recipe_id AND r.deleted_at IS NULL AND r.status = 'approved'
+  LEFT JOIN recipes r ON r.id = q.recipe_id AND r.deleted_at IS NULL AND (r.status = 'approved' OR (r.status = 'private' AND r.source = 'private_import' AND r.author_user_id = q.user_id))
 `;
 
 function jsonValue(value: unknown) {
@@ -44,11 +44,11 @@ export class SqliteCookingQueueRepository implements CookingQueueRepository {
     return (this.database.prepare(`${selectQueue} WHERE q.id = ? AND q.user_id = ?`).get(id, userId) as QueueRow | undefined) ?? null;
   }
 
-  async findApprovedRecipe(recipeId: number) {
+  async findApprovedRecipe(recipeId: number, userId?: number) {
     return (this.database.prepare(`
       SELECT id, title, image_url, cook_time, calories, difficulty, ingredients_json
-      FROM recipes WHERE id = ? AND deleted_at IS NULL AND status = 'approved'
-    `).get(recipeId) as QueueRecipe | undefined) ?? null;
+      FROM recipes WHERE id = ? AND deleted_at IS NULL AND (status = 'approved' OR (status = 'private' AND source = 'private_import' AND author_user_id = ?))
+    `).get(recipeId, userId ?? null) as QueueRecipe | undefined) ?? null;
   }
 
   async enqueue(input: QueueEnqueueData, maximumActive: number) {

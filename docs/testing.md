@@ -92,7 +92,7 @@ NYC 消费者使用 `load()`，可兼容 YAML v4；开发工具 `depcheck` 仍�
 
 CI 生产审计阻断后，更新 `follow-redirects` 1.16.2、`node-forge` 1.4.1；现代 minimatch 9/10 消费者提升至 11.0.1，glob 13 消费者提升至 14.0.2；React Native 及 codegen 的两个同步 glob 消费者定向提升至 14.0.2，test-exclude 升级至 8.0.0。依据上游 [redirect 修复](https://github.com/advisories/GHSA-mrwp-f3q8-3g9p)、[minimatch 修复](https://github.com/advisories/GHSA-g3hv-75wg-m249)及 [glob 取消修复](https://github.com/advisories/GHSA-3g3m-2fjr-6pw4)。
 
-React Native dev-middleware 的 `chromium-edge-launcher` 单独升级至 2.0.1，以移除旧 rimraf/glob/minimatch 3 的生产依赖链；未全局强制替换仍需要旧 API 的开发依赖。固定 Node 22.23.2 支持从 CommonJS 加载该 ESM 启动器；实际消费者加载回归由 Linux/Windows CI 验证，不启动浏览器。新增 `release-dependency-compatibility.test.mjs` 编入 `test:dependency-security`，覆盖真实消费者加载、原生 TypeScript spec 和 podspec 扫描、文件匹配/展开上限、取消后停止目录读取以及跨 realm 敏感头重定向清除；原有 NYC 测试验证 Babel instrumentation 排除规则，客户端 828 项覆盖率测试通过。没有新增审计例外；旧 braces/image-size 精确例外仍按原记录管理。
+React Native dev-middleware 的 `chromium-edge-launcher` 单独升级至 2.0.1，以移除旧 rimraf/glob/minimatch 3 的生产依赖链；未全局强制替换仍需要旧 API 的开发依赖。固定 Node 22.23.2 支持从 CommonJS 加载该 ESM 启动器；实际消费者加载回归由 Linux/Windows CI 验证，不启动浏览器。新增 `release-dependency-compatibility.test.mjs` 编入 `test:dependency-security`，覆盖真实消费者加载、原生 TypeScript spec 和 podspec 扫描、文件匹配/展开上限、取消后停止目录读取以及跨 realm 敏感头重定向清除；原有 NYC 测试验证 Babel instrumentation 排除规则，客户端 828 项覆盖率测试通过。保留 braces 本地补丁及两项对应例外。Metro 0.83.3 使用 image-size 2.0.3，通过 patches/metro@0.83.3.patch 适配命名导出和文件字节输入，已移除 image-size 的两项例外。升级 Metro 时请复核补丁并运行 test:dependency-security 中的内存和磁盘图片尺寸测试。
 
 ### 官网首页同步（2026-11-14）
 

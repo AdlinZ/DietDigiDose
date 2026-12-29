@@ -42,9 +42,9 @@ test("every current migration after 58 has a rollback fixture and re-applies", (
 }));
 
 test("unknown future migrations fail closed without changing the fixture", () => withFixture(database => {
-  database.exec("INSERT INTO schema_migrations(version,name) VALUES (91,'future_test')");
+  database.exec("INSERT INTO schema_migrations(version,name) VALUES (99999,'future_test')");
   const before = database.serialize();
-  assert.throws(() => rollbackPreviousCandidateFixture(database, 58), /needs rollback fixtures for migrations: 91/);
+  assert.throws(() => rollbackPreviousCandidateFixture(database, 58), /needs rollback fixtures for migrations: 99999/);
   assert.ok(database.serialize().equals(before));
 }));
 

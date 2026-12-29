@@ -9,6 +9,7 @@ import {
   ActivityIndicator,
   Alert,
   Linking,
+  Modal,
 } from "react-native";
 import { useFocusEffect } from "expo-router";
 import { inferCategoryByName } from "@/utils/ingredientRules";
@@ -22,6 +23,9 @@ import { cookingQueueApi, healthApi, inventoryApi, recipesApi, shoppingListApi, 
 import { ingredientNamesMatch } from "@/utils/ingredients";
 import { getInventoryStatus } from "@/utils/inventory";
 import { ALLERGY_LABELS, findRecipeAllergyRisks, hasSafetyProfile, safetySummary, type HealthProfile } from "@/utils/healthProfile";
+import { advancePrepSteps, cookingIngredientKey, recipeDefaultServings } from "@/utils/cookingJourney";
+import { readDirectCookingForRecipe, type DirectCookingResume } from "@/utils/cookingProgress";
+import { getPrivateStorageGeneration } from "@/utils/userStorage";
 import { getRecipeNutritionPresentation } from "@/utils/recipeQuality";
 
 type IconName = ComponentProps<typeof FontAwesome6>["name"];
@@ -37,6 +41,7 @@ type IngredientGroup = "主料" | "辅料" | "调味料";
 type RecipeIngredient = { name: string; amount: string; group?: IngredientGroup };
 
 interface Recipe {
+  source_attribution?: string;
   id: number;
   title: string;
   description: string;
@@ -72,8 +77,8 @@ interface Recipe {
 
 export default function RecipeDetailScreen() {
   const router = useSafeRouter();
-  const { id, pendingAction, recommendationRequestId } = useSafeSearchParams<{ id: number; recommendationRequestId?: string; pendingAction?: "favorite" | "shopping-list" | "queue" }>();
-  const { isAuthenticated } = useAuth();
+  const { id, pendingAction, recommendationRequestId } = useSafeSearchParams<{ id: number; recommendationRequestId?: string; pendingAction?: "favorite" | "shopping-list" | "queue" | "cook" }>();
+  const { isAuthenticated, user } = useAuth();
   const authFetch = useAuthFetch();
   const [recipe, setRecipe] = useState<Recipe | null>(null);
   const [loading, setLoading] = useState(true);
@@ -88,6 +93,20 @@ export default function RecipeDetailScreen() {
   const [healthProfile, setHealthProfile] = useState<HealthProfile | null>(null);
   const [isQueued, setIsQueued] = useState(false);
   const [queueSaving, setQueueSaving] = useState(false);
+  const [showPrep, setShowPrep] = useState(false);
+  const [prepMissing, setPrepMissing] = useState<Set<number>>(() => new Set());
+  const [prepTools, setPrepTools] = useState<Set<string>>(() => new Set());
+  const [resume, setResume] = useState<DirectCookingResume | null>(null);
+  const openingCooking = useRef(false);
+  useEffect(() => { setPreparedIngredients(new Set()); setPrepMissing(new Set()); setPrepTools(new Set()); setShowPrep(false); setResume(null); }, [id, user?.id]);
+  useFocusEffect(useCallback(() => {
+    openingCooking.current = false;
+    let active = true;
+    if (recipe?.id && user?.id) {
+      void readDirectCookingForRecipe(recipe.id, user.id, getPrivateStorageGeneration(user.id), recipe.steps || []).then(value => { if (active) setResume(value); }).catch(() => { if (active) setResume(null); });
+    } else setResume(null);
+    return () => { active = false; };
+  }, [recipe?.id, recipe?.steps, user?.id]));
 
   const showFavoriteNotice = useCallback((message: string) => {
     if (favoriteNoticeTimer.current) clearTimeout(favoriteNoticeTimer.current);
@@ -109,14 +128,14 @@ export default function RecipeDetailScreen() {
     }
     try {
       setLoading(true);
-      setRecipe(await recipesApi.detail(Number(id)) as Recipe);
+      setRecipe(await recipesApi.detail(Number(id), isAuthenticated ? authFetch : undefined) as Recipe);
     } catch (error) {
       console.error("Failed to fetch recipe:", error);
       setRecipe(null);
     } finally {
       setLoading(false);
     }
-  }, [id]);
+  }, [authFetch, id, isAuthenticated]);
 
   useEffect(() => {
     void fetchRecipe();
@@ -136,6 +155,7 @@ export default function RecipeDetailScreen() {
     if (!isAuthenticated || !pendingAction) return;
     const notice = pendingAction === "favorite"
       ? "已返回菜谱，请再次点击收藏"
+      : pendingAction === "cook" ? "已返回菜谱，请点击开始做饭"
       : pendingAction === "queue"
         ? "已返回菜谱，请确认加入烹饪队列"
         : "已返回菜谱，请确认加入采购清单";
@@ -307,6 +327,22 @@ export default function RecipeDetailScreen() {
     }
   };
 
+  const baseServings = recipeDefaultServings(recipe);
+  const advancePrep = advancePrepSteps(recipe.steps || []);
+  const suggestedTools = [...new Set((recipe.equipment_references ?? []).flatMap(group => group.items.map(item => item.name)).filter(Boolean))];
+  const startCooking = () => {
+    if (hasAllergyRisk) { requestSafeReplacement(); return; }
+    if (!isAuthenticated) { router.push("/login", { returnTo: { pathname: "/recipe-detail", params: { id: recipe.id, pendingAction: "cook", recommendationRequestId } } }); return; }
+    if (openingCooking.current) return;
+    openingCooking.current = true;
+    setShowPrep(false);
+    const preparedKeys = (recipe.ingredients || []).flatMap((item,index) => preparedIngredients.has([item.group || "辅料", item.name,index].join("-")) ? [cookingIngredientKey(item,index)] : []);
+    router.navigate("/cooking-mode", { recipeId: recipe.id, initialPreparedKeys: preparedKeys });
+  };
+  const handleStartCooking = () => {
+    if (hasAllergyRisk || !isAuthenticated || resume) { startCooking(); return; }
+    if (advancePrep.length > 0 || prepMissing.size > 0) setShowPrep(true); else startCooking();
+  };
   const handleQueueAction = async () => {
     if (hasAllergyRisk) {
       requestSafeReplacement();
@@ -350,8 +386,8 @@ export default function RecipeDetailScreen() {
           <View className="relative overflow-hidden md:mt-5 md:rounded-[28px]">
             <RecipeCover
               uri={recipe.image_url}
-              className="h-[300px] w-full md:h-[420px]"
-              placeholderClassName="h-[300px] w-full items-center justify-center bg-brand-soft md:h-[420px]"
+              className="h-[200px] w-full md:h-[420px]"
+              placeholderClassName="h-[200px] w-full items-center justify-center bg-brand-soft md:h-[420px]"
             />
             <View className="absolute inset-0 bg-black/10" />
             <TouchableOpacity
@@ -372,7 +408,7 @@ export default function RecipeDetailScreen() {
               >
                 <FontAwesome6 name="flag" size={15} colorClassName="accent-copy-muted" />
               </TouchableOpacity>
-              <TouchableOpacity
+              {recipe.source !== "private_import" && <TouchableOpacity
                 onPress={toggleFavorite}
                 disabled={favoriteLoading}
                 accessibilityLabel={isFavorited ? "取消收藏菜谱" : "收藏菜谱"}
@@ -384,7 +420,7 @@ export default function RecipeDetailScreen() {
                   colorClassName={isFavorited ? "accent-warm" : "accent-ink"}
                   solid={isFavorited}
                 />
-              </TouchableOpacity>
+              </TouchableOpacity>}
             </View>
             {favoriteNotice ? (
               <View
@@ -399,7 +435,7 @@ export default function RecipeDetailScreen() {
                 <Text className="text-xs font-bold text-white">{recipe.category}</Text>
               </View>
               <View className="rounded-full bg-surface/90 px-3 py-1.5">
-                <Text className="text-xs font-bold text-ink">{recipe.difficulty}难度</Text>
+                <Text className="text-xs font-bold text-ink">{recipe.difficulty ? recipe.difficulty + "难度" : "难度未标注"}</Text>
               </View>
             </View>
           </View>
@@ -407,7 +443,8 @@ export default function RecipeDetailScreen() {
           <View className="z-10 mx-4 -mt-2 rounded-[26px] border border-line bg-surface p-5 shadow-sm md:mx-8 md:-mt-8 md:p-7">
             <View className="flex-row items-start justify-between gap-4">
               <View className="flex-1">
-                <Text className="text-[10px] font-bold tracking-[2px] text-copy-muted">今日推荐菜谱</Text>
+                <Text className="text-xs font-semibold text-copy-muted">{baseServings ? "默认 "+baseServings+" 份" : "原配方 · 份数未标注"}</Text>
+                {recipe.source === "private_import" && <Text className="text-xs text-copy-muted">我的食谱</Text>}
                 <Text className="mt-1 text-[26px] font-bold leading-8 text-ink md:text-[32px] md:leading-10">
                   {recipe.title}
                 </Text>
@@ -418,7 +455,7 @@ export default function RecipeDetailScreen() {
             </View>
 
             <Text className="mt-3 text-sm leading-6 text-copy-muted md:text-[15px]">
-              {recipe.description}
+              {recipe.source === "private_import" ? [recipe.source_attribution, recipe.source_url].filter(Boolean).join("\n") : recipe.description}
             </Text>
 
             {tags.length > 0 ? (
@@ -451,12 +488,13 @@ export default function RecipeDetailScreen() {
               <View className="w-px bg-background-secondary" />
               <QuickInfo icon="fire" label="热量" value={recipe.calories == null ? '待补全' : `${nutritionPresentation.prefix}${recipe.calories} kcal`} colorClass="accent-critical" />
               <View className="w-px bg-background-secondary" />
-              <QuickInfo icon="signal" label="难度" value={recipe.difficulty} colorClass="accent-warm" />
+              <QuickInfo icon="signal" label="难度" value={recipe.difficulty || "未标注"} colorClass="accent-warm" />
               <View className="w-px bg-background-secondary" />
               <QuickInfo icon="bowl-food" label="食材" value={`${recipe.ingredients?.length || 0}种`} colorClass="accent-brand" />
             </View>
           </View>
 
+          {resume ? <TouchableOpacity accessibilityRole="button" onPress={startCooking} className="mx-4 mt-4 flex-row items-center justify-between rounded-2xl border border-brand bg-brand-soft p-4"><View className="flex-1"><Text className="font-bold text-brand-strong">上次做饭尚未完成</Text><Text className="mt-1 text-sm text-copy-muted">继续第 {resume.step + 1}/{resume.total} 步，保留原进度与计时</Text></View><FontAwesome6 name="chevron-right" size={15} colorClassName="accent-brand" /></TouchableOpacity> : null}
           {hasSafetyProfile(healthProfile) ? (
             <View className={`mx-4 mt-4 rounded-[24px] border p-5 md:mx-8 ${hasAllergyRisk ? "border-critical bg-danger-soft" : "border-warm bg-warm-soft"}`}>
               <View className="flex-row items-start">
@@ -578,7 +616,7 @@ export default function RecipeDetailScreen() {
               {isAuthenticated ? (
                 <View className="mt-4 rounded-2xl border border-line bg-brand-soft p-3">
                   <Text className="text-xs font-black text-brand">
-                    库存匹配 {matchedIngredients.length} 种 · 缺少 {missingIngredients.length} 种
+                    库存有记录 {matchedIngredients.length} 种 · 未记录 {missingIngredients.length} 种
                   </Text>
                   {expiringIngredients.length ? (
                     <Text className="mt-1 text-[11px] font-bold text-warm">
@@ -588,21 +626,21 @@ export default function RecipeDetailScreen() {
                   {missingIngredients.length ? (
                     <View className="mt-1">
                       <Text className="text-[11px] text-copy-muted">
-                        需要补充：{missingIngredients.map((item) => item.name).join("、")}
+                        待核对（未记录不等于缺少）：{missingIngredients.map((item) => item.name).join("、")}
                       </Text>
                       <TouchableOpacity
                         onPress={handleAddMissingToShoppingList}
                         className="mt-2.5 flex-row items-center justify-center gap-1.5 rounded-xl bg-brand-fill py-2 px-3 active:opacity-90"
                       >
                         <FontAwesome6 name="cart-plus" size={11} colorClassName="accent-on-brand" />
-                        <Text className="text-xs font-bold text-white">一键将 {missingIngredients.length} 种缺少食材加入采购清单</Text>
+                        <Text className="text-xs font-bold text-white">将 {missingIngredients.length} 种待核对食材加入采购清单</Text>
                       </TouchableOpacity>
                     </View>
                   ) : null}
                 </View>
               ) : (
                 <TouchableOpacity onPress={() => router.push("/login")} className="mt-4 rounded-2xl bg-background-secondary p-3">
-                  <Text className="text-[11px] font-bold text-copy-muted">登录后查看库存匹配、缺少和临期食材</Text>
+                  <Text className="text-[11px] font-bold text-copy-muted">登录后查看库存匹配与临期食材</Text>
                 </TouchableOpacity>
               )}
               <View className="mt-4 flex-row items-center justify-between rounded-2xl bg-background-secondary px-3 py-2.5">
@@ -665,27 +703,41 @@ export default function RecipeDetailScreen() {
       </ScrollView>
 
       <View className="border-t border-line bg-surface px-4 py-3">
-        <View className="w-full max-w-[896px] self-center flex-row items-center">
-          <View className="mr-4 flex-1">
-            <Text className="text-sm font-bold text-ink">
-              {hasAllergyRisk ? "需要先确认食材安全吗？" : isQueued ? "已加入烹饪队列" : "想稍后再做这道菜？"}
-            </Text>
-            <Text className="mt-0.5 text-[10px] text-copy-muted">
-              {hasAllergyRisk ? "先获取安全替换方案" : isQueued ? "从队列中统一安排开始顺序" : "加入队列，不会立即进入做饭模式"}
-            </Text>
+        <View className="w-full max-w-[896px] self-center gap-2">
+          <View className="flex-row items-center justify-between gap-2">
+            <Text className="flex-1 text-xs font-semibold text-copy-muted">{hasAllergyRisk ? "先核对安全档案" : resume ? "继续原进度" : advancePrep.length ? "菜谱有提前准备，可先核对" : "按原配方开做"}</Text>
+            <TouchableOpacity accessibilityRole="button" onPress={() => void handleQueueAction()} disabled={queueSaving} className="min-h-10 justify-center"><Text className="text-sm font-bold text-brand">{hasAllergyRisk ? "安全替换" : isQueued ? "查看队列" : "加入队列"}</Text></TouchableOpacity>
           </View>
-          <TouchableOpacity
-            onPress={() => void handleQueueAction()}
-            disabled={queueSaving}
-            className={`flex-row items-center justify-center rounded-2xl px-5 py-3.5 shadow-sm active:opacity-85 disabled:opacity-60 md:px-8 ${hasAllergyRisk ? "bg-critical-fill" : "bg-brand-fill"}`}
-          >
-            <FontAwesome6 name={hasAllergyRisk ? "shield-halved" : isQueued ? "list-check" : "plus"} size={17} colorClassName="accent-on-brand" />
-            <Text className="ml-2 text-sm font-bold text-white">
-              {hasAllergyRisk ? "先获取安全替换" : queueSaving ? "加入中…" : isQueued ? "查看队列" : "加入队列"}
-            </Text>
-          </TouchableOpacity>
+          <View className="flex-row gap-2">
+            {!hasAllergyRisk && !resume && <TouchableOpacity accessibilityRole="button" onPress={() => setShowPrep(true)} className="min-h-14 items-center justify-center rounded-2xl border border-line bg-warm-soft px-4"><Text className="text-sm font-bold text-ink">先备料</Text></TouchableOpacity>}
+            <TouchableOpacity accessibilityRole="button" onPress={handleStartCooking} className={(hasAllergyRisk ? "bg-critical-fill" : "bg-brand-fill")+" min-h-14 flex-1 items-center justify-center rounded-2xl"}><Text className="text-base font-black text-white">{hasAllergyRisk ? "先获取安全替换" : resume ? "继续做饭" : "开始做饭"}</Text></TouchableOpacity>
+          </View>
         </View>
       </View>
+      <Modal visible={showPrep} animationType="slide" transparent onRequestClose={() => setShowPrep(false)}>
+        <View className="flex-1 justify-end bg-black/50">
+          <View className="max-h-[85%] rounded-t-[28px] bg-surface">
+            <View className="flex-row items-center justify-between border-b border-line px-5 py-4"><View className="flex-1"><Text className="text-xl font-black text-ink">开灶前核对</Text><Text className="mt-1 text-xs text-copy-muted">{recipe.title} · {baseServings ? "默认 "+baseServings+" 份" : "原配方，份数待确认"}</Text></View><TouchableOpacity accessibilityLabel="关闭备料" onPress={() => setShowPrep(false)} className="h-11 w-11 items-center justify-center rounded-full border border-line"><FontAwesome6 name="xmark" size={18} colorClassName="accent-ink" /></TouchableOpacity></View>
+            <ScrollView className="px-5" contentContainerClassName="gap-3 py-4" keyboardShouldPersistTaps="handled">
+              {advancePrep.length > 0 && <View className="rounded-2xl border border-warm bg-warm-soft p-4"><Text className="font-bold text-warm">原菜谱的提前准备</Text>{advancePrep.map((step,index) => <Text key={index} className="mt-2 text-sm leading-6 text-ink">{step}</Text>)}</View>}
+              <View className="flex-row items-center justify-between"><Text className="text-base font-bold text-ink">食材核对（选填）</Text><Text className="text-xs text-copy-muted">{preparedIngredients.size}/{recipe.ingredients.length} 已备好</Text></View>
+              {(recipe.ingredients || []).map((ingredient,index) => {
+                const key = [ingredient.group || "辅料",ingredient.name,index].join("-");
+                const selected = preparedIngredients.has(key);
+                const missing = prepMissing.has(index);
+                const matched = ingredientAvailability[index]?.matchingItem;
+                return <View key={key} className="flex-row items-center gap-2 rounded-2xl border border-line bg-background p-3">
+                  <TouchableOpacity accessibilityRole="checkbox" accessibilityState={{ checked: selected }} onPress={() => togglePrepared(key)} className="min-h-11 flex-1 flex-row items-center gap-3"><View className={(selected ? "bg-brand-fill border-brand" : "border-line")+" h-6 w-6 items-center justify-center rounded-md border"}>{selected && <FontAwesome6 name="check" size={12} colorClassName="accent-on-brand" />}</View><View className="flex-1"><Text className="font-bold text-ink">{ingredient.name}</Text><Text className="text-xs text-copy-muted">{ingredient.amount}</Text></View></TouchableOpacity>
+                  <TouchableOpacity accessibilityRole="button" accessibilityLabel={ingredient.name+"："+(missing ? "取消缺项" : "标记缺项")} onPress={() => setPrepMissing(old => { const next = new Set(old); if(next.has(index))next.delete(index);else next.add(index);return next; })} className={(missing ? "bg-warm-soft" : matched ? "bg-brand-soft" : "bg-background-secondary")+" min-h-11 justify-center rounded-full px-3"}><Text className={"text-xs font-bold "+(missing ? "text-warm" : matched ? "text-brand" : "text-copy-muted")}>{missing ? "缺项" : matched ? "有库存记录" : "未记录"}</Text></TouchableOpacity>
+                </View>;
+              })}
+              {suggestedTools.length > 0 && <View className="gap-2"><Text className="text-base font-bold text-ink">菜谱厨具（选填）</Text><View className="flex-row flex-wrap gap-2">{suggestedTools.map(tool => <TouchableOpacity key={tool} accessibilityRole="checkbox" accessibilityState={{checked:prepTools.has(tool)}} onPress={() => setPrepTools(old => {const next = new Set(old);if(next.has(tool))next.delete(tool);else next.add(tool);return next;})} className={"min-h-11 justify-center rounded-xl border px-3 "+(prepTools.has(tool) ? "bg-brand-soft border-brand" : "border-line")}><Text className="text-sm text-ink">{tool}</Text></TouchableOpacity>)}</View></View>}
+              <Text className="text-xs leading-5 text-copy-muted">未记录不代表缺少；标记缺项不修改库存，也不阻拦开始做饭。</Text>
+            </ScrollView>
+            <View className="border-t border-line px-5 pt-3" style={{paddingBottom: 24}}><Text className="mb-2 text-xs text-copy-muted">{prepMissing.size ? "有 "+prepMissing.size+" 项你标记为缺项，可继续开做" : "备料为选填，可直接开始"}</Text><TouchableOpacity accessibilityRole="button" onPress={startCooking} className="min-h-14 items-center justify-center rounded-2xl bg-brand-fill"><Text className="text-base font-black text-white">直接开始做饭</Text></TouchableOpacity></View>
+          </View>
+        </View>
+      </Modal>
     </Screen>
   );
 }
@@ -785,7 +837,7 @@ function IngredientGroupSection({
                     testID="ingredient-card"
                     accessibilityRole="checkbox"
                     accessibilityState={{ checked: prepared }}
-                    accessibilityLabel={`${ingredient.name}，${ingredient.amount || "适量"}`}
+                    accessibilityLabel={`${ingredient.name}，${ingredient.amount || "用量未注明"}`}
                     onPress={() => onToggle(key)}
                     className={`min-h-20 flex-1 justify-between rounded-2xl border p-3 active:opacity-80 ${prepared ? "border-brand bg-brand-soft" : "border-line bg-surface"}`}
                   >
@@ -803,7 +855,7 @@ function IngredientGroupSection({
                       </Text>
                     </View>
                     <Text className={`mt-2 self-end text-sm font-black ${style.textClass}`}>
-                      {ingredient.amount || "适量"}
+                      {ingredient.amount || "用量未注明"}
                     </Text>
                   </TouchableOpacity>
                 );

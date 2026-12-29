@@ -16,5 +16,6 @@ export interface RecipesRepository {
   isFavorite(userId: number, recipeId: number): Promise<boolean>;
   addFavorite(userId: number, recipeId: number): Promise<boolean>;
   removeFavorite(userId: number, recipeId: number): Promise<void>;
-  findPublic(recipeId: number): Promise<Row | null>;
+  findImport?(key: string): Promise<number | null>;
+  findPublic(recipeId: number, userId?: number): Promise<Row | null>;
 }

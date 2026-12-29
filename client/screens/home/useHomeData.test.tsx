@@ -3,14 +3,18 @@ import renderer, { act } from "react-test-renderer";
 import { useHomeData } from "./useHomeData";
 import type { ApiFetch } from "@/services/api";
 const mockInventory = jest.fn();
+const mockPrepared = jest.fn();
+const mockQueue = jest.fn();
+const mockRanked = jest.fn();
 const mockDiet = jest.fn();
 const mockHealth = jest.fn();
 const mockRender = jest.fn();
 jest.mock("@/services/api", () => ({
   recipesApi: { listPage: async () => ({ items: [] }), prefetchCovers: jest.fn() },
-  communityApi: { postPage: async () => ({ items: [] }) },
+  recommendationsApi: { recipes: (...args: unknown[]) => mockRanked(...args) },
+  cookingQueueApi: { list: (...args: unknown[]) => mockQueue(...args) },
   inventoryApi: { list: (...args: unknown[]) => mockInventory(...args) },
-  dietApi: { list: (...args: unknown[]) => mockDiet(...args) },
+  dietApi: { preparedMeals: (...args: unknown[]) => mockPrepared(...args), list: (...args: unknown[]) => mockDiet(...args) },
   healthApi: { list: (...args: unknown[]) => mockHealth(...args) },
 }));
 jest.mock("@/services/api/cache", () => ({ recordCacheRender: (...args: unknown[]) => mockRender(...args) }));
@@ -25,6 +29,9 @@ function Harness({ fetcher = accountA, today = "2026-09-20", authenticated = tru
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (error: Error) => void;
   const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 beforeEach(async () => {
+  mockPrepared.mockReset().mockResolvedValue([]);
+  mockQueue.mockReset().mockResolvedValue([]);
+  mockRanked.mockReset().mockResolvedValue({ requestId: "r", items: [] });
   jest.clearAllMocks(); mockInventory.mockReset().mockResolvedValue([]); mockHealth.mockReset().mockResolvedValue([]); mockDiet.mockReset().mockResolvedValue([]);
   await act(async () => { tree = renderer.create(<Harness />); });
 });
@@ -92,4 +99,24 @@ test("unmounted requests and obsolete refresh callbacks have no effects", async 
   await act(async () => { tree.unmount(); });
   await act(async () => { late.resolve([]); await pending; await oldRefresh(); });
   expect(mockDiet).toHaveBeenCalledTimes(1); expect(mockRender).not.toHaveBeenCalled();
+});
+
+test("new kitchen data respects account boundaries and does not reuse failed stock or portion reads", async () => {
+  mockInventory.mockResolvedValueOnce([{ id: 1, food_name: "番茄", is_available: true, expiration_date: "2099-01-01" }]);
+  mockPrepared.mockResolvedValueOnce([{ remaining_servings: 0 }, { remaining_servings: 0.5 }]);
+  mockQueue.mockResolvedValueOnce([{ id: "queue-a" }]);
+  await act(async () => { await current.refresh(); });
+  expect(current.preparedMeals).toEqual([{ remaining_servings: 0.5 }]);
+  expect(current.queue).toHaveLength(1);
+  mockPrepared.mockRejectedValueOnce(new Error("offline"));
+  mockInventory.mockRejectedValueOnce(new Error("offline"));
+  mockRanked.mockRejectedValueOnce(new Error("offline"));
+  await act(async () => { await current.refresh(); });
+  expect(current.failures).toEqual(["菜谱", "库存", "待吃餐"]);
+  expect([current.preparedMeals, current.inventoryItems, current.recipes]).toEqual([[], [], []]);
+  await act(async () => { tree.update(<Harness authenticated={false} />); });
+  expect(current.queue).toEqual([]);
+  await act(async () => { await current.refresh(); });
+  expect(mockPrepared).toHaveBeenCalledTimes(2);
+  expect(mockRanked).toHaveBeenCalledTimes(2);
 });

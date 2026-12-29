@@ -18,8 +18,8 @@ export class PostgresKitchenwareRepository implements KitchenwareRepository {
     FROM kitchenware_substitutions s JOIN kitchenware_catalog c ON c.id = s.substitute_catalog_id
     WHERE s.source_catalog_id = $1 ORDER BY CASE s.relation_type WHEN 'equivalent' THEN 0 WHEN 'conditional' THEN 1 ELSE 2 END, c.name`,
   [catalogId])).rows as Row[]; }
-  async recipeAvailable(recipeId: number) { return Boolean((await this.pool.query(`SELECT id FROM recipes
-    WHERE id = $1 AND deleted_at IS NULL AND status = 'approved'`, [recipeId])).rows[0]); }
+  async recipeAvailable(recipeId: number, userId?: number) { return Boolean((await this.pool.query(`SELECT id FROM recipes
+    WHERE id = $1 AND deleted_at IS NULL AND (status = 'approved' OR (status = 'private' AND source = 'private_import' AND author_user_id = $2))`, [recipeId, userId ?? null])).rows[0]); }
   async requirementsForRecipe(recipeId: number) { return (await this.pool.query(`SELECT r.role, r.notes, r.confidence, r.capability_code,
     c.id AS catalog_id, c.name AS catalog_name FROM recipe_kitchenware_requirements r
     LEFT JOIN kitchenware_catalog c ON c.id = r.catalog_id WHERE r.recipe_id = $1

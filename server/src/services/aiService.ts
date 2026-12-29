@@ -28,6 +28,8 @@ export interface ChatCompletionOptions {
   temperature?: number;
   max_tokens?: number;
   jsonMode?: boolean;
+  /** Raw structured output only. Never dispatch tools or return assistant cards. */
+  extractionOnly?: boolean;
   tools?: any[];
   userId?: number;
   endpoint?: string;
@@ -352,7 +354,7 @@ export async function chatCompletion(
       response_format: options.jsonMode ? { type: "json_object" } : undefined,
     };
 
-    if (options.tools && options.tools.length > 0) {
+    if (!options.extractionOnly && options.tools && options.tools.length > 0) {
       payload.tools = options.tools;
       payload.tool_choice = "auto";
     }
@@ -364,10 +366,12 @@ export async function chatCompletion(
         Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify(payload),
+      ...(options.extractionOnly ? { redirect: "error" as const } : {}),
       signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(policy.timeoutMs)]) : undefined,
     }, policy.timeoutMs);
 
     if (!response.ok) {
+      if (options.extractionOnly) throw new Error("Extraction provider HTTP " + response.status);
       const errorText = await response.text();
       console.error("[AI Service Error]", response.status, errorText);
       throw Object.assign(new Error(`AI API 响应错误: ${response.status}`), { status: response.status });
@@ -394,6 +398,11 @@ export async function chatCompletion(
         success: true,
       });
       usageLogged = true;
+    }
+
+    if (options.extractionOnly) {
+      if (choiceMsg?.tool_calls?.length || typeof choiceMsg?.content !== "string") throw new Error("Invalid extraction response");
+      return { reply: choiceMsg.content };
     }
 
     // A. 如果模型决定调用工具 (Tool Calls)
@@ -507,7 +516,7 @@ export async function chatCompletion(
 
     return { reply: cleanedReply, actionCard: parsedCard, missingCard, optionsCard, solutionCards };
   } catch (err: any) {
-    console.error("[AI Service Exception]", err.message);
+    if (!options.extractionOnly) console.error("[AI Service Exception]", err.message);
     if (options.userId && !usageLogged) {
       await aiRuntimeService().recordUsage({
         userId: options.userId,
@@ -518,10 +527,10 @@ export async function chatCompletion(
         phase: options.phase,
         latencyMs: Date.now() - startedAt,
         success: false,
-        failureReason: err instanceof Error ? err.message : String(err),
+        failureReason: options.extractionOnly ? "Extraction failed" : err instanceof Error ? err.message : String(err),
       });
     }
-    if (options.runId || options.policyRole === "vision") throw err;
+    if (options.extractionOnly || options.runId || options.policyRole === "vision") throw err;
     const replyText = getFallbackResponse(messages);
     const actionCard = parseDietActionCard(userText, replyText);
     const missingCard = parseMissingIngredientsCard(userText, replyText);

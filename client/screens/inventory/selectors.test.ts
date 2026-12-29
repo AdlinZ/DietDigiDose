@@ -95,3 +95,10 @@ test("storage filters partition explicit and unknown locations without loss or d
   expect(new Set(groups.flat().map(item => item.id)).size).toBe(items.length);
   expect(items.map(item => item.storage_location)).toEqual(locations);
 });
+
+test("private imports remain visible without allowing unreviewed submissions", () => {
+  const imported = { ...recipes[0], source: "private_import", status: "private", quality_status: "needs_review" as const,
+    required_kitchenware: [{ catalogName: "炒锅" }] };
+  expect(filterAndRankRecipes([imported, { ...imported, status: "pending" }], [], "全部", "")).toEqual([imported]);
+  expect(analyzeRecipeInventoryMatch(imported, []).missingKitchenware).toEqual(["炒锅"]);
+});

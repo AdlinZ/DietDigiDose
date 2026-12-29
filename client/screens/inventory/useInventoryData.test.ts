@@ -14,11 +14,11 @@ jest.mock("@/services/api", () => ({
 
 import React from "react";
 import renderer, { act } from "react-test-renderer";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { activatePrivateStorage, purgeUserPrivateStorage } from "@/utils/userStorage";
 import { OFFLINE_INVENTORY_KEY, beginInventorySnapshot, saveInventorySnapshot } from "@/services/offlineInventory";
-import { inventoryApi } from "@/services/api";
+import { inventoryApi, recipesApi } from "@/services/api";
 import { registerApiFetchScope, resetApiCacheForTests } from "@/services/api/cache";
 import { buildRecipePageQuery, useInventoryData } from "./useInventoryData";
 
@@ -54,6 +54,7 @@ test("refresh shows remote inventory changes immediately and preserves the lates
     await act(async () => { await data.refresh(); await new Promise(resolve => setTimeout(resolve, 0)); });
     expect(data.items[0]?.version).toBe(2);
     expect(data.sectionErrors.inventory).toContain("离线模式");
+    expect(data.inventoryUnavailable).toBe(false);
   } finally {
     await act(async () => { tree.unmount(); });
     client.clear();
@@ -83,8 +84,8 @@ describe("recipe catalog pagination query", () => {
 
 jest.mock("expo-file-system", () => ({ Paths: { cache: { size: 0 } } }));
 
-async function mountInventory(fetcher: import("@/services/api/client").ApiFetch, userId: number) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+async function mountInventory(fetcher: import("@/services/api/client").ApiFetch, userId: number, staleTime = 0) {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime, retry: false, gcTime: Infinity } } });
   let data!: ReturnType<typeof useInventoryData>;
   function Probe() {
     const value = useInventoryData(fetcher, true, userId);
@@ -119,5 +120,42 @@ test.each([401, 403])("an inventory %s cannot be masked by the offline snapshot"
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
     expect(mounted.getData().items).toEqual([]);
     expect(mounted.getData().sectionErrors.inventory).not.toContain("离线模式");
+  } finally { mounted.cleanup(); }
+});
+
+test("reconnecting within the fresh window rechecks stock consumed on another device", async () => {
+  resetApiCacheForTests();
+  let version = 1;
+  const fetcher = async () => new Response(JSON.stringify([{ id: 1, food_name: "番茄", version }]), { status: 200 });
+  registerApiFetchScope(fetcher, 1404);
+  const mounted = await mountInventory(fetcher, 1404, 30_000);
+  try {
+    await act(async () => { await mounted.getData().refresh(); await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(mounted.getData().items[0]?.version).toBe(1);
+    onlineManager.setOnline(false);
+    version = 2;
+    await act(async () => { onlineManager.setOnline(true); await new Promise(resolve => setTimeout(resolve, 10)); });
+    expect(mounted.getData().items[0]?.version).toBe(2);
+  } finally {
+    onlineManager.setOnline(true);
+    mounted.cleanup();
+  }
+});
+
+test("initial catalog failure is distinct from a successful empty result and can be retried", async () => {
+  const catalog = jest.mocked(recipesApi.listPage);
+  catalog.mockRejectedValueOnce(new Error("catalog offline"));
+  const mounted = await mountInventory(async () => new Response("[]", { status: 200 }), 1405);
+  try {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(mounted.getData().recipesUnavailable).toBe(true);
+    expect(mounted.getData().recipes).toEqual([]);
+    await act(async () => {
+      await mounted.getData().retryRecipes();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    expect(mounted.getData().recipesUnavailable).toBe(false);
+    expect(mounted.getData().recipes).toEqual([]);
+    expect(mounted.getData().sectionErrors.recipes).toBeUndefined();
   } finally { mounted.cleanup(); }
 });

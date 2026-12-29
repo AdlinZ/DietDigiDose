@@ -89,7 +89,7 @@ export async function verifyHouseholdEating(service: HouseholdsService,household
   await assert.rejects(() => service.eatMeal(users[2]!,householdId,mealId,selections[2]!.input),/成员身份/);
 }
 
-export async function verifyHouseholdCorrections(service: HouseholdsService,diet: Pick<import("../src/modules/dietRecords/repository.js").DietRecordsRepository,"remove" | "list">,householdId: number,owner: number,member: number,inviteCode: string) {
+export async function verifyHouseholdCorrections(service: HouseholdsService,diet: Pick<import("../src/modules/dietRecords/repository.js").DietRecordsRepository,"remove" | "list" | "correctPortion">,householdId: number,owner: number,member: number,inviteCode: string) {
   const stock = await service.createInventory(owner,householdId,{ food_name: "更正原料",quantity: "6个",expiration_date: "2099-01-01" });
   const membershipId = (await service.diningPreferences(owner,householdId)).membershipId;
   const otherMembership = (await service.diningPreferences(member,householdId)).membershipId;
@@ -98,6 +98,14 @@ export async function verifyHouseholdCorrections(service: HouseholdsService,diet
   const first = await service.eatMeal(owner,householdId,String(meal.id),input);
   const id = Number(first.dietRecordId);
   assert.equal((await diet.list(owner)).find(record => Number(record.id) === id)?.household_meal_id,meal.id);
+  const correction = { servings: 0.5, expected_servings: 1 };
+  assert.equal(await diet.correctPortion(member,id,correction),null);
+  assert.equal((await diet.correctPortion(owner,id,correction))?.amount,"0.5份");
+  assert.equal((await diet.correctPortion(owner,id,correction))?.amount,"0.5份");
+  const corrected = (await service.meals(owner,householdId)).find(item => item.id === meal.id);
+  assert.equal(corrected?.remainingServings,1.5);
+  assert.equal(corrected?.version,3);
+  await assert.rejects(() => diet.correctPortion(owner,id,{servings:0.25,expected_servings:1}),/刷新/);
   await assert.rejects(() => diet.remove(owner,id),/选择/);
   assert.equal(await diet.remove(member,id,"delete_intake"),false);
   assert.deepEqual(await Promise.all([diet.remove(owner,id,"undo_eating"),diet.remove(owner,id,"undo_eating")]),[true,true]);
@@ -105,8 +113,8 @@ export async function verifyHouseholdCorrections(service: HouseholdsService,diet
   await assert.rejects(() => diet.remove(owner,id,"delete_intake"),/另一种/);
   assert.equal((await service.eatMeal(owner,householdId,String(meal.id),input)).repeated,true);
   assert.equal((await diet.list(owner)).some(record => Number(record.id) === id),false);
-  const second = await service.eatMeal(owner,householdId,String(meal.id),{ ...input,idempotencyKey: "78888888-8888-4888-8888-888888888812",version: 3 });
-  const third = await service.eatMeal(member,householdId,String(meal.id),{ ...input,membershipId: otherMembership,idempotencyKey: "78888888-8888-4888-8888-888888888813",version: 4 });
+  const second = await service.eatMeal(owner,householdId,String(meal.id),{ ...input,idempotencyKey: "78888888-8888-4888-8888-888888888812",version: 4 });
+  const third = await service.eatMeal(member,householdId,String(meal.id),{ ...input,membershipId: otherMembership,idempotencyKey: "78888888-8888-4888-8888-888888888813",version: 5 });
   await assert.rejects(() => diet.remove(owner,Number(second.dietRecordId),"undo_eating"),/已有变化/);
   await diet.remove(owner,Number(second.dietRecordId),"delete_intake");
   await service.leave(member,householdId);
@@ -118,7 +126,7 @@ export async function verifyHouseholdCorrections(service: HouseholdsService,diet
   await service.join(member,inviteCode);
 }
 
-export async function verifyHouseholdReservations(service: HouseholdsService,diet: Pick<import("../src/modules/dietRecords/repository.js").DietRecordsRepository,"remove">,householdId: number,owner: number,member: number,inviteCode: string) {
+export async function verifyHouseholdReservations(service: HouseholdsService,diet: Pick<import("../src/modules/dietRecords/repository.js").DietRecordsRepository,"remove" | "correctPortion">,householdId: number,owner: number,member: number,inviteCode: string) {
   const stock = await service.createInventory(owner,householdId,{ food_name: "预留原料",quantity: "6个",expiration_date: "2099-01-01" });
   const own = (await service.diningPreferences(owner,householdId)).membershipId;
   const other = (await service.diningPreferences(member,householdId)).membershipId;
@@ -132,16 +140,23 @@ export async function verifyHouseholdReservations(service: HouseholdsService,die
   const input = { idempotencyKey: "78888888-8888-4888-8888-888888888821",membershipId: own,version: 3,servings: 0.5,recordedDate: "2026-09-12",recordedTime: null,mealType: "lunch" as const };
   const eaten = await service.eatMeal(owner,householdId,mealId,input);
   assert.equal((await service.meals(owner,householdId)).find(item => item.id === mealId)?.myReservedServings,1.5);
-  await diet.remove(owner,Number(eaten.dietRecordId),"undo_eating");
+  const id=Number(eaten.dietRecordId);
+  await assert.rejects(() => diet.correctPortion(owner,id,{servings:2.5,expected_servings:0.5}),/其他成员预留/);
+  await diet.correctPortion(owner,id,{servings:0.75,expected_servings:0.5});
+  const corrected=(await service.meals(owner,householdId)).find(item => item.id === mealId);
+  assert.equal(corrected?.myReservedServings,1.25);
+  assert.equal(corrected?.reservedServings,2.25);
+  assert.equal(corrected?.remainingServings,2.25);
+  await diet.remove(owner,id,"undo_eating");
   assert.equal((await service.meals(owner,householdId)).find(item => item.id === mealId)?.myReservedServings,2);
-  const race = await Promise.allSettled([1,2].map(() => service.reserveMeal(owner,householdId,mealId,{ membershipId: own,version: 5,servings: 2 })));
+  const race = await Promise.allSettled([1,2].map(() => service.reserveMeal(owner,householdId,mealId,{ membershipId: own,version: 6,servings: 2 })));
   assert.equal(race.filter(item => item.status === "fulfilled").length,1);
-  await service.reserveMeal(owner,householdId,mealId,{ membershipId: own,version: 6,servings: 0 });
-  await service.eatMeal(owner,householdId,mealId,{ ...input,idempotencyKey: "78888888-8888-4888-8888-888888888822",version: 7,servings: 2 });
-  await assert.rejects(() => service.eatMeal(owner,householdId,mealId,{ ...input,idempotencyKey: "78888888-8888-4888-8888-888888888823",version: 8 }),/其他成员预留/);
+  await service.reserveMeal(owner,householdId,mealId,{ membershipId: own,version: 7,servings: 0 });
+  await service.eatMeal(owner,householdId,mealId,{ ...input,idempotencyKey: "78888888-8888-4888-8888-888888888822",version: 8,servings: 2 });
+  await assert.rejects(() => service.eatMeal(owner,householdId,mealId,{ ...input,idempotencyKey: "78888888-8888-4888-8888-888888888823",version: 9 }),/其他成员预留/);
   await service.leave(member,householdId);
   assert.equal((await service.meals(owner,householdId)).find(item => item.id === mealId)?.availableServings,1);
-  await assert.rejects(() => service.reserveMeal(member,householdId,mealId,{ membershipId: other,version: 8,servings: 1 }),/成员身份/);
+  await assert.rejects(() => service.reserveMeal(member,householdId,mealId,{ membershipId: other,version: 9,servings: 1 }),/成员身份/);
   await service.join(member,inviteCode);
   assert.equal((await service.meals(member,householdId)).find(item => item.id === mealId)?.myReservedServings,0);
   assert.equal((await service.inventory(owner,householdId)).find(item => item.id === stock.id)?.quantity,"3个");

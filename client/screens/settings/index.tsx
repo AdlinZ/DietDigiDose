@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { useIsFocused } from "@react-navigation/native";
 import {
   View,
@@ -55,16 +55,43 @@ const settingTitleClass = "text-sm font-bold text-ink";
 const settingIconRowClass = "flex-row items-center gap-3.5";
 const settingLinkClass = "p-4 flex-row items-center justify-between border-b border-background-secondary active:bg-canvas/60 transition-colors";
 const settingHintClass = "text-[11px] text-copy-muted mt-0.5";
-const sectionTitleClass = "text-xs font-bold text-copy-muted uppercase tracking-wider mb-2.5 px-1";
-const sectionCardClass = "bg-surface rounded-3xl border border-line overflow-hidden shadow-xs";
+const sectionCardClass = "bg-surface rounded-2xl border border-line overflow-hidden";
 const brandIconClass = "w-9 h-9 rounded-2xl bg-brand/10 items-center justify-center";
 const reminderLabelRowClass = "flex-row items-center gap-3.5 flex-1 pr-2";
 const reminderHintClass = "text-[11px] text-copy-muted mt-0.5 leading-4";
 const calorieStepClass = "w-touch h-touch rounded-xl bg-surface border border-line items-center justify-center";
 const cancelButtonClass = "flex-1 bg-background-secondary py-3.5 rounded-2xl items-center border border-line";
-const sectionHeadingClass = "mb-2.5 px-1 text-xs font-bold uppercase tracking-wider text-copy-muted";
 const lastSettingLinkClass = "p-4 flex-row items-center justify-between active:bg-canvas/60 transition-colors";
 const reminderSettingRowClass = "p-4 flex-row items-center justify-between border-b border-background-secondary";
+
+type SettingsSection = "account" | "appearance" | "diet" | "voice" | "notifications" | "data";
+
+function SettingsGroup({ title, detail, icon, expanded, onToggle, children }: {
+  title: string; detail: string; icon: ComponentProps<typeof FontAwesome6>["name"];
+  expanded: boolean; onToggle: () => void; children: ReactNode;
+}) {
+  return (
+    <View className="border-b border-line">
+      <TouchableOpacity accessibilityRole="button" accessibilityLabel={title}
+        accessibilityState={{ expanded }} onPress={onToggle}
+        className="min-h-touch flex-row items-center gap-3 py-3.5 active:opacity-70">
+        <View className="h-9 w-9 items-center justify-center rounded-xl bg-brand-soft">
+          <FontAwesome6 name={icon} size={16} colorClassName="accent-brand" />
+        </View>
+        <View className="min-w-0 flex-1 gap-0.5">
+          <Text className="text-base font-semibold text-ink">{title}</Text>
+          <Text className="text-xs leading-4 text-copy-muted">{detail}</Text>
+        </View>
+        <FontAwesome6 name={expanded ? "chevron-up" : "chevron-right"} size={12} colorClassName="accent-copy-muted" />
+      </TouchableOpacity>
+      <View testID={title + "-details"} accessibilityElementsHidden={!expanded}
+        importantForAccessibility={expanded ? "auto" : "no-hide-descendants"}
+        style={{ display: expanded ? "flex" : "none" }} className="gap-3 pb-4">
+        {children}
+      </View>
+    </View>
+  );
+}
 
 export default function SettingsScreen() {
   const router = useSafeRouter();
@@ -73,6 +100,8 @@ export default function SettingsScreen() {
   const authFetch = useAuthFetch();
   const { preference: themePreference, setPreference: setThemePreference } = useThemePreference();
   const colors = useAppThemeColors();
+  const [section, setSection] = useState<SettingsSection | null>(null);
+  const toggle = (key: SettingsSection) => setSection(current => current === key ? null : key);
 
   const lifecycle = useRef(0);
   const exitDestination = useRef({ mounted: true, focused, userId: user?.id });
@@ -488,19 +517,36 @@ export default function SettingsScreen() {
         </TouchableOpacity>
         <View className="items-center">
           <Text className="text-lg font-black text-ink">设置与偏好</Text>
-          <Text className="text-[10px] text-copy-muted mt-0.5">个性化配置与应用管理</Text>
         </View>
         <View className="w-10" />
       </View>
 
       <ScrollView
         showsVerticalScrollIndicator={false}
-        contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 16, paddingBottom: 100 }}
+        contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 4, paddingBottom: 40 }}
       >
-        <View className="mb-6">
-          <Text className={sectionHeadingClass}>
-            外观
-          </Text>
+        <SettingsGroup title="账号与安全" detail="登录密码、绑定手机、退出和注销" icon="shield-halved" expanded={section === "account"} onToggle={() => toggle("account")}>
+        <TouchableOpacity accessibilityRole="button" onPress={() => router.push("/password")} className="rounded-2xl border border-line bg-surface p-4"><Text className="font-bold text-ink">{user?.hasPassword === false ? "设置登录密码" : "修改密码"}</Text><Text className="text-sm text-copy-muted">{user?.hasPassword === false ? "可选：通过手机验证设置备用登录方式" : "验证身份后修改，完成后重新登录"}</Text></TouchableOpacity>
+        {user && <PhoneBindingSettings key={`${user.id}:${sessionGeneration}`} />}
+        {isAuthenticated && (
+          <View className="gap-3 mt-2">
+            <TouchableOpacity
+              onPress={() => setLogoutModalOpen(true)}
+              className="bg-surface border border-critical/30 py-4 rounded-3xl items-center flex-row justify-center gap-2 shadow-xs active:bg-danger-soft active:scale-[0.99] transition-all"
+            >
+              <FontAwesome6 name="arrow-right-from-bracket" size={15} colorClassName="accent-critical" />
+              <Text className="text-sm font-bold text-critical">退出当前账号登录</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => setDeleteModalOpen(true)}
+              className="py-2.5 items-center active:opacity-75"
+            >
+              <Text className="text-xs font-bold text-critical underline">永久删除账号与所有数据</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+        </SettingsGroup>
+        <SettingsGroup title="外观" detail="跟随系统、浅色、深色" icon="circle-half-stroke" expanded={section === "appearance"} onToggle={() => toggle("appearance")}>
           <View className="rounded-3xl border border-line bg-surface p-2 shadow-xs">
             <View className="flex-row gap-2">
               {([
@@ -537,12 +583,42 @@ export default function SettingsScreen() {
               跟随系统会在设备外观变化时自动切换，重启应用后仍会保留你的选择。
             </Text>
           </View>
-        </View>
-
-        <View className="mb-6">
-          <Text className={sectionHeadingClass}>
-            做饭语音
-          </Text>
+        </SettingsGroup>
+        <SettingsGroup title="饮食目标" detail="每日热量与健康档案" icon="fire" expanded={section === "diet"} onToggle={() => toggle("diet")}>
+          <View className={sectionCardClass}>
+            <TouchableOpacity
+              accessibilityLabel="编辑每日热量目标"
+              disabled={loadingCalorie || !isAuthenticated}
+              onPress={() => void openCalorieTarget()}
+              className={lastSettingLinkClass}
+            >
+              <View className={settingIconRowClass}>
+                <View className="w-9 h-9 rounded-2xl bg-highlight/20 items-center justify-center">
+                  <FontAwesome6 name="fire" size={15} colorClassName="accent-warm" />
+                </View>
+                <View>
+                  <Text className={settingTitleClass}>每日目标摄入热量</Text>
+                  <Text className={settingHintClass}>定制专属每日卡路里控制线</Text>
+                </View>
+              </View>
+              <View className="flex-row items-center gap-2">
+                <View className="bg-brand/10 px-2.5 py-1 rounded-full flex-row items-center gap-1">
+                  <FontAwesome6 name="bolt" size={10} colorClassName="accent-brand" />
+                  <Text className="text-xs font-extrabold text-brand">
+                    {loadingCalorie ? "读取中" : user?.daily_calories_target === undefined ? "联网后查看" : user.daily_calories_target == null ? "未设置" : `${user.daily_calories_target} kcal`}
+                  </Text>
+                </View>
+                <FontAwesome6 name="chevron-right" size={12} colorClassName="accent-copy-muted" />
+              </View>
+            </TouchableOpacity>
+          </View>
+          <TouchableOpacity accessibilityRole="button" onPress={() => router.push("/profile-settings")}
+            className="flex-row items-center justify-between rounded-2xl border border-line bg-surface p-4">
+            <View className="flex-1"><Text className={settingTitleClass}>健康档案与偏好</Text><Text className={settingHintClass}>饮食限制、做饭习惯、推荐偏好</Text></View>
+            <FontAwesome6 name="chevron-right" size={12} colorClassName="accent-copy-muted" />
+          </TouchableOpacity>
+        </SettingsGroup>
+        <SettingsGroup title="做饭语音" detail="语音来源、个人音色与试听" icon="wave-square" expanded={section === "voice"} onToggle={() => toggle("voice")}>
           <View className="overflow-hidden rounded-3xl border border-line bg-surface shadow-xs">
             <View className="border-b border-background-secondary p-4">
               <View className="flex-row items-center justify-between gap-3">
@@ -703,74 +779,12 @@ export default function SettingsScreen() {
               )}
             </View>
           </View>
-        </View>
-
-        <TouchableOpacity accessibilityRole="button" onPress={() => router.push("/password")} className="mb-4 rounded-2xl border border-line bg-surface p-4"><Text className="font-bold text-ink">{user?.hasPassword === false ? "设置登录密码" : "修改密码"}</Text><Text className="text-sm text-copy-muted">{user?.hasPassword === false ? "可选：通过手机验证设置备用登录方式" : "验证身份后修改，完成后重新登录"}</Text></TouchableOpacity>
-        {user && <PhoneBindingSettings key={`${user.id}:${sessionGeneration}`} />}
-        {/* Section 1: 账号与目标 */}
-        <View className="mb-6">
-          <Text className={sectionTitleClass}>
-            账号与目标设置
-          </Text>
-          <View className={sectionCardClass}>
-            <TouchableOpacity
-              onPress={() => router.push("/profile-edit")}
-              className={settingLinkClass}
-            >
-              <View className={settingIconRowClass}>
-                <View className={brandIconClass}>
-                  <FontAwesome6 name="user-gear" size={15} colorClassName="accent-brand" />
-                </View>
-                <View>
-                  <Text className={settingTitleClass}>修改个人资料</Text>
-                  <Text className={settingHintClass}>修改用户名、头像与联系方式</Text>
-                </View>
-              </View>
-              <View className="flex-row items-center gap-2">
-                <Text className="text-xs font-semibold text-copy-muted bg-background-secondary px-2.5 py-1 rounded-full">
-                  {user?.username || "未登录"}
-                </Text>
-                <FontAwesome6 name="chevron-right" size={12} colorClassName="accent-copy-muted" />
-              </View>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              accessibilityLabel="编辑每日热量目标"
-              disabled={loadingCalorie || !isAuthenticated}
-              onPress={() => void openCalorieTarget()}
-              className={lastSettingLinkClass}
-            >
-              <View className={settingIconRowClass}>
-                <View className="w-9 h-9 rounded-2xl bg-highlight/20 items-center justify-center">
-                  <FontAwesome6 name="fire" size={15} colorClassName="accent-warm" />
-                </View>
-                <View>
-                  <Text className={settingTitleClass}>每日目标摄入热量</Text>
-                  <Text className={settingHintClass}>定制专属每日卡路里控制线</Text>
-                </View>
-              </View>
-              <View className="flex-row items-center gap-2">
-                <View className="bg-brand/10 px-2.5 py-1 rounded-full flex-row items-center gap-1">
-                  <FontAwesome6 name="bolt" size={10} colorClassName="accent-brand" />
-                  <Text className="text-xs font-extrabold text-brand">
-                    {loadingCalorie ? "读取中" : user?.daily_calories_target === undefined ? "联网后查看" : user.daily_calories_target == null ? "未设置" : `${user.daily_calories_target} kcal`}
-                  </Text>
-                </View>
-                <FontAwesome6 name="chevron-right" size={12} colorClassName="accent-copy-muted" />
-              </View>
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        <TouchableOpacity onPress={() => router.push("/intervention-settings")} className="mb-4 rounded-2xl border border-line bg-surface p-4">
+        </SettingsGroup>
+        <SettingsGroup title="通知与提醒" detail="临期、三餐、饮水及主动提醒" icon="bell" expanded={section === "notifications"} onToggle={() => toggle("notifications")}>
+        <TouchableOpacity onPress={() => router.push("/intervention-settings")} className="rounded-2xl border border-line bg-surface p-4">
           <Text className="font-bold text-ink">主动食物提醒偏好</Text>
           <Text className="mt-1 text-xs text-copy-muted">管理临期抢救、晚餐窗口及打扰额度</Text>
         </TouchableOpacity>
-        {/* Section 2: 智能预警与推送 */}
-        <View className="mb-6">
-          <Text className={sectionTitleClass}>
-            智能预警与提醒
-          </Text>
           <View className={sectionCardClass}>
             <View className={reminderSettingRowClass}>
               <View className={reminderLabelRowClass}>
@@ -898,13 +912,8 @@ export default function SettingsScreen() {
               </TouchableOpacity>
             </View>
           </View>
-        </View>
-
-        {/* Section 3: 存储与通用偏好 */}
-        <View className="mb-6">
-          <Text className={sectionTitleClass}>
-            通用与数据管理
-          </Text>
+        </SettingsGroup>
+        <SettingsGroup title="隐私与数据" detail="缓存、AI 数据、隐私政策与服务协议" icon="database" expanded={section === "data"} onToggle={() => toggle("data")}>
           <View className={sectionCardClass}>
             <TouchableOpacity
               onPress={() => void handleClearCache()}
@@ -983,42 +992,15 @@ export default function SettingsScreen() {
               <FontAwesome6 name="chevron-right" size={12} colorClassName="accent-copy-muted" />
             </TouchableOpacity>
 
-            <TouchableOpacity
-              onPress={() => router.push("/about")}
-              className={lastSettingLinkClass}
-            >
-              <View className={settingIconRowClass}>
-                <View className={brandIconClass}>
-                  <FontAwesome6 name="circle-info" size={15} colorClassName="accent-brand" />
-                </View>
-                <View>
-                  <Text className={settingTitleClass}>关于食光烙记</Text>
-                  <Text className={settingHintClass}>版本 {APP_RELEASE_LABEL}</Text>
-                </View>
-              </View>
-              <FontAwesome6 name="chevron-right" size={12} colorClassName="accent-copy-muted" />
-            </TouchableOpacity>
-          </View>
-        </View>
 
-        {/* Section 4: 退出登录 */}
-        {isAuthenticated && (
-          <View className="gap-3 mt-2">
-            <TouchableOpacity
-              onPress={() => setLogoutModalOpen(true)}
-              className="bg-surface border border-critical/30 py-4 rounded-3xl items-center flex-row justify-center gap-2 shadow-xs active:bg-danger-soft active:scale-[0.99] transition-all"
-            >
-              <FontAwesome6 name="arrow-right-from-bracket" size={15} colorClassName="accent-critical" />
-              <Text className="text-sm font-bold text-critical">退出当前账号登录</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={() => setDeleteModalOpen(true)}
-              className="py-2.5 items-center active:opacity-75"
-            >
-              <Text className="text-xs font-bold text-critical underline">永久删除账号与所有数据</Text>
-            </TouchableOpacity>
           </View>
-        )}
+        </SettingsGroup>
+        <TouchableOpacity accessibilityRole="button" accessibilityLabel="关于食光烙记" onPress={() => router.push("/about")}
+          className="min-h-touch flex-row items-center gap-3 py-3.5">
+          <View className="h-9 w-9 items-center justify-center rounded-xl bg-brand-soft"><FontAwesome6 name="circle-info" size={16} colorClassName="accent-brand" /></View>
+          <View className="flex-1 gap-0.5"><Text className="text-base font-semibold text-ink">关于食光烙记</Text><Text className="text-xs text-copy-muted">版本 {APP_RELEASE_LABEL}</Text></View>
+          <FontAwesome6 name="chevron-right" size={12} colorClassName="accent-copy-muted" />
+        </TouchableOpacity>
       </ScrollView>
 
       {/* 修改目标热量 Modal */}

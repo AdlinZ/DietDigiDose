@@ -17,15 +17,24 @@ test("PostgreSQL queue cancellation restores meals atomically", { skip: !process
         prepared_ingredients_json jsonb, shopping_list_synced_at timestamptz, completed_at timestamptz);
       CREATE TABLE meal_plan_items(id text PRIMARY KEY, user_id integer, queue_item_id text, status text,
         version integer, deleted_at timestamptz, updated_at timestamptz);
-      CREATE TABLE recipes(id integer, title text, image_url text, cook_time integer, calories integer,
-        difficulty text, ingredients_json jsonb, deleted_at timestamptz, status text);
+      CREATE TABLE recipes(id integer PRIMARY KEY, title text NOT NULL, image_url text, cook_time integer, calories integer,
+        difficulty text, ingredients_json jsonb, deleted_at timestamptz,
+        author_user_id integer, source text DEFAULT 'official', status text DEFAULT 'approved');
+      INSERT INTO recipes(id,title,author_user_id,source,status) VALUES(7,'Private soup',1,'private_import','private');
     `);
     const [a, b, done, other] = Array.from({ length: 4 }, () => randomUUID());
     for (const [id, user, status] of [[a, 1, "waiting"], [b, 1, "cooking"], [done, 1, "completed"], [other, 2, "waiting"]]) {
       await pool.query("INSERT INTO cooking_queue_items(id,user_id,status,version) VALUES($1,$2,$3,1)", [id, user, status]);
       await pool.query("INSERT INTO meal_plan_items(id,user_id,queue_item_id,status,version) VALUES($1,$2,$1,$3,2)", [id, user, status === "completed" ? "completed" : "queued"]);
     }
+    // Simulate a stale reference in another account: the join must not expose the private recipe.
+    await pool.query("UPDATE cooking_queue_items SET recipe_id=7 WHERE id=ANY($1::text[])", [[b, other]]);
     const repository = new PostgresCookingQueueRepository(pool);
+    assert.equal((await repository.findApprovedRecipe(7, 1))?.title, "Private soup");
+    assert.equal(await repository.findApprovedRecipe(7, 2), null);
+    assert.equal(await repository.findApprovedRecipe(7), null);
+    assert.equal((await repository.findOwned(b, 1))?.current_title, "Private soup");
+    assert.equal((await repository.findOwned(other, 2))?.current_title, null);
     const meal = async (id: string) => (await pool.query("SELECT status,queue_item_id,version FROM meal_plan_items WHERE id=$1", [id])).rows[0];
     assert.equal(await repository.cancel(a, 2), false);
     assert.equal(await repository.cancel(a, 1), true);
@@ -33,7 +42,10 @@ test("PostgreSQL queue cancellation restores meals atomically", { skip: !process
     const patch = { status: "cancelled" as const, mealType: null, plannedAt: null, preparedIngredients: [], shoppingListSyncedAt: null, completedAt: null };
     assert.equal(await repository.update(b, 1, 99, patch), null);
     assert.equal((await meal(b)).status, "queued");
-    assert.equal((await repository.update(b, 1, 1, patch))?.status, "cancelled");
+    const cancelled = await repository.update(b, 1, 1, patch);
+    assert.equal(cancelled?.status, "cancelled");
+    assert.equal(cancelled?.current_title, "Private soup");
+    assert.deepEqual(await meal(other), { status: "queued", queue_item_id: other, version: 2 });
     assert.deepEqual(await meal(b), { status: "planned", queue_item_id: null, version: 3 });
 
     await pool.query("UPDATE cooking_queue_items SET status='waiting' WHERE id=ANY($1::text[])", [[a, b]]);

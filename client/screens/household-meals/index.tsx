@@ -111,7 +111,7 @@ function MealsAccount({ userId,householdId }: { userId?: number; householdId: nu
         {pending || pendingProblem ? <View className="gap-3 rounded-xl bg-surface p-4">
           <Text className="text-ink">有一笔食用尚待确认，先重试原提交。</Text>
           {pending ? <TouchableOpacity accessibilityRole="button" disabled={busy} onPress={() => void submit(pending)}><Text className="font-bold text-brand">重试原提交</Text></TouchableOpacity> : null}
-          <TouchableOpacity accessibilityRole="button" onPress={() => router.push("/diet-record")}><Text className="text-brand">查看我的摄入记录</Text></TouchableOpacity>
+          <TouchableOpacity accessibilityRole="button" onPress={() => router.push("/recipes", { section: "records" })}><Text className="text-brand">查看我的摄入记录</Text></TouchableOpacity>
           <TouchableOpacity accessibilityRole="button" disabled={busy} onPress={() => void clear()}><Text className="text-copy-muted">已核对摄入记录，清除待确认项</Text></TouchableOpacity>
         </View> : null}
         {!busy && membershipId && meals.length === 0 ? <Text className="text-copy-muted">暂无家庭制作批次。</Text> : null}

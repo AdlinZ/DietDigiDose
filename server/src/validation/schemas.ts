@@ -1,3 +1,4 @@
+import { taskPolicySchema } from "../modules/aiRuntime/taskPolicy.js";
 import { runtimePolicySchema } from "../modules/aiRuntime/policy.js";
 import { recipeMinutesSchema } from "../utils/recipeMinutes.js";
 import { accountPasswordSchema, kitchenwareAttributesSchema } from "@dietdigidose/contracts";
@@ -128,9 +129,19 @@ export const dietRecordCreateSchema = z.object({
   image_url: optionalImage,
 }).strict();
 
+const correctableServings = z.number().positive().max(1000).refine(value =>
+  Math.round(value * 1_000_000) > 0 && Math.abs(value * 1_000_000 - Math.round(value * 1_000_000)) < 0.00001, "食用份量最多保留 6 位小数");
+export const dietPortionCorrectionSchema = z.object({
+  servings: correctableServings, expected_servings: correctableServings,
+}).strict();
+
+export const dietRecordUpdateSchema = dietRecordCreateSchema.omit({ idempotency_key: true })
+  .extend({ recorded_at: isoDate });
+
 export const cookingCompletionSchema = z.object({
   idempotency_key: z.string().trim().min(16, "幂等键格式无效").max(200, "幂等键过长"),
   recipe_id: z.number().int().positive().nullable().optional(),
+  recommendation_start_event_id: z.string().uuid().optional(),
   inventory_item_ids: z.array(z.number().int().positive()).max(100).default([]),
   inventory_consumptions: z.array(inventoryConsumptionItemSchema).max(100).default([]),
   diet_record: dietRecordCreateSchema.optional(),
@@ -244,6 +255,7 @@ const communityImage = z.string().trim().max(2048, "图片 URL 过长").refine(
   "图片必须来自受控对象存储",
 );
 export const communityPostSchema = z.object({
+  idempotency_key: z.string().uuid().optional(),
   content: z.string().trim().max(5000, "动态内容不能超过 5000 个字符").default(""),
   image_url: communityImage.nullable().optional(),
   image_urls: z.array(communityImage).max(9, "最多上传 9 张图片").optional(),
@@ -699,6 +711,7 @@ const optionalUrlSchema = z.string().trim().max(2000).optional().refine(
 export const adminAIConfigSchema = z.object({
   draftRevision: z.number().int().nonnegative(),
   runtimePolicy: runtimePolicySchema.optional(),
+  taskPolicy: taskPolicySchema.optional(),
   apiKey: z.string().trim().max(1000).optional(),
   baseUrl: optionalUrlSchema,
   model: z.string().trim().max(200).optional(),
@@ -719,6 +732,7 @@ export const adminAIConfigSchema = z.object({
   asrApiKey: z.string().trim().max(1000).optional(),
   asrBaseUrl: optionalUrlSchema,
 
+  draftPrompt: z.string().trim().max(2000).optional(),
   systemPrompt: z.string().trim().max(12_000, "人设提示词不能超过 12000 个字符").refine(value => !value || value.length >= 20, "人设提示词至少需要 20 个字符，或留空恢复默认").optional(),
 }).strict().refine((value) => Object.keys(value).length > 0, "至少提供一个需要更新的字段");
 export const adminAIConfigTestSchema = z.object({

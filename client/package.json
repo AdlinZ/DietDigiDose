@@ -6,7 +6,7 @@
   "scripts": {
     "check-deps": "npx depcheck",
     "lint": "tsc --noEmit && eslint ./ -f ./scripts/formatter.mjs --quiet",
-    "build": "expo export --platform web",
+    "build": "node scripts/export-web.cjs",
     "start": "node --dns-result-order=ipv4first ./node_modules/expo/bin/cli start --web --clear --port 8080",
     "test": "jest --runInBand",
     "test:coverage": "jest --runInBand --coverage --coverageReporters=text-summary",
@@ -101,7 +101,7 @@
     "@types/jest": "^29.5.12",
     "@types/react": "~19.1.0",
     "@types/react-test-renderer": "19.1.0",
-    "axios": "^1.20.0",
+    "axios": "^1.22.0",
     "babel-plugin-module-resolver": "^5.0.2",
     "babel-preset-expo": "^54.0.9",
     "chalk": "^4.1.2",

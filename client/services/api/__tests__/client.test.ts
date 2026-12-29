@@ -1,6 +1,7 @@
 jest.mock("@react-native-async-storage/async-storage", () =>
   require("@react-native-async-storage/async-storage/jest/async-storage-mock"));
 
+import { dietApi } from "../diet";
 import { ApiError, ApiTransportError, requestJson, type ApiFetch } from "../client";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { z } from "zod";
@@ -250,6 +251,47 @@ describe("API client", () => {
     version = 2;
     await expect(requestJson(apiFetch, "/api/v1/inventory", { cache })).resolves.toEqual({ version: 2 });
     expect(apiFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["/api/v1/cooking-queue", "/api/v1/cooking-queue/task", "PATCH"],
+    ["/api/v1/inventory", "/api/v1/diet-records/cooking-completions", "POST"],
+    ["/api/v1/diet-records/prepared-meals", "/api/v1/diet-records/prepared-meals/meal/events", "POST"],
+  ])("a conflict at a second device invalidates the stale %s snapshot", async (read, write, method) => {
+    let version = 1;
+    const apiFetch: ApiFetch = async (_, options) => options?.method === method
+      ? jsonResponse({ error: "另一端已更新" }, 409) : jsonResponse({ version });
+    registerApiFetchScope(apiFetch, 306);
+    await expect(requestJson(apiFetch, read)).resolves.toEqual({ version });
+    version++;
+    await expect(requestJson(apiFetch, write, { method, body: "{}" })).rejects.toMatchObject({ status: 409 });
+    await expect(requestJson(apiFetch, read)).resolves.toEqual({ version });
+  });
+
+  it("a journal refresh updates later day visits without evicting another account", async () => {
+    let version = 1;
+    const apiFetch: ApiFetch = jest.fn(async () => jsonResponse([{ version }]));
+    const other: ApiFetch = jest.fn(async () => jsonResponse([{ version }]));
+    registerApiFetchScope(apiFetch, 306);
+    registerApiFetchScope(other, 307);
+    const today = "2026-12-16";
+    await Promise.all([dietApi.list(apiFetch, today), dietApi.list(other, today)]);
+    version++;
+    dietApi.invalidateLists(apiFetch);
+    await Promise.all([dietApi.list(apiFetch, today), dietApi.list(apiFetch, today)]);
+    await expect(dietApi.list(apiFetch, today)).resolves.toEqual([{ version: 2 }]);
+    await expect(dietApi.list(other, today)).resolves.toEqual([{ version: 1 }]);
+    expect(apiFetch).toHaveBeenCalledTimes(2);
+    expect(other).toHaveBeenCalledTimes(1);
+  });
+
+  it("a prepared meal refresh reads a later version without a local write", async () => {
+    let version = 1;
+    const apiFetch: ApiFetch = async () => jsonResponse([{ version }]);
+    registerApiFetchScope(apiFetch, 306);
+    await expect(dietApi.preparedMeals(apiFetch)).resolves.toEqual([{ version }]);
+    version++;
+    await expect(dietApi.preparedMeals(apiFetch, { cache: "no-store" })).resolves.toEqual([{ version }]);
   });
 
   it("coalesces concurrent identical mutations", async () => {

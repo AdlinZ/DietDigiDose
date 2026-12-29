@@ -14,7 +14,7 @@ export const recipesApi = {
     scopeContract: string;
     household: { supported: boolean; count: number };
   }>(apiFetch, "/api/v1/recipes/library-summary"),
-  detail: (id: number) => requestJson<Recipe>(publicFetch, `/api/v1/recipes/${id}`),
+  detail: (id: number, apiFetch: ApiFetch = publicFetch) => requestJson<Recipe>(apiFetch, `/api/v1/recipes/${id}`),
   prefetchPage: (query = "") => requestJson<{ items: Recipe[]; total?: number; nextCursor: string | null }>(publicFetch, `/api/v1/recipes${query}`).then(() => undefined),
   prefetchDetail: (id: number) => requestJson<Recipe>(publicFetch, `/api/v1/recipes/${id}`).then((recipe) => {
     if (recipe.image_url) void Image.prefetch(recipe.image_url, { cachePolicy: "memory-disk" });

@@ -23,6 +23,8 @@ export type IntakeDraft = z.infer<typeof intakeDraftSchema>;
 
 export function quantityFields(value: string) {
   const quantity = value.trim();
+  const jin = quantity.match(/^(\d+(?:\.\d+)?)\s*斤$/);
+  if (jin && Number(jin[1]) > 0 && Number.isFinite(Number(jin[1]) * 500)) return {quantity, quantity_value: Number(jin[1]) * 500, quantity_unit: "g" as const};
   // Approximate phrases must remain unknown to stock arithmetic.
   const parsed = /^\d+(?:\.\d+)?\s*(?:kg|千克|公斤|ml|毫升|[gl克升个枚只片份袋盒瓶罐])$/i.test(quantity) ? parseStructuredQuantity(quantity) : null;
   return { quantity: quantity || "数量未知", quantity_value: parsed?.amount ?? null, quantity_unit: parsed?.unit ?? null };
@@ -81,6 +83,6 @@ export function buildRecognitionIntake(foods: DetectedFood[], batchKey: string, 
   return inventoryBulkIntakeSchema.parse({ idempotency_key: batchKey, source: jobId ? "image" : source, source_reference: jobId,
     items: selected.map(item => ({ food_name: item.foodName, category: inferIngredientDefaults(item.foodName, item.suggestedStorageLocation as StorageLocation).category,
       ...quantityFields(item.quantity), expiration_date: item.expirationDate || "", storage_location: item.suggestedStorageLocation,
-      image_url: null, ...(jobId ? { source_item_id: item.id } : {}), field_evidence: item.fieldEvidence,
-      confidence: item.confidence ?? null, confirmed: true, source: jobId ? "image" : item.source || source, barcode: item.barcode ?? null })) });
+      image_url: null, ...(jobId && item.source!=="manual" && item.source!=="recent" ? { source_item_id: item.id } : {}), field_evidence: item.fieldEvidence,
+      confidence: item.confidence ?? null, confirmed: true, source: item.source==="manual"||item.source==="recent" ? item.source : jobId ? "image" : item.source || source, barcode: item.barcode ?? null })) });
 }

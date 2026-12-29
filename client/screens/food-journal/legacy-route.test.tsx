@@ -1,0 +1,21 @@
+import React from "react";
+import renderer, { act } from "react-test-renderer";
+import FoodJournal from "./index";
+let mockRaw: Record<string, string | undefined>;
+let mockWrites = 0;
+const mockExpo = { setParams: (patch: object) => { if (++mockWrites > 10) throw new Error("Journal repeatedly consumes the same raw section"); mockRaw = {...mockRaw, ...patch}; } };
+jest.mock("expo-router", () => ({ useRouter: () => mockExpo, useLocalSearchParams: () => mockRaw }));
+jest.mock("react-native-safe-area-context", () => ({useSafeAreaInsets: () => ({top:0,left:0,right:0})}));
+jest.mock("@/screens/inventory", () => ({RecipeLibraryScreen: () => "Recipes body"}));
+jest.mock("@/screens/diet-record", () => () => "Records body");
+test("legacy records query is consumed without fighting recipe selection", () => {
+  mockRaw = {section:"records",other:"keep"};
+  let tree!: renderer.ReactTestRenderer;
+  act(() => { tree = renderer.create(<FoodJournal/>); });
+  const tab = (name: string) => tree.root.findAll(n => n.props.accessibilityLabel === name && typeof n.props.onPress === "function")[0];
+  expect(tab("饮食记录").props.accessibilityState.selected).toBe(true);
+  act(() => tab("食谱").props.onPress());
+  expect(tab("食谱").props.accessibilityState.selected).toBe(true);
+  expect(mockRaw.other).toBe("keep");
+  act(() => tree.unmount());
+});

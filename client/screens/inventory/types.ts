@@ -16,10 +16,12 @@ export interface Recipe {
   fat: number;
   category: string;
   tags: string[];
+  source?: string;
+  status?: string;
   quality_status?: "trusted" | "estimated" | "needs_review";
   nutrition_is_estimated?: boolean;
   ingredients?: Array<{ name: string; amount?: string }>;
-  required_kitchenware?: string[];
+  required_kitchenware?: Array<string | { catalogName: string | null }>;
   optional_kitchenware?: string[];
 }
 

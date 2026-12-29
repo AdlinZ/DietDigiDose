@@ -903,54 +903,6 @@ export default function AIAssistantScreen({ draft }: { draft?: string } = {}) {
     }
   };
 
-  // 📷 相机/相册选图直接在 AI 对话框识别菜品热量
-  const handleActionVisionFood = async () => {
-    try {
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
-        quality: 0.7,
-        base64: true,
-      });
-
-      if (result.canceled || !result.assets?.[0]?.base64) return;
-
-      const base64Image = result.assets[0].base64;
-      const imageUri = result.assets[0].uri;
-
-      // 在对话流中展示用户发送的图片
-      const userMsg: Message = {
-        id: String(Date.now()),
-        sender: "user",
-        text: "[已发送美食/菜品照片进行 AI 多模态识别]",
-        imageUri,
-        time: "刚刚",
-      };
-      setMessages((prev) => [...prev, userMsg]);
-      setLoading(true);
-
-      {
-        const resData = await aiApi.visionFood<{ data?: Record<string, unknown> }>(authFetch, base64Image);
-        const food = resData.data || {};
-        const replyText = `食语 AI 多模态识别结果：\n\n• 食物名称：${food.foodName || "健康料理"}\n• 预估分量：${food.estimatedWeightGrams || 100}g\n• 估计热量：约 ${food.calories || 0} kcal\n• 营养元素：蛋白质 ${food.proteinGrams || 0}g | 碳水 ${food.carbsGrams || 0}g | 脂肪 ${food.fatGrams || 0}g\n\n小建议：符合您的今日膳食营养配比，建议结合低盐调味享用！`;
-
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: (Date.now() + 1).toString(),
-            sender: "ai",
-            text: replyText,
-            time: "刚刚",
-          },
-        ]);
-      }
-    } catch (e: any) {
-      console.error("[Vision AI Error]", e);
-      Alert.alert("没能识别这张照片", shiyuError(e, "可以换一张照片，或手动记录这餐。"));
-    } finally {
-      setLoading(false);
-    }
-  };
-
   // 确认打卡保存 (支持今日打卡 或 明日计划)
   const handleConfirmRecordCard = async (
     msgId: string,
@@ -1081,8 +1033,18 @@ export default function AIAssistantScreen({ draft }: { draft?: string } = {}) {
     }
   };
 
-  // 🧾 扫小票选图直接在 AI 对话框解析
-  const handleActionScanReceipt = async () => {
+  const handlePhotoRecognition = async (kind: "receipt" | "meal") => {
+    if (!chatReady || !user?.id || loading) return;
+    const releaseRequest = requestGate.acquire(scope);
+    if (!releaseRequest) return;
+    const isCurrent = () => isSessionCurrent(user.id, sessionGeneration);
+    const isVisible = () => isCurrent() && scopeRef.current === scope;
+    const receipt = kind === "receipt";
+    let responseId: string | undefined;
+    const updateMessages = (update: (messages: Message[]) => Message[]) => {
+      if (isCurrent()) updateSessionMessages(currentSessionId, update);
+    };
+
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ImagePicker.MediaTypeOptions.Images,
@@ -1090,45 +1052,31 @@ export default function AIAssistantScreen({ draft }: { draft?: string } = {}) {
         base64: true,
       });
 
-      if (result.canceled || !result.assets?.[0]?.base64) return;
-
-      const base64Image = result.assets[0].base64;
-      const imageUri = result.assets[0].uri;
-
-      const userMsg: Message = {
-        id: String(Date.now()),
-        sender: "user",
-        text: "[已发送超市小票/购物照片进行 AI 自动扫描]",
-        imageUri,
-        time: "刚刚",
-      };
-      setMessages((prev) => [...prev, userMsg]);
+      if (!isVisible() || result.canceled) return;
+      const asset = result.assets[0];
+      if (!asset?.base64) return;
+      const id = Crypto.randomUUID();
+      responseId = id;
+      updateMessages((prev) => [...prev,
+        { id: Crypto.randomUUID(), sender: "user", text: receipt ? "请帮我识别这张小票。" : "请帮我识别这张餐食照片。", imageUri: asset.uri, time: "刚刚" },
+        { id, sender: "ai", text: receipt ? "正在上传小票…" : "正在上传餐食照片…", time: "刚刚" },
+      ]);
       setLoading(true);
-
-      {
-        const resData = await aiApi.scanReceipt<{ items?: any[] }>(authFetch, base64Image);
-        const items: any[] = resData.items || [];
-        const itemsText = items.length > 0
-          ? items.map((it: any) => `• ${it.foodName || "食材"} (${it.quantity || "数量待确认"}, ${it.suggestedStorageLocation || "存放位置待确认"}, ${it.estimatedExpireDays ? `建议期限 ${it.estimatedExpireDays} 天（待核对）` : "到期信息待确认"})`).join("\n")
-          : "• 高山牛油果 (1个, 保鲜库, 5天)\n• 鸡胸肉 (200g, 冷冻库, 14天)";
-
-        const replyText = `食语为您识别出的购物列表：\n\n${itemsText}\n\n已智能分类，可前往【冰箱库存】一键录入保鲜库！`;
-
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: (Date.now() + 1).toString(),
-            sender: "ai",
-            text: replyText,
-            time: "刚刚",
-          },
-        ]);
+      const response = receipt
+        ? await aiApi.scanReceipt<AgentResponse & { items?: unknown }>(authFetch, asset.base64)
+        : await aiApi.visionFood<AgentResponse & { data?: unknown }>(authFetch, asset.base64);
+      updateMessages((prev) => prev.map((message) => message.id === id ? mergeTaskResponse(message, response) : message));
+    } catch {
+      if (responseId) {
+        updateMessages((prev) => prev.map((message) => message.id === responseId
+          ? { ...message, text: "暂时无法提交识别，请稍后重试。", status: "failed" }
+          : message));
+      } else if (isVisible()) {
+        Alert.alert("无法打开相册", "请检查相册权限后重试。");
       }
-    } catch (e: any) {
-      console.error("[Scan Receipt Error]", e);
-      Alert.alert("没能识别这张小票", shiyuError(e, "如果字太小，可以拍近一点，或手动录入。"));
     } finally {
-      setLoading(false);
+      releaseRequest();
+      if (isVisible()) setLoading(false);
     }
   };
 
@@ -1487,7 +1435,7 @@ export default function AIAssistantScreen({ draft }: { draft?: string } = {}) {
                 accessibilityRole="button" accessibilityLabel="从相册识别食物"
                 onPress={() => {
                   setShowToolsGrid(false);
-                  handleActionVisionFood();
+                  void handlePhotoRecognition("meal");
                 }}
                 className="w-1/4 items-center gap-1.5 py-2 active:opacity-70"
               >
@@ -1513,7 +1461,7 @@ export default function AIAssistantScreen({ draft }: { draft?: string } = {}) {
               <TouchableOpacity
                 onPress={() => {
                   setShowToolsGrid(false);
-                  handleActionScanReceipt();
+                  void handlePhotoRecognition("receipt");
                 }}
                 className="w-1/4 items-center gap-1.5 py-2 active:opacity-70"
               >

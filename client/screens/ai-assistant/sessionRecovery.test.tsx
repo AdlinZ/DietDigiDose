@@ -23,6 +23,8 @@ const mockRecorder = {
   startRecording: jest.fn(), stopRecording: jest.fn(),
 };
 let mockFocused = true;
+const mockScanReceipt = jest.fn();
+const mockVisionFood = jest.fn();
 let mockOwner = { userId: 1, generation: 1, active: true };
 let mockCheck: (userId: number, generation: number) => boolean;
 let mockVoice: { onSpeechFinal: (text: string) => void; onDiscard: () => void };
@@ -35,7 +37,7 @@ jest.mock("@react-native-async-storage/async-storage", () => ({ __esModule: true
   setItem: jest.fn(async (key: string, value: string) => { mockStorage.set(key, value); }),
 } }));
 jest.mock("@/services/api", () => ({
-  aiApi: { resumeAgentRun: (...args: unknown[]) => mockResume(...args), chat: (...args: unknown[]) => mockChat(...args), agentRun: (...args: unknown[]) => mockRun(...args), deleteConversation: (...args: unknown[]) => mockDelete(...args) },
+  aiApi: { visionFood: (...args: unknown[]) => mockVisionFood(...args), scanReceipt: (...args: unknown[]) => mockScanReceipt(...args), resumeAgentRun: (...args: unknown[]) => mockResume(...args), chat: (...args: unknown[]) => mockChat(...args), agentRun: (...args: unknown[]) => mockRun(...args), deleteConversation: (...args: unknown[]) => mockDelete(...args) },
   healthApi: { profile: () => mockHealthProfile() }, waitForAgentRun: (...args: unknown[]) => mockWait(...args), ApiError: class extends Error {},
 }));
 jest.mock("@/contexts/ThemeContext", () => ({ useThemePreference: () => ({ resolvedTheme: "light" }) }));
@@ -95,6 +97,9 @@ beforeEach(() => {
   mockRecorder.isRecording = false;
   mockRecorder.isTranscribing = false;
   mockHealthProfile.mockReset().mockResolvedValue(null);
+  mockScanReceipt.mockReset();
+  mockVisionFood.mockReset();
+  mockImageLibrary.mockReset();
   jest.useFakeTimers();
   mockStorage.clear(); mockUuid = 0;
   mockOwner = { userId: 1, generation: 1, active: true };
@@ -467,4 +472,102 @@ test("issue 228: reopening after a disconnected poll reads the original task wit
   expect(visibleMessages(tree).filter(message => message.agentRun?.run.id === "run-A")).toHaveLength(1);
   expect(mockRun).toHaveBeenLastCalledWith(mockFetch, "run-A", 0);
   expect(mockChat).toHaveBeenCalledTimes(1);
+});
+test.each([
+  { items: [], expected: "没有识别到可入库的食材" },
+  { items: [{ foodName: "番茄", quantity: "2 个" }, { foodName: "" }], expected: "番茄：2 个" },
+])("receipt shortcut shows progress until it receives a real result: $expected", async ({ items, expected }) => {
+  const pending = deferred<AgentResponse & { events: [] }>();
+  const queued = { ...response(), run: { ...response().run, modality: "receipt", source: "scan-receipt" } };
+  mockScanReceipt.mockResolvedValueOnce({ ...queued, items: [] });
+  mockRun.mockReturnValue(pending.promise);
+
+  await mount();
+  act(() => tree.root.findByProps({ accessibilityLabel: "打开工具" }).props.onPress());
+  const scan = tree.root.findAllByType(TouchableOpacity).find(button =>
+    button.findAllByType(Text).some(text => text.props.children === "扫码入库")
+  );
+  mockImageLibrary.mockResolvedValueOnce({ assets: [{ uri: "file:///receipt.jpg", base64: "YWJj" }] });
+  await act(async () => { scan!.props.onPress(); });
+  const text = () => visibleMessages(tree).map(item => item.text).join("\n");
+  expect(mockScanReceipt).toHaveBeenCalledTimes(1);
+  expect(text()).toContain("正在识别小票");
+  expect(text()).not.toMatch(/牛油果|鸡胸肉|没有识别到/);
+
+  await act(async () => {
+    pending.resolve({ ...queued, run: { ...queued.run, status: "completed",
+      updatedAt: "2026-09-20T00:00:01Z", artifacts: [{ type: "vision", data: { items } }] } });
+  });
+  expect(text()).toContain(expected);
+  expect(text()).not.toMatch(/牛油果|鸡胸肉|一键录入/);
+  if (items.length) expect(text()).toContain("未入库");
+});
+
+
+test("receipt shortcut recovers the same pending review after a transient read failure", async () => {
+  const queued = { ...response(), run: { ...response().run, modality: "receipt", source: "scan-receipt" } };
+  const completed = { ...queued, run: { ...queued.run, status: "completed" as const,
+    updatedAt: "2026-09-20T00:00:01Z", artifacts: [{ type: "vision", data: { items: [{ foodName: "番茄", quantity: "2 个" }] } }] } };
+  mockScanReceipt.mockResolvedValueOnce({ ...queued, items: [] });
+  mockRun.mockReset().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(completed);
+
+  await mount();
+  act(() => tree.root.findByProps({ accessibilityLabel: "打开工具" }).props.onPress());
+  const scan = tree.root.findAllByType(TouchableOpacity).find(button =>
+    button.findAllByType(Text).some(text => text.props.children === "扫码入库")
+  );
+  mockImageLibrary.mockResolvedValueOnce({ assets: [{ uri: "file:///receipt.jpg", base64: "YWJj" }] });
+  await act(async () => { scan!.props.onPress(); });
+  const runMessages = () => visibleMessages(tree).filter(item => item.agentRun?.run.id === "run-A");
+  const [pending] = runMessages();
+  expect(pending.agentRun).toMatchObject({ connectionError: true, run: { status: "queued" } });
+  expect(pending.text).toContain("正在识别小票");
+  expect(mockRun).toHaveBeenCalledTimes(1);
+
+  await act(async () => { jest.advanceTimersByTime(1500); });
+  expect(runMessages()).toHaveLength(1);
+  const [review] = runMessages();
+  expect(review.id).toBe(pending.id);
+  expect(review.text).toContain("番茄：2 个");
+  expect(review.text).toContain("未入库");
+  expect(review.agentRun?.connectionError).not.toBe(true);
+  expect(mockRun).toHaveBeenNthCalledWith(1, mockFetch, "run-A", 0);
+  expect(mockRun).toHaveBeenNthCalledWith(2, mockFetch, "run-A", 0);
+  expect(mockScanReceipt).toHaveBeenCalledTimes(1);
+  expect(mockChat).not.toHaveBeenCalled();
+  expect(mockFetch).not.toHaveBeenCalled();
+});
+
+
+test.each([
+  { data: undefined, expected: "没能可靠识别" },
+  { data: { foodName: null, confidence: 0.2 }, expected: "没能可靠识别" },
+  { data: { foodName: "疑似料理", confidence: 0.3, calories: 500 }, expected: "没能可靠识别" },
+  { data: { foodName: "清茶", confidence: 0.95, estimatedWeightGrams: null, calories: 0 }, expected: "热量：0 kcal" },
+])("meal photo waits for the saved result and reports $expected", async ({ data, expected }) => {
+  const pending = deferred<AgentResponse & { events: [] }>();
+  const queued = { ...response(), run: { ...response().run, modality: "image", source: "vision-food" } };
+  mockVisionFood.mockResolvedValueOnce(queued);
+  mockRun.mockReturnValue(pending.promise);
+  await mount();
+  act(() => tree.root.findByProps({ accessibilityLabel: "打开工具" }).props.onPress());
+  const picker = tree.root.findByProps({ accessibilityLabel: "从相册识别食物" });
+  mockImageLibrary.mockResolvedValueOnce({ assets: [{ uri: "file:///meal.jpg", base64: "YWJj" }] });
+  await act(async () => { picker.props.onPress(); });
+  const current = () => visibleMessages(tree).find(item => item.agentRun?.run.id === "run-A");
+  const pendingMessage = current();
+  expect(pendingMessage?.text).toBe("正在识别餐食照片…");
+  expect(mockVisionFood).toHaveBeenCalledTimes(1);
+  expect(mockRun).toHaveBeenCalledWith(mockFetch, "run-A", 0);
+  await act(async () => {
+    pending.resolve({ ...queued, reply: "符合您的今日膳食营养配比", run: { ...queued.run, status: "completed",
+      updatedAt: "2026-09-20T00:00:01Z", artifacts: data ? [{ type: "vision", data }] : [] } });
+  });
+  expect(current()?.id).toBe(pendingMessage?.id);
+  expect(current()?.text).toContain(expected);
+  expect(current()?.text).not.toMatch(/健康料理|100g|蛋白质：0g|碳水：0g|脂肪：0g|膳食营养配比|疑似料理|500 kcal/);
+  if (!data?.foodName || data.confidence < 0.65) expect(current()?.text).not.toContain("0 kcal");
+  else expect(current()?.text).toContain("待核对，未记餐");
+  expect(mockFetch).not.toHaveBeenCalled();
+
 });

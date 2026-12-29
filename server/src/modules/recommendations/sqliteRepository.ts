@@ -62,8 +62,13 @@ export class SqliteRecommendationsRepository implements RecommendationsRepositor
       WHERE a.user_id=? AND r.source='assistant' AND a.action_type='update_kitchen_preferences' AND a.status IN ('executed','undone') AND a.created_at>=datetime('now','-30 day')`).all(userId) as Row[];
     return { production,events,inventory,changes,statements };
   }
+  private learningSettings(userId: number) {
+    return this.database.prepare("SELECT * FROM recommendation_learning_settings WHERE user_id=?")
+      .get(userId) as Row | undefined;
+  }
+
   async learningData(userId: number) {
-    const settings = this.database.prepare("SELECT * FROM recommendation_learning_settings WHERE user_id=?").get(userId) as Row | undefined;
+    const settings = this.learningSettings(userId);
     const events = this.database.prepare("SELECT id,recipe_id,event_type,metadata_json,idempotency_key,created_at FROM recipe_recommendation_events WHERE user_id=? AND event_type='skip' AND created_at>=datetime('now','-30 day')").all(userId) as Row[];
     const ids = [...new Set([...events.map(event => Number(event.recipe_id)),...Object.keys(learningOverrides(settings ?? null)).map(Number)])];
     const recipes = ids.length ? this.database.prepare(`SELECT id,title FROM recipes WHERE status='approved' AND deleted_at IS NULL AND id IN (${ids.map(() => "?").join(",")})`).all(...ids) as Row[] : [];
@@ -72,7 +77,8 @@ export class SqliteRecommendationsRepository implements RecommendationsRepositor
   async updateLearning(userId: number,input: import("@dietdigidose/contracts").PreferenceLearningUpdate) {
     return this.database.transaction(() => {
       this.database.prepare("INSERT INTO recommendation_learning_settings(user_id) VALUES(?) ON CONFLICT(user_id) DO NOTHING").run(userId);
-      const current = this.database.prepare("SELECT * FROM recommendation_learning_settings WHERE user_id=?").get(userId) as Row;
+      const current = this.learningSettings(userId);
+      if (!current) return false;
       if (Number(current.version) !== input.version) return false;
       const overrides = learningOverrides(current);
       if (input.kind === "recipe") overrides[String(input.recipeId)] = { value: input.value,updatedAt: new Date().toISOString() };

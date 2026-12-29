@@ -44,13 +44,15 @@ export class SqliteRecipesRepository implements RecipesRepository {
       SUM(CASE WHEN source <> 'user' AND COALESCE(json_extract(base_data_payload,'$.is_primary'),1) <> 0 THEN 1 ELSE 0 END) AS official,
       SUM(CASE WHEN source = 'user' THEN 1 ELSE 0 END) AS community FROM recipes WHERE ${boundary}`).get() as Row;
     const official = Number(totals.official || 0), community = Number(totals.community || 0);
-    const personal = userId ? Number((this.database.prepare(`SELECT COUNT(*) AS count FROM recipes r WHERE ((${boundary}) OR (r.status = 'private' AND r.source = 'private_import' AND r.deleted_at IS NULL AND r.author_user_id = ?))
-      AND (r.author_user_id = ? OR EXISTS(SELECT 1 FROM recipe_favorites f WHERE f.recipe_id = r.id AND f.user_id = ?))`)
-      .get(userId, userId, userId) as Row).count) : 0;
-    const favorites = userId ? Number((this.database.prepare(`SELECT COUNT(*) AS count FROM recipe_favorites f JOIN recipes r ON r.id = f.recipe_id
-      WHERE f.user_id = ? AND r.deleted_at IS NULL AND r.status = 'approved'
-      AND COALESCE(r.quality_status, 'trusted') <> 'needs_review'`).get(userId) as Row).count) : 0;
-    return { official, community, personal, favorites };
+    if (!userId) return { official, community, personal: 0, favorites: 0 };
+    const counts = this.database.prepare(`SELECT
+      COUNT(*) AS personal,
+      COUNT(CASE WHEN f.recipe_id IS NOT NULL AND (${PUBLIC_BOUNDARY}) THEN 1 END) AS favorites
+      FROM recipes r LEFT JOIN recipe_favorites f ON f.recipe_id = r.id AND f.user_id = ?
+      WHERE ((${PUBLIC_BOUNDARY}) AND (r.author_user_id = ? OR f.recipe_id IS NOT NULL))
+         OR (r.status = 'private' AND r.source = 'private_import' AND r.deleted_at IS NULL AND r.author_user_id = ?)`)
+      .get(userId, userId, userId) as Row;
+    return { official, community, personal: Number(counts.personal), favorites: Number(counts.favorites) };
   }
 
   async listMine(userId: number) { return this.database.prepare(`SELECT * FROM recipes WHERE author_user_id = ?
@@ -74,7 +76,9 @@ export class SqliteRecipesRepository implements RecipesRepository {
       .all(...recipeIds) as Row[];
   }
 
-  async findImport(key: string) {
+  async findImport(key: string) { return this.importId(key); }
+
+  private importId(key: string) {
     const row = this.database.prepare(`SELECT id FROM recipes WHERE source = 'private_import' AND external_id = ? AND deleted_at IS NULL`).get(key) as Row | undefined;
     return row ? Number(row.id) : null;
   }
@@ -82,22 +86,32 @@ export class SqliteRecipesRepository implements RecipesRepository {
   async createSubmission(input: RecipeSubmissionWrite) {
     return this.database.transaction(() => {
       if (input.privateImport) {
-        const row = this.database.prepare(`SELECT id FROM recipes WHERE source = 'private_import' AND external_id = ? AND deleted_at IS NULL`).get(input.privateImport.key) as Row | undefined;
-        if (row) return Number(row.id);
+        const existing = this.importId(input.privateImport.key);
+        if (existing !== null) return existing;
       }
+      const imported = input.privateImport;
       const recipe = input.recipe;
       const result = this.database.prepare(`INSERT INTO recipes
         (title, description, image_url, cook_time, difficulty, calories, protein, carbs, fat, nutrition_json,
          category, tags, steps_json, ingredients_json, author_user_id, source, status, quality_status, nutrition_basis,
          canonical_key, source_content_hash, serving_size, prep_time, cuisine, meal_types_json,
-         required_kitchenware_json, optional_kitchenware_json, data_license, source_revision, source_attribution, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'user', 'pending', 'needs_review', 'user_declared',
-          ?, ?, ?, ?, ?, ?, ?, ?, 'User-Submitted-Terms-v1', 'ugc-v1', ?, CURRENT_TIMESTAMP)`)
-        .run(...this.recipeValues(input), `用户 ${input.authorUserId} 投稿`);
+         required_kitchenware_json, optional_kitchenware_json, data_license, source_revision, source_attribution,
+         external_id, source_url, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'needs_review', ?,
+          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`)
+        .run(recipe.title, recipe.description, recipe.imageUrl || null,
+          imported ? imported.minutes : recipe.cookTime, imported ? null : recipe.difficulty,
+          imported ? null : recipe.calories, imported ? null : recipe.protein,
+          imported ? null : recipe.carbs, imported ? null : recipe.fat,
+          JSON.stringify(recipe.nutrition), recipe.category, JSON.stringify(recipe.tags),
+          JSON.stringify(recipe.steps), JSON.stringify(recipe.ingredients), input.authorUserId,
+          imported ? "private_import" : "user", imported ? "private" : "pending", imported ? "unknown" : "user_declared",
+          input.canonicalKey, input.sourceContentHash, imported ? imported.servings : recipe.servingSize,
+          recipe.prepTime, recipe.cuisine, JSON.stringify(recipe.mealTypes),
+          JSON.stringify(recipe.requiredKitchenware), JSON.stringify(recipe.optionalKitchenware),
+          imported ? null : "User-Submitted-Terms-v1", imported ? imported.revision : "ugc-v1",
+          imported ? imported.attribution : `用户 ${input.authorUserId} 投稿`, imported?.key ?? null, imported?.url ?? null);
       const recipeId = Number(result.lastInsertRowid);
-      if (input.privateImport) {
-        this.database.prepare(`UPDATE recipes SET source='private_import', status='private', external_id=?, source_revision=?, source_attribution=?, source_url=?, data_license=NULL, nutrition_basis='unknown', calories=NULL, protein=NULL, carbs=NULL, fat=NULL, difficulty=NULL, serving_size=?, cook_time=? WHERE id=?`).run(input.privateImport.key, input.privateImport.revision, input.privateImport.attribution, input.privateImport.url, input.privateImport.servings, input.privateImport.minutes, recipeId);
-      }
       this.replaceRequirements(recipeId, input.requirements);
       return recipeId;
     })();

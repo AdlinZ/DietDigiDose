@@ -4,7 +4,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BlurView } from "expo-blur";
 import { LinearGradient } from "expo-linear-gradient";
 import Animated, { FadeIn, LinearTransition, ReduceMotion, useAnimatedStyle, withSpring } from "react-native-reanimated";
-import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
+import { Ionicons, MaterialCommunityIcons } from "@/components/KitchenIcons";
 import { useThemePreference } from "@/contexts/ThemeContext";
 import { useDockAction } from "@/contexts/DockActionContext";
 import { useSafeRouter } from "@/hooks/useSafeRouter";

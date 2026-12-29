@@ -1,5 +1,5 @@
 import { Text, TouchableOpacity, View, useWindowDimensions } from "react-native";
-import { Ionicons } from "@expo/vector-icons";
+import { Ionicons } from "@/components/KitchenIcons";
 import { useSafeRouter } from "@/hooks/useSafeRouter";
 import { createAuthReturnTo } from "@/utils/authReturnTo";
 import { useAppThemeColors } from "@/hooks/useAppThemeColors";

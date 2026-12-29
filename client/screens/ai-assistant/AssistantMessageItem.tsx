@@ -1,3 +1,4 @@
+import { shiyuPortrait } from "./shiyuPortrait";
 import { scanWaiting, shiyuError, visibleScanError } from "./errorCopy";
 import { agentMessageText } from "./taskState";
 import { InventoryFieldEvidence } from "@/components/InventoryFieldEvidence";
@@ -143,7 +144,7 @@ export function AssistantMessageItem({
                 >
                   {msg.sender === "ai" && (
                     <Image
-                      source={require("@/assets/images/shiyu.png")}
+                      source={shiyuPortrait}
                       className="mr-2 mt-1 h-9 w-9 rounded-full bg-kitchen-sage"
                       resizeMode="cover"
                     />

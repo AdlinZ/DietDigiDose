@@ -1,6 +1,6 @@
 import { KitchenCardStamp } from "./KitchenCardStamp";
 import { Text, TouchableOpacity, View, useWindowDimensions } from "react-native";
-import { Ionicons } from "@expo/vector-icons";
+import { Ionicons } from "@/components/KitchenIcons";
 import Svg, { Circle } from "react-native-svg";
 import { useAppThemeColors } from "@/hooks/useAppThemeColors";
 import type { useHealthSummary } from "@/hooks/useHealthSummary";

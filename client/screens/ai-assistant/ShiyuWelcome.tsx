@@ -1,8 +1,7 @@
+import { shiyuPortrait } from "./shiyuPortrait";
 import { Image, Text, TouchableOpacity, View, useWindowDimensions } from "react-native";
 import FontAwesome6 from "@/components/ThemedFontAwesome6";
 import { songti } from "@/utils/typography";
-
-const shiyuPortrait = require("@/assets/images/shiyu.png");
 
 const questions = [
   { icon: "carrot", title: "家里的食材能做什么？", prompt: "用保鲜库里快到期的食材，帮我搭配一餐。" },

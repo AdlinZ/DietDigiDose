@@ -26,7 +26,7 @@ jest.mock("expo-router", () => ({ useFocusEffect: (callback: () => void) => requ
 jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) }));
 jest.mock("@/components/KitchenHeader", () => ({ KitchenHeader: () => null }));
 jest.mock("@/components/Screen", () => ({ Screen: ({ children }: { children: React.ReactNode }) => children }));
-jest.mock("@expo/vector-icons", () => ({ Ionicons: "Icon" }));
+jest.mock("@expo/vector-icons/Ionicons", () => "Icon");
 jest.mock("@/hooks/useAppThemeColors", () => ({ useAppThemeColors: () => ({}) }));
 jest.mock("@/services/api", () => ({
   cookingQueueApi: { list: (...args: unknown[]) => mockQueue(...args) },

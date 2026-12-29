@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { randomUUID } from "expo-crypto";
 import { ScrollView, Text, TouchableOpacity, View, useWindowDimensions } from "react-native";
-import { Ionicons } from "@expo/vector-icons";
+import { Ionicons } from "@/components/KitchenIcons";
 import { songti } from "@/utils/typography";
 import { RecipeCover } from "@/components/RecipeCover";
 import { useSafeRouter } from "@/hooks/useSafeRouter";

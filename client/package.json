@@ -6,7 +6,7 @@
   "scripts": {
     "check-deps": "npx depcheck",
     "lint": "tsc --noEmit && eslint ./ -f ./scripts/formatter.mjs --quiet",
-    "build": "expo export --platform web",
+    "build": "node scripts/export-web.cjs",
     "start": "node --dns-result-order=ipv4first ./node_modules/expo/bin/cli start --web --clear --port 8080",
     "test": "jest --runInBand",
     "test:coverage": "jest --runInBand --coverage --coverageReporters=text-summary",

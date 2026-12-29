@@ -1,5 +1,5 @@
 import { Text, TouchableOpacity, View } from "react-native";
-import { Ionicons } from "@expo/vector-icons";
+import { Ionicons } from "@/components/KitchenIcons";
 import { useAppThemeColors } from "@/hooks/useAppThemeColors";
 import { useSafeRouter } from "@/hooks/useSafeRouter";
 import { formatInventoryQuantity, getInventoryStorageDisplay, groupInventoryByStorage } from "@/utils/inventory";

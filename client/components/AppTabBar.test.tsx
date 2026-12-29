@@ -12,7 +12,8 @@ jest.mock("@/hooks/useAppThemeColors", () => ({ useAppThemeColors: () => ({}) })
 jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) }));
 jest.mock("expo-blur", () => ({ BlurView: "BlurView" }));
 jest.mock("expo-linear-gradient", () => ({ LinearGradient: "LinearGradient" }));
-jest.mock("@expo/vector-icons", () => ({ Ionicons: "Icon", MaterialCommunityIcons: "Icon" }));
+jest.mock("@expo/vector-icons/Ionicons", () => "Icon");
+jest.mock("@expo/vector-icons/MaterialCommunityIcons", () => "Icon");
 jest.mock("react-native-reanimated", () => {
   const transition = { duration: () => transition, reduceMotion: () => transition };
   return { __esModule: true, default: { View: require("react-native").View }, FadeIn: transition, LinearTransition: transition, ReduceMotion: { System: "system" }, useAnimatedStyle: (fn: () => unknown) => fn(), withSpring: (value: unknown) => value };

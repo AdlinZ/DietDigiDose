@@ -2,7 +2,7 @@ import { useCallback, useState } from "react";
 import { RefreshControl, ScrollView, Text, TouchableOpacity, View } from "react-native";
 import { useFocusEffect } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Ionicons } from "@expo/vector-icons";
+import { Ionicons } from "@/components/KitchenIcons";
 import { useSafeRouter } from "@/hooks/useSafeRouter";
 import { KitchenHeader } from "@/components/KitchenHeader";
 import { OnboardingProgressCard } from "@/components/OnboardingProgressCard";

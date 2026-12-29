@@ -35,7 +35,7 @@ jest.mock("@react-native-async-storage/async-storage", () => ({
   multiGet: async (keys: string[]) => mockLocalRows.filter(([key]) => keys.includes(key)),
 }));
 jest.mock("@/components/Screen", () => ({ Screen: ({ children }: { children: React.ReactNode }) => children }));
-jest.mock("@expo/vector-icons", () => ({ Ionicons: "Icon" }));
+jest.mock("@expo/vector-icons/Ionicons", () => "Icon");
 jest.mock("@/hooks/useAppThemeColors", () => ({ useAppThemeColors: () => ({}) }));
 jest.mock("@/components/RecipeCover", () => ({ RecipeCover: () => null }));
 jest.mock("@/components/OnboardingProgressCard", () => ({ OnboardingProgressCard: () => null }));

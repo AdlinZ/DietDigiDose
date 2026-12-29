@@ -41,8 +41,12 @@ test('React Native can load the updated Edge launcher and Expo can match file pa
   const { minimatch, Minimatch } = cliRequire('minimatch');
   assert.equal(minimatch('app/index.tsx', '**/*.{ts,tsx}'), true);
   assert.equal(minimatch('app/index.js', '**/*.{ts,tsx}'), false);
-  const matcher = new Minimatch('a/**/../'.repeat(16) + 'file', { optimizationLevel: 2, braceExpandMax: 64 });
-  assert.ok(matcher.globParts.length <= 64, 'preprocessing must respect its expansion budget');
+  const options = { optimizationLevel: 2, braceExpandMax: 64 };
+  const matcher = new Minimatch('a/**/../'.repeat(4) + 'file', options);
+  assert.ok(matcher.globParts.length > 0 && matcher.globParts.length <= 64, 'preprocessing must respect its expansion budget');
+  // Patched minimatch rejects over-budget input instead of returning partial results.
+  assert.throws(() => new Minimatch('a/**/../'.repeat(16) + 'file', options),
+    { name: 'RangeError', message: /too many patterns/ });
 });
 
 test('Expo glob stops filesystem traversal after cancellation', async () => {
@@ -94,4 +98,13 @@ test('Axios redirect dependency strips cross-realm custom sensitive headers', as
     assert.equal(redirectedHeaders['x-private-token'], undefined);
     assert.equal(redirectedHeaders['x-public-value'], 'preserved');
   } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
+test('Metro reads image dimensions from disk and from in-memory asset bytes', async () => {
+  const assets = expoRequire('@expo/metro/metro/Assets');
+  const file = clientRequire.resolve('./assets/images/shiyu-web.webp');
+  const bytes = fs.readFileSync(file);
+  const fromFile = await assets.getAssetData(file, 'shiyu-web.webp', [], 'web', '/assets');
+  assert.deepEqual([fromFile.width, fromFile.height], [592, 592]);
+  assert.deepEqual(assets.getAssetSize('webp', bytes, file), { width: 592, height: 592 });
 });

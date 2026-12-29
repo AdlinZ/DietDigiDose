@@ -19,7 +19,7 @@ const pem = generateKeyPairSync('rsa', {
 for (const [consumer, require] of [['Expo CLI', cliRequire], ['Expo certificates', signingRequire]]) {
   const forge = require('node-forge');
   test(`${consumer}: uses the patched Forge release for TLS, HTTP and Ed25519 advisories`, () => {
-    assert.equal(require('node-forge/package.json').version, '1.4.3');
+    assert.equal(require('node-forge/package.json').version, '1.5.0');
   });
   test(`${consumer}: Ed25519 signatures verify and reject changed messages`, () => {
     const keyPair = forge.ed25519.generateKeyPair({ seed: Buffer.alloc(32, 7) });

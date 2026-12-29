@@ -14,13 +14,18 @@ allowBuilds:
 
 auditConfig:
   ignoreCves:
-    - CVE-2025-71329
-    - CVE-2025-71330
     # Locally patched; audit:prod runs the regression first. See docs/testing.md.
     - CVE-2026-93687
     - CVE-2026-93753
 
 overrides:
+  "metro@0.83.3>image-size": 2.0.3
+  "cross-spawn@7": 7.1.1
+  "react-native-svg>css-select": 7.0.0
+  "minimatch@11": 11.0.10
+  "semver@6": 6.3.2
+  "semver@7": 7.8.6
+  "metro-minify-terser>terser": 5.51.3
   "@tootallnate/once": 2.0.1
   esbuild: 0.27.2
   "@babel/core": 7.29.6
@@ -31,9 +36,9 @@ overrides:
   "brace-expansion@1": 1.1.21
   "brace-expansion@2": 2.1.3
   "brace-expansion@5": 5.0.12
-  "glob@13": 14.0.2
-  "@react-native/codegen>glob": 14.0.2
-  "react-native>glob": 14.0.2
+  "glob@13": 14.0.6
+  "@react-native/codegen>glob": 14.0.6
+  "react-native>glob": 14.0.6
   "@react-native/dev-middleware>chromium-edge-launcher": 2.0.1
   compression: 1.8.2
   decode-uri-component: 0.5.1
@@ -41,10 +46,10 @@ overrides:
   "js-yaml@4": 4.3.2
   lodash: 4.18.1
   "minimatch@3": 3.1.4
-  "minimatch@9": 11.0.1
-  "minimatch@10": 11.0.1
+  "minimatch@9": 11.0.10
+  "minimatch@10": 11.0.10
   nanoid: 3.3.18
-  node-forge: 1.4.3
+  node-forge: 1.5.0
   "path-to-regexp@0.1": 0.1.13
   "picomatch@2": 2.3.2
   "picomatch@3": 3.0.2
@@ -59,16 +64,17 @@ overrides:
   shell-quote: 1.11.0
   source-map-js: 1.2.2
   test-exclude: 8.0.0
-  tar: 7.5.22
+  tar: 8.0.2
   undici: 6.29.1
   uuid: 11.1.1
-  "ws@6": 6.2.4
-  "ws@7": 7.5.11
-  "ws@8": 8.21.0
+  "ws@6": 6.2.7
+  "ws@7": 7.5.14
+  "ws@8": 8.23.0
   yaml: 2.8.3
   "zod@4": 4.6.6
 
 patchedDependencies:
+  metro@0.83.3: patches/metro@0.83.3.patch
   '@siteed/audio-studio@3.2.1': patches/@siteed__audio-studio@3.2.1.patch
   braces@3.0.3: patches/braces@3.0.3.patch
   decode-uri-component@0.5.1: patches/decode-uri-component@0.5.1.patch

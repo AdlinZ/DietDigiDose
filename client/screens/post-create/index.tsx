@@ -333,7 +333,7 @@ function Composer() {
             </TouchableOpacity>)}
           </View>}
           {source && <TouchableOpacity onPress={() => setSource(undefined)}>
-            <Text className="text-sm font-bold text-ink">{source.key.startsWith("meal:") ? "制作" : "食记"} · {source.name} {source.amount} {source.minutes ? source.minutes + " 分钟" : ""}　移除 ×</Text>
+            <Text className="text-sm font-bold text-ink">{source.key.startsWith("meal:") ? "制作" : "食记"} · {source.name} {source.amount} {source.minutes ? source.minutes + " 分钟" : ""} 移除 ×</Text>
           </TouchableOpacity>}
           <Text className="text-xs leading-5 text-copy-muted">生成时将{image ? "首张照片、" : ""}正文（空时用标题）、所选记录的菜名及用量或用时、关联菜谱名发给 AI。不会发布或记入饮食。</Text>
           <View className="flex-row flex-wrap items-center gap-3">

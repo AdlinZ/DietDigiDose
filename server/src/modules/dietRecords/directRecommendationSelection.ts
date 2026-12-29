@@ -14,4 +14,3 @@ export function directRecommendationSelection(row?: Record<string, unknown>) {
     return null;
   }
 }
-

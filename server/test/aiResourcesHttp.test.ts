@@ -249,6 +249,31 @@ test("AI task policy edits use the admin draft and the published TTS model reach
   }
 });
 
+test("task policy and community prompt publish atomically and preserve in-flight settings", async () => {
+  const login = await request("/auth/login", "POST", undefined, { identifier: "admin", password: "AdminPassword1234" });
+  const token = login.body.token;
+  const runtime = (await import("../src/modules/aiRuntime/runtime.js")).aiRuntimeService();
+  const previous = await runtime.taskPolicy();
+  const previousPrompt = (await runtime.settings()).AI_DRAFT_PROMPT;
+  const taskPolicy = { ...previous, mealPhotoMinConfidence: 0.79 };
+  const draftPrompt = "仅采用提供的食材信息";
+  assert.equal((await request("/admin/ai-config", "PUT", token, { taskPolicy, draftPrompt }, false)).status, 200);
+  const config = (await request("/admin/ai-config", "GET", token)).body;
+  assert.deepEqual(config.taskPolicy, taskPolicy);
+  assert.equal(config.draftPrompt, draftPrompt);
+  const { revision } = (await request("/admin/ai-config/resources", "GET", token)).body;
+  assert.equal((await request("/admin/ai-config/resources/test", "POST", token, { revision })).status, 200);
+  await runtime.withConfigurationSnapshot(async () => {
+    assert.deepEqual(await runtime.taskPolicy(), previous);
+    assert.equal((await runtime.settings()).AI_DRAFT_PROMPT, previousPrompt);
+    assert.equal((await request("/admin/ai-config/resources/publish", "POST", token, { revision })).status, 200);
+    assert.deepEqual(await runtime.taskPolicy(), previous);
+    assert.equal((await runtime.settings()).AI_DRAFT_PROMPT, previousPrompt);
+  });
+  assert.deepEqual(await runtime.taskPolicy(), taskPolicy);
+  assert.equal((await runtime.settings()).AI_DRAFT_PROMPT, draftPrompt);
+});
+
 test("vision draft probe sends synthetic image with its own binding and rejects a text-only OK", async () => {
   const login = await request("/auth/login", "POST", undefined, { identifier: "admin", password: "AdminPassword1234" });
   const token = login.body.token;

@@ -612,6 +612,7 @@ test("unreliable meal photo leaves a manually entered meal intact and does not s
   mockWait.mockResolvedValue(run);
   const tree = await renderScreen();
   await act(async () => { press(tree, "记录一餐"); });
+  await act(async () => { press(tree, "餐别、营养及其他详情"); });
   await act(async () => { press(tree, "水煮蛋"); });
   await act(async () => { press(tree, "AI 智能拍照识菜"); });
   expect(tree.root.findAllByType(TextInput).some(node => node.props.value === "水煮蛋")).toBe(true);

@@ -431,7 +431,7 @@ describe("CookingModeScreen", () => {
     const day = "2026-12-13";
     mockCompleteCooking.mockResolvedValue({
       repeated: remaining === 0,
-      prepared_meal: { remaining_servings: remaining },
+      prepared_meal: { id: "saved-42", remaining_servings: remaining },
       diet_record: amount ? { id: 42, amount, recorded_at: day } : null,
       consumed_inventory_item_ids: deducted ? [1] : [],
     });
@@ -455,6 +455,8 @@ describe("CookingModeScreen", () => {
     expect(extractText(receipt)).toContain(remaining ? remaining + " 份待吃" : "没有剩余");
     expect(extractText(receipt)).toContain(amount ? "已记入饮食：" + amount : "未新增饮食记录");
     expect(extractText(receipt)).toContain(deducted ? "已扣减 1 项库存食材" : "未扣库存");
+    await press("晒饭");
+    expect(mockRouter.replace).toHaveBeenLastCalledWith("/post-create", { source: "meal:saved-42" });
     expect(find("查看待吃餐") !== undefined).toBe(remaining > 0);
     expect(find("查看饮食记录") !== undefined).toBe(Boolean(amount));
     expect(find("继续下一道") !== undefined).toBe(queue);

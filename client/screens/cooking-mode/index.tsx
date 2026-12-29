@@ -824,7 +824,7 @@ export default function CookingModeScreen() {
         <Text className="text-copy-muted">{receipt.consumed_inventory_item_ids.length
           ? "已扣减 " + receipt.consumed_inventory_item_ids.length + " 项库存食材" : "未扣库存"}</Text>
       </View>
-      {!!receipt.prepared_meal?.id && <TouchableOpacity accessibilityRole="button" accessibilityLabel="晒饭" onPress={() => router.push("/post-create", { source: "meal:" + receipt.prepared_meal?.id })} className="items-center rounded-2xl bg-brand-soft p-4"><Text className="font-bold text-brand">晒饭</Text></TouchableOpacity>}
+      {!!receipt.prepared_meal?.id && <TouchableOpacity accessibilityRole="button" accessibilityLabel="晒饭" onPress={() => router.replace("/post-create", { source: "meal:" + receipt.prepared_meal?.id })} className="items-center rounded-2xl bg-brand-soft p-4"><Text className="font-bold text-brand">晒饭</Text></TouchableOpacity>}
       <TouchableOpacity accessibilityRole="button" onPress={openReceiptDestination} className="items-center rounded-2xl bg-brand-fill p-4">
         <Text className="font-bold text-white">{fromQueue ? "继续下一道" : remainingServings > 0
           ? "查看待吃餐" : savedRecord ? "查看饮食记录" : "完成"}</Text>

@@ -4766,6 +4766,10 @@ for (const intakeSource of ["manual", "image", "receipt", "shopping"] as const) 
       const after = (await adminGet("/api/v1/admin/core-loops?details=1")).body as JsonObject;
       assert.equal(after.verifiedLoops,1);
       assert.equal(after.evaluations.find((row: JsonObject) => row.productionId === (saved.body as JsonObject).prepared_meal.id).reason,"included");
+      // The source scenarios share the same weekly report. Undo this extra direct intake too.
+      const directId = (saved.body as JsonObject).diet_record.id;
+      assert.equal((await api("/api/v1/diet-records/" + directId + "?mode=undo_eating", { method: "DELETE", token: account.token })).response.status, 200);
+      assert.equal(((await adminGet("/api/v1/admin/core-loops")).body as JsonObject).verifiedLoops, 0);
     }
     assert.equal((await adminGet("/api/v1/admin/core-loops?date=bad")).response.status,400);
   } finally {

@@ -109,7 +109,9 @@ export function analyzeRecipeInventoryMatch(
     options.healthProfile?.allergies,
   ).map((risk) => ({ name: risk.name, severity: risk.severity }));
   const ownedKitchenware = new Set((options.kitchenware || []).map((item) => item.name));
-  const missingKitchenware = (recipe.required_kitchenware || []).filter((name) => !ownedKitchenware.has(name));
+  const missingKitchenware = (recipe.required_kitchenware || [])
+    .map(item => typeof item === 'string' ? item : item.catalogName || '')
+    .filter(name => name && !ownedKitchenware.has(name));
   const totalIngredients = recipeIngredientList.length || matchedIngredients.length + missingIngredients.length;
   const coveragePercent = totalIngredients ? Math.round(matchedIngredients.length / totalIngredients * 100) : 0;
   const dataUpdatedAt = activeInventory.map((item) => item.updated_at).filter(Boolean).sort().at(-1) || null;
@@ -142,7 +144,7 @@ export function filterAndRankRecipes(
     .filter(Boolean);
 
   return recipes
-    .filter((recipe) => recipe.quality_status !== "needs_review")
+    .filter((recipe) => recipe.quality_status !== "needs_review" || (recipe.source === "private_import" && recipe.status === "private"))
     .map((recipe) => {
       const analysis = analyzeRecipeInventoryMatch(recipe, inventoryItems);
       const inventoryMatchCount = inventoryFoodNames.reduce(

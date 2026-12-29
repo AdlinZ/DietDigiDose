@@ -252,6 +252,9 @@ export default function RecipeSubmitScreen() {
         </View>
       </View>
 
+      <TouchableOpacity onPress={() => router.push("/recipe-import")} className="mx-5 mt-3 rounded-2xl bg-brand-soft p-4">
+        <Text className="font-bold text-brand">智能导入 · 仅保存到我的食谱 ›</Text>
+      </TouchableOpacity>
       <View className="mx-5 my-3 flex-row rounded-2xl bg-background-secondary p-1">
         <TabButton active={activeTab === "submit"} label={editingId ? "修改投稿" : "投稿食谱"} onPress={() => setActiveTab("submit")} />
         <TabButton active={activeTab === "mine"} label={`我的食谱 ${myRecipes.length}`} onPress={() => setActiveTab("mine")} />

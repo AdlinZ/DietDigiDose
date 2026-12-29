@@ -18,8 +18,8 @@ export class SqliteKitchenwareRepository implements KitchenwareRepository {
     FROM kitchenware_substitutions s JOIN kitchenware_catalog c ON c.id = s.substitute_catalog_id
     WHERE s.source_catalog_id = ? ORDER BY CASE s.relation_type WHEN 'equivalent' THEN 0 WHEN 'conditional' THEN 1 ELSE 2 END, c.name`)
     .all(catalogId) as Row[]; }
-  async recipeAvailable(recipeId: number) { return Boolean(this.database.prepare(`SELECT id FROM recipes
-    WHERE id = ? AND deleted_at IS NULL AND status = 'approved'`).get(recipeId)); }
+  async recipeAvailable(recipeId: number, userId?: number) { return Boolean(this.database.prepare(`SELECT id FROM recipes
+    WHERE id = ? AND deleted_at IS NULL AND (status = 'approved' OR (status = 'private' AND source = 'private_import' AND author_user_id = ?))`).get(recipeId, userId ?? null)); }
   async requirementsForRecipe(recipeId: number) { return this.database.prepare(`SELECT r.role, r.notes, r.confidence, r.capability_code,
     c.id AS catalog_id, c.name AS catalog_name FROM recipe_kitchenware_requirements r
     LEFT JOIN kitchenware_catalog c ON c.id = r.catalog_id WHERE r.recipe_id = ?

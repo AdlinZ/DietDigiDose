@@ -17,6 +17,7 @@ export class PostgresRecipesRepository implements RecipesRepository {
     if (input.scope === "official") filters.push("r.source <> 'user'");
     else if (input.scope === "community") filters.push("r.source = 'user'");
     else if (input.scope === "personal") {
+      filters[0] = `((${PUBLIC_BOUNDARY}) OR (r.status = 'private' AND r.source = 'private_import' AND r.deleted_at IS NULL AND r.author_user_id = $1))`;
       const user = parameter(input.userId);
       filters.push(`(r.author_user_id = ${user} OR EXISTS(SELECT 1 FROM recipe_favorites f WHERE f.recipe_id = r.id AND f.user_id = ${user}))`);
     }
@@ -43,7 +44,7 @@ export class PostgresRecipesRepository implements RecipesRepository {
       (SELECT COUNT(*)::integer FROM recipes r WHERE ${PUBLIC_BOUNDARY} AND r.source <> 'user'
         AND COALESCE(r.base_data_payload->>'is_primary','true') <> 'false') AS official,
       (SELECT COUNT(*)::integer FROM recipes r WHERE ${PUBLIC_BOUNDARY} AND r.source = 'user') AS community,
-      (SELECT COUNT(*)::integer FROM recipes r WHERE $1::integer IS NOT NULL AND ${PUBLIC_BOUNDARY}
+      (SELECT COUNT(*)::integer FROM recipes r WHERE $1::integer IS NOT NULL AND ((${PUBLIC_BOUNDARY}) OR (r.status = 'private' AND r.source = 'private_import' AND r.deleted_at IS NULL AND r.author_user_id = $1))
         AND (r.author_user_id = $1 OR EXISTS(SELECT 1 FROM recipe_favorites f WHERE f.recipe_id = r.id AND f.user_id = $1))) AS personal,
       (SELECT COUNT(*)::integer FROM recipe_favorites f JOIN recipes r ON r.id = f.recipe_id
         WHERE $1::integer IS NOT NULL AND f.user_id = $1 AND ${PUBLIC_BOUNDARY}) AS favorites`, [userId || null]);
@@ -70,10 +71,20 @@ export class PostgresRecipesRepository implements RecipesRepository {
       ORDER BY r.recipe_id, CASE r.role WHEN 'required' THEN 0 WHEN 'optional' THEN 1 ELSE 2 END, r.id`, [recipeIds])).rows as Row[];
   }
 
+  async findImport(key: string) {
+    const row = (await this.pool.query(`SELECT id FROM recipes WHERE source = 'private_import' AND external_id = $1 AND deleted_at IS NULL`, [key])).rows[0];
+    return row ? Number(row.id) : null;
+  }
+
   async createSubmission(input: RecipeSubmissionWrite) {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      if (input.privateImport) {
+        await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [input.privateImport.key]);
+        const existing = (await client.query("SELECT id FROM recipes WHERE source='private_import' AND external_id=$1 AND deleted_at IS NULL", [input.privateImport.key])).rows[0];
+        if (existing) { await client.query("COMMIT"); return Number(existing.id); }
+      }
       const values = this.createValues(input);
       const result = await client.query(`INSERT INTO recipes
         (title, description, image_url, cook_time, difficulty, calories, protein, carbs, fat, nutrition_json,
@@ -84,6 +95,9 @@ export class PostgresRecipesRepository implements RecipesRepository {
           'user','pending','needs_review','user_declared',$16,$17,$18,$19,$20,$21::jsonb,$22::jsonb,$23::jsonb,
           'User-Submitted-Terms-v1','ugc-v1',$24,CURRENT_TIMESTAMP) RETURNING id`, [...values, `用户 ${input.authorUserId} 投稿`]);
       const recipeId = Number(result.rows[0]!.id);
+      if (input.privateImport) {
+        await client.query(`UPDATE recipes SET source='private_import', status='private', external_id=$1, source_revision=$5, source_attribution=$6, source_url=$7, data_license=NULL, nutrition_basis='unknown', calories=NULL, protein=NULL, carbs=NULL, fat=NULL, difficulty=NULL, serving_size=$2, cook_time=$3 WHERE id=$4`, [input.privateImport.key, input.privateImport.servings, input.privateImport.minutes, recipeId, input.privateImport.revision, input.privateImport.attribution, input.privateImport.url]);
+      }
       await this.replaceRequirements(client, recipeId, input.requirements);
       await client.query("COMMIT");
       return recipeId;
@@ -138,9 +152,9 @@ export class PostgresRecipesRepository implements RecipesRepository {
   async removeFavorite(userId: number, recipeId: number) { await this.pool.query(
     "DELETE FROM recipe_favorites WHERE user_id=$1 AND recipe_id=$2", [userId, recipeId]); }
 
-  async findPublic(recipeId: number) { return ((await this.pool.query(`SELECT r.*,
+  async findPublic(recipeId: number, userId?: number) { return ((await this.pool.query(`SELECT r.*,
     COALESCE(u.username, '食友' || u.id) AS author_username, u.avatar_url AS author_avatar_url
-    FROM recipes r LEFT JOIN users u ON u.id = r.author_user_id WHERE r.id=$1 AND ${PUBLIC_BOUNDARY}`, [recipeId])).rows[0] as Row | undefined) || null; }
+    FROM recipes r LEFT JOIN users u ON u.id = r.author_user_id WHERE r.id=$1 AND ((${PUBLIC_BOUNDARY}) OR (r.status = 'private' AND r.source = 'private_import' AND r.deleted_at IS NULL AND r.author_user_id = $2))`, [recipeId, userId ?? null])).rows[0] as Row | undefined) || null; }
 
   private createValues(input: RecipeSubmissionWrite) {
     const recipe = input.recipe;

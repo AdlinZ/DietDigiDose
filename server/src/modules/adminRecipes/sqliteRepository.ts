@@ -12,7 +12,7 @@ export class SqliteAdminRecipesRepository implements AdminRecipesRepository {
   constructor(database: Database.Database) { this.database = database; }
 
   async list(input: AdminRecipeQuery) {
-    const filters = [input.deleted === "deleted" ? "r.deleted_at IS NOT NULL" : input.deleted === "all" ? "1=1" : "r.deleted_at IS NULL"];
+    const filters = ["COALESCE(r.source, '') <> 'private_import'", input.deleted === "deleted" ? "r.deleted_at IS NOT NULL" : input.deleted === "all" ? "1=1" : "r.deleted_at IS NULL"];
     const values: Array<string | number> = [];
     if (input.source === "user") { filters.push("r.source = ?"); values.push("user"); }
     else if (input.source === "official") filters.push("(r.source IS NULL OR r.source <> 'user')");
@@ -37,7 +37,7 @@ export class SqliteAdminRecipesRepository implements AdminRecipesRepository {
 
   async duplicateSources(excludeRecipeId?: number) {
     return this.database.prepare(`SELECT id, title, ingredients_json, steps_json FROM recipes
-      WHERE deleted_at IS NULL ${excludeRecipeId ? "AND id <> ?" : ""}`).all(...(excludeRecipeId ? [excludeRecipeId] : [])) as Row[];
+      WHERE COALESCE(source,'') <> 'private_import' AND deleted_at IS NULL ${excludeRecipeId ? "AND id <> ?" : ""}`).all(...(excludeRecipeId ? [excludeRecipeId] : [])) as Row[];
   }
 
   async create(input: AdminRecipeWrite, context: AuditContext) {
@@ -65,7 +65,7 @@ export class SqliteAdminRecipesRepository implements AdminRecipesRepository {
         calories=?, protein=?, carbs=?, fat=?, category=?, tags=?, steps_json=?, ingredients_json=?, canonical_key=?,
         source_content_hash=?, serving_size=?, prep_time=?, cuisine=?, meal_types_json=?, required_kitchenware_json=?,
         optional_kitchenware_json=?, source_url=?, data_license=?, source_revision=?, source_attribution=?, updated_at=CURRENT_TIMESTAMP
-        WHERE id=? AND deleted_at IS NULL AND ${adminRecipeUpdateColumns.map(column => `${column} IS ?`).join(" AND ")}`)
+        WHERE id=? AND deleted_at IS NULL AND COALESCE(source,'') <> 'private_import' AND ${adminRecipeUpdateColumns.map(column => `${column} IS ?`).join(" AND ")}`)
         .run(...this.writeValues(input), ...this.metadataValues(input), recipeId, ...adminRecipeExpectedValues(expected));
       if (!result.changes) return false;
       this.replaceRequirements(recipeId, input.requirements);
@@ -75,15 +75,15 @@ export class SqliteAdminRecipesRepository implements AdminRecipesRepository {
     })();
   }
 
-  async find(recipeId: number) { return (this.database.prepare("SELECT * FROM recipes WHERE id = ? AND deleted_at IS NULL")
+  async find(recipeId: number) { return (this.database.prepare("SELECT * FROM recipes WHERE id = ? AND deleted_at IS NULL AND COALESCE(source,'') <> 'private_import'")
     .get(recipeId) as Row | undefined) || null; }
 
   async replaceKitchenware(recipeId: number, required: unknown[], optional: unknown[], requirements: RequirementWrite[], event: AdminAudit) {
     return this.database.transaction(() => {
-      if (!this.database.prepare("SELECT 1 FROM recipes WHERE id = ? AND deleted_at IS NULL").get(recipeId)) return false;
+      if (!this.database.prepare("SELECT 1 FROM recipes WHERE id = ? AND deleted_at IS NULL AND COALESCE(source,'') <> 'private_import'").get(recipeId)) return false;
       this.replaceRequirements(recipeId, requirements);
       this.database.prepare(`UPDATE recipes SET required_kitchenware_json = ?, optional_kitchenware_json = ?,
-        updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`).run(JSON.stringify(required), JSON.stringify(optional), recipeId);
+        updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL AND COALESCE(source,'') <> 'private_import'`).run(JSON.stringify(required), JSON.stringify(optional), recipeId);
       this.insertAudit(event); return true;
     })();
   }
@@ -103,7 +103,7 @@ export class SqliteAdminRecipesRepository implements AdminRecipesRepository {
     const sources = this.database.prepare(`SELECT source, data_license, COUNT(*) AS count FROM recipes WHERE ${COVERAGE_BOUNDARY}
       GROUP BY source, data_license ORDER BY count DESC`).all() as Row[];
     const qualityFailures = this.database.prepare(`SELECT id, title, quality_status, quality_issues_json FROM recipes
-      WHERE deleted_at IS NULL AND (status <> 'approved' OR quality_status = 'needs_review' OR data_license IS NULL
+      WHERE COALESCE(source,'') <> 'private_import' AND deleted_at IS NULL AND (status <> 'approved' OR quality_status = 'needs_review' OR data_license IS NULL
       OR source_content_hash IS NULL) ORDER BY id DESC LIMIT 200`).all() as Row[];
     const duplicates = this.database.prepare("SELECT * FROM recipe_duplicate_candidates WHERE status = 'pending' ORDER BY similarity DESC LIMIT 200").all() as Row[];
     const baselines = (this.database.prepare("SELECT dimension, value, minimum_candidates FROM recipe_coverage_baselines ORDER BY dimension, value").all() as Row[])
@@ -125,12 +125,12 @@ export class SqliteAdminRecipesRepository implements AdminRecipesRepository {
   async reviewQuality(recipeId: number, status: "trusted" | "needs_review", reason: string, event: AdminAudit) {
     return this.reviewTransaction(recipeId, `UPDATE recipes SET quality_status=?, quality_reviewed_by=?,
       quality_reviewed_at=CURRENT_TIMESTAMP, quality_review_reason=?, updated_at=CURRENT_TIMESTAMP
-      WHERE id=? AND deleted_at IS NULL`, [status, event.adminUserId, reason, recipeId], event);
+      WHERE id=? AND deleted_at IS NULL AND COALESCE(source,'') <> 'private_import'`, [status, event.adminUserId, reason, recipeId], event);
   }
 
   async reviewExecution(recipeId: number, execution: import("@dietdigidose/contracts").ReviewedRecipeExecution | null, expected: Row, event: AdminAudit) {
     return this.reviewTransaction(recipeId, `UPDATE recipes SET execution_json=?, updated_at=CURRENT_TIMESTAMP
-      WHERE id=? AND deleted_at IS NULL AND title IS ? AND serving_size IS ? AND cook_time IS ? AND prep_time IS ?
+      WHERE id=? AND deleted_at IS NULL AND COALESCE(source,'') <> 'private_import' AND title IS ? AND serving_size IS ? AND cook_time IS ? AND prep_time IS ?
       AND ingredients_json IS ? AND steps_json IS ? AND required_kitchenware_json IS ? AND optional_kitchenware_json IS ? AND execution_json IS ?`,
     [execution ? JSON.stringify(execution) : null, recipeId, expected.title, expected.serving_size ?? null, expected.cook_time ?? null,
       expected.prep_time ?? null, expected.ingredients_json, expected.steps_json, expected.required_kitchenware_json, expected.optional_kitchenware_json, expected.execution_json ?? null], event);
@@ -141,7 +141,7 @@ export class SqliteAdminRecipesRepository implements AdminRecipesRepository {
       updated_at=CURRENT_TIMESTAMP WHERE id=? AND source='user' AND deleted_at IS NULL`, [reviewerId, reason, recipeId], event); }
 
   async remove(recipeId: number, reviewerId: number, event: AdminAudit) { return this.reviewTransaction(recipeId,
-    "UPDATE recipes SET deleted_at=CURRENT_TIMESTAMP, deleted_by=? WHERE id=? AND deleted_at IS NULL", [reviewerId, recipeId], event); }
+    "UPDATE recipes SET deleted_at=CURRENT_TIMESTAMP, deleted_by=? WHERE id=? AND deleted_at IS NULL AND COALESCE(source,'') <> 'private_import'", [reviewerId, recipeId], event); }
 
   private writeValues(input: AdminRecipeWrite) { return [input.title, input.description, input.imageUrl, input.cookTime, input.difficulty,
     input.calories, input.protein, input.carbs, input.fat, input.category, JSON.stringify(input.tags), JSON.stringify(input.steps),

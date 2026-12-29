@@ -227,16 +227,17 @@ export default function CookingModeScreen() {
     setShowFinishModal(false);
     setRecipeError("");
     const generation = user?.id ? getPrivateStorageGeneration(user.id) : 0;
-    void Promise.all([recipesApi.detail(id), queueItemId ? cookingQueueApi.list(authFetch) : Promise.resolve([])]).then(async ([latestRecipe, queue]) => {
+    void Promise.all([recipesApi.detail(id, authFetch), queueItemId ? cookingQueueApi.list(authFetch) : Promise.resolve([])]).then(async ([latestRecipe, queue]) => {
       if (!active) return;
       const queued = queueItemId ? queue.find(item => item.id === queueItemId && item.recipeId === id) : null;
       if (queueItemId && !queued) throw new Error("队列项目已变化，请返回队列重新开始");
       setQueueContext(queued ?? null);
-      const defaultServings = queued?.plannedServings ?? recipeDefaultServings(latestRecipe) ?? 1;
+      if (latestRecipe.source === "private_import") setAutoSpeechEnabled(false);
+      const defaultServings = queued?.plannedServings ?? recipeDefaultServings(latestRecipe) ?? (latestRecipe.source === "private_import" ? undefined : 1);
       setEatenServings("0");
       const parsedSteps: CookingStep[] = (latestRecipe.steps || []).map((s: string) => ({
         text: s,
-        duration: exactStepSeconds(s),
+        duration: latestRecipe.source === "private_import" ? undefined : exactStepSeconds(s),
       }));
       if (!parsedSteps.length || !latestRecipe.ingredients?.length) throw new Error("菜谱步骤或食材不完整");
       const materials = queued ? queued.ingredients : latestRecipe.ingredients;

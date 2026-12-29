@@ -6,7 +6,7 @@ export interface KitchenwareRepository {
   listCapabilities(): Promise<Row[]>;
   capabilitiesForCatalog(catalogId: number): Promise<Row[]>;
   substitutionsForCatalog(catalogId: number): Promise<Row[]>;
-  recipeAvailable(recipeId: number): Promise<boolean>;
+  recipeAvailable(recipeId: number, userId?: number): Promise<boolean>;
   requirementsForRecipe(recipeId: number): Promise<Row[]>;
   ownedItems(userId: number): Promise<Row[]>;
   substitutionFor(sourceCatalogId: number, ownedCatalogIds: number[]): Promise<Row | null>;

@@ -41,6 +41,7 @@ export type RecipeRequirementWrite = {
 };
 
 export type RecipeSubmissionWrite = {
+  privateImport?: { url: string | null; attribution: string; revision: string; key: string; servings: number | null; minutes: number | null };
   recipe: RecipeInput;
   authorUserId: number;
   canonicalKey: string;

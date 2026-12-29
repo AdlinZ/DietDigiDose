@@ -49,7 +49,8 @@ export type Recipe = {
   steps: string[];
   ingredients: Array<{ name: string; amount: string; group?: string }>;
   serving_size?: number | null;
-  status?: "pending" | "approved" | "rejected";
+  source?: string;
+  status?: "pending" | "approved" | "rejected" | "private";
   quality_status: "trusted" | "estimated" | "needs_review";
   nutrition_basis: "source" | "ingredient_estimate" | "category_fallback";
   nutrition_is_estimated: boolean;

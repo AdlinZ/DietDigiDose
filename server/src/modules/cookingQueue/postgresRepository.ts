@@ -13,7 +13,7 @@ const selectQueue = `SELECT q.*, r.title AS current_title, r.image_url AS curren
   r.cook_time AS current_cook_time, r.calories AS current_calories,
   r.difficulty AS current_difficulty, r.ingredients_json AS current_ingredients_json
   FROM cooking_queue_items q LEFT JOIN recipes r
-    ON r.id = q.recipe_id AND r.deleted_at IS NULL AND r.status = 'approved'`;
+    ON r.id = q.recipe_id AND r.deleted_at IS NULL AND (r.status = 'approved' OR (r.status = 'private' AND r.source = 'private_import' AND r.author_user_id = q.user_id))`;
 const json = (value: unknown) => typeof value === "string" ? value : JSON.stringify(value ?? null);
 
 async function owned(client: Pool | PoolClient, id: string, userId: number) {
@@ -41,9 +41,9 @@ export class PostgresCookingQueueRepository implements CookingQueueRepository {
 
   findOwned(id: string, userId: number) { return owned(this.pool, id, userId); }
 
-  async findApprovedRecipe(recipeId: number) {
+  async findApprovedRecipe(recipeId: number, userId?: number) {
     const result = await this.pool.query(`SELECT id, title, image_url, cook_time, calories, difficulty, ingredients_json
-      FROM recipes WHERE id = $1 AND deleted_at IS NULL AND status = 'approved'`, [recipeId]);
+      FROM recipes WHERE id = $1 AND deleted_at IS NULL AND (status = 'approved' OR (status = 'private' AND source = 'private_import' AND author_user_id = $2))`, [recipeId, userId ?? null]);
     return (result.rows[0] as QueueRecipe | undefined) ?? null;
   }
 

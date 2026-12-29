@@ -184,6 +184,13 @@ export class AIRuntimeService {
     return runtimePolicySchema.parse(values.AI_RUNTIME_POLICY ? JSON.parse(values.AI_RUNTIME_POLICY) : {});
   }
 
+  async recipeImportConfig(kind: "text" | "image") {
+    const settings = await this.settings();
+    const revision = this.resourceDocument(settings).revision;
+    const config = kind === "image" ? (await this.config(settings)).vision : await this.agentConfig("RECIPE", settings);
+    return { config, revision, systemPrompt: settings.AI_SYSTEM_PROMPT, policy: await this.runtimePolicy(settings) };
+  }
+
   async agentConfig(agent: AIAgentRole, settings?: Record<string, string>) {
     const values = settings || await this.settings();
     const resolved = resolveResourceService(this.resourceDocument(values), agent.toLowerCase() as ServiceId, this.resolveConfig(values), values);

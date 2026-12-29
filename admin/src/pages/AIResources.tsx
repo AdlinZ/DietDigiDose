@@ -8,7 +8,7 @@ import { capabilities, UnsupportedResourceConfiguration, validateConfiguration, 
   type Capability, type ServiceId, type Resource, type ResourceConfiguration, type ResourceUpdate, type Target } from '../services/aiResources';
 import './AIResources.css';
 
-const labels: Record<string, string> = { chat: '对话', vision: '图像分析', asr: '语音转写', supervisor: '主助手', nutrition: '营养规划', recipe: '食谱', operations: '操作执行' };
+const labels: Record<string, string> = { chat: '对话', vision: '图像分析', asr: '语音转写', supervisor: '主助手', nutrition: '营养规划', recipe: '食谱', operations: '操作执行', tts: '云端语音合成', search: '搜索', fetch: '网页读取' };
 function TargetFields({ value, capability, resources, onChange }: { value: Target; capability: Capability; resources: Resource[]; onChange: (t: Target) => void }) {
   const available = resources.filter(r => r.kind === 'legacy' ? r.scope === capability : r.kind === 'connection' && r.models.some(m => m.capabilities.includes(capability)));
   const selected = resources.find(r => r.id === value.resourceId);
@@ -28,6 +28,8 @@ export default function AIResources({ page }: { page: 'providers' | 'services' }
   const actionController = useRef<AbortController | null>(null);
   const reads = useRef(createLatestRequest()), busy = useRef(false), lifecycle = useRef({ generation: 0 });
   const dirty = !!draft && !!saved && JSON.stringify(draft) !== JSON.stringify(writableConfiguration(saved));
+  const conflict = !!saved?.lifecycle?.conflict;
+  const impact = saved?.lifecycle?.changedServices.map(id => labels[id] || id).join('、') || '无服务绑定变化';
   const blocker = useBlocker(dirty || saving);
   useEffect(() => {
     if (blocker.state === 'blocked') {
@@ -63,7 +65,7 @@ export default function AIResources({ page }: { page: 'providers' | 'services' }
     return () => { requests.cancel(); actionController.current?.abort(); owner.generation++; };
   }, [fetchConfiguration]);
   async function save() {
-    if (!draft || busy.current || needsReload) return;
+    if (!draft || busy.current || needsReload || conflict) return;
     const validation = validateConfiguration(draft); if (validation) { setError(validation); return; }
     if (draft.resources.some(r => r.kind !== 'legacy' && r.credential?.action === 'clear') && !window.confirm('确定清空所选资源的密钥？发布后生效，保存草稿不会影响当前请求。')) return;
     busy.current = true; setSaving(true); setError(''); setNotice(''); reads.current.cancel();
@@ -80,8 +82,8 @@ export default function AIResources({ page }: { page: 'providers' | 'services' }
     } finally { if (owner === lifecycle.current.generation) { busy.current = false; setSaving(false); setTesting(false); } }
   }
   async function actOnDraft(action: 'test' | 'publish' | 'discard', service?: ServiceId) {
-    if (!saved?.lifecycle?.pending || dirty || busy.current || needsReload) return;
-    if (action === 'publish' && !window.confirm(`发布草稿版本 ${saved.revision}？影响服务：${saved.lifecycle.changedServices.join('、') || '无绑定变化'}；旧配置/策略字段：${saved.lifecycle.changedSettings.join('、') || '无'}。后续请求使用新配置，在途请求保持原版本。`)) return;
+    if (!saved?.lifecycle?.pending || (conflict && action !== 'discard') || dirty || busy.current || needsReload) return;
+    if (action === 'publish' && !window.confirm(`发布草稿版本 ${saved.revision}？影响服务：${impact}；旧配置/策略字段：${saved.lifecycle.changedSettings.join('、') || '无'}。后续请求使用新配置，在途请求保持原版本。`)) return;
     setTesting(action === 'test');
     if (action === 'discard' && !window.confirm('放弃整份已保存草稿（包括参数与策略），恢复为已发布配置？')) return;
     busy.current = true; setSaving(true); setError(''); setNotice(''); reads.current.cancel();
@@ -102,9 +104,9 @@ export default function AIResources({ page }: { page: 'providers' | 'services' }
     <div className="ai-note">保存仅更新草稿。“校验草稿配置”不调用供应商；视觉探针发送一张合成色条图并核对结果；其他连接探针只发文本。探针可能产生费用，通过也不代表生产识别准确率。测试通过后可确认影响并发布。</div>
     {loading && <p role="status">正在读取配置…</p>}{error && <p role="alert" className="admin-error">{error}</p>}{notice && <p role="status">{notice}</p>}
     {saved && draft && <form onSubmit={e => { e.preventDefault(); void save(); }}>
-      <p className="admin-muted">版本 {saved.revision} · {saved.lifecycle?.pending ? '草稿待发布' : '已发布 / 沿用旧配置'} · 已发布资源版本 {saved.lifecycle?.publishedRevision ?? saved.revision} · {saved.lifecycle?.test?.revision === saved.revision ? `${saved.lifecycle.test.scope === 'vision-probe' ? '合成图片识别探针' : saved.lifecycle.test.scope === 'connection-probe' ? `${saved.lifecycle.test.service} 文本连接探针` : '配置校验'}${saved.lifecycle.test.success ? '通过' : '失败'}（非生产能力验证）` : '本版本未测试'} · {dirty ? '有未保存修改' : '与读取结果一致'}</p>
-      {saved.lifecycle && <div className="ai-note">发布影响：{saved.lifecycle.changedServices.join('、') || '无服务绑定变化'}；旧配置/策略字段：{saved.lifecycle.changedSettings.join('、') || '无'}。{saved.lifecycle.conflict && '发布基线已变更，禁止发布；请重新核对配置。'}</div>}
-      <fieldset disabled={saving || loading || needsReload}>
+      <p className="admin-muted">版本 {saved.revision} · {saved.lifecycle?.pending ? '草稿待发布' : '已发布 / 沿用旧配置'} · 已发布资源版本 {saved.lifecycle?.publishedRevision ?? saved.revision} · {!saved.lifecycle?.pending ? '无待发布草稿' : saved.lifecycle.test?.revision === saved.revision ? `${saved.lifecycle.test.scope === 'vision-probe' ? '合成图片识别探针' : saved.lifecycle.test.scope === 'connection-probe' ? `${saved.lifecycle.test.service} 文本连接探针` : '配置校验'}${saved.lifecycle.test.success ? '通过' : '失败'}（非生产能力验证）` : '本版本未测试'} · {dirty ? '有未保存修改' : '与读取结果一致'}</p>
+      {saved.lifecycle && <div className="ai-note">发布影响：{impact}；旧配置/策略字段：{saved.lifecycle.changedSettings.join('、') || '无'}。{saved.lifecycle.conflict && '发布基线已变更。请核对已发布配置，放弃已保存草稿后重新编辑。'}</div>}
+      <fieldset disabled={saving || loading || needsReload || conflict}>
         {page === 'providers' ? <>
           <button type="button" className="admin-button" onClick={() => {
             let i = 1; while ([...saved.resources, ...draft.resources].some(r => r.id === `web-${i}`)) i++;
@@ -162,7 +164,7 @@ export default function AIResources({ page }: { page: 'providers' | 'services' }
           <p className="admin-muted">继承角色可能保留旧模型覆盖；新连接目录需包含该模型，否则请独立绑定。调用预算、提示词、工具权限、TTS 回退与本地语音优先策略沿用现有设置。工具配置不改变 Agent 的批准与外传策略。</p>
         </>}
       </fieldset>
-      <div className="ai-savebar">{testing && <button type="button" className="admin-button" onClick={() => actionController.current?.abort()}>取消测试</button>}<span>{saving ? '正在保存，请勿离开…' : '保存整份草稿，测试并确认影响后发布'}</span><button type="button" className="admin-button" disabled={saving || loading || !dirty} onClick={() => { if (window.confirm('放弃未保存修改？')) { setDraft(writableConfiguration(saved)); setError(''); setNotice(''); } }}>取消修改</button><button className="admin-button" type="submit" disabled={saving || loading || needsReload || !dirty}>保存草稿</button><button type="button" className="admin-button" disabled={saving || loading || needsReload || dirty || !saved.lifecycle?.pending} onClick={() => void actOnDraft('test')}>校验草稿配置</button><button type="button" className="admin-button" disabled={saving || loading || needsReload || dirty || !saved.lifecycle?.pending || saved.lifecycle.conflict || saved.lifecycle.test?.revision !== saved.revision || !saved.lifecycle.test?.success} onClick={() => void actOnDraft('publish')}>确认影响并发布</button><button type="button" className="admin-button" disabled={saving || loading || needsReload || dirty || !saved.lifecycle?.pending} onClick={() => void actOnDraft('discard')}>放弃已保存草稿</button></div>
+      <div className="ai-savebar">{testing && <button type="button" className="admin-button" onClick={() => actionController.current?.abort()}>取消测试</button>}<span>{testing ? '正在测试草稿…' : saving ? '正在处理，请勿离开…' : conflict ? '发布基线已变更，请核对后放弃草稿' : saved.lifecycle?.pending && !dirty ? '草稿版本 ' + saved.revision + ' · 影响：' + impact : '保存整份草稿，测试并确认影响后发布'}</span><button type="button" className="admin-button" disabled={saving || loading || !dirty} onClick={() => { if (window.confirm('放弃未保存修改？')) { setDraft(writableConfiguration(saved)); setError(''); setNotice(''); } }}>取消修改</button><button className="admin-button" type="submit" disabled={saving || loading || needsReload || conflict || !dirty}>保存草稿</button><button type="button" className="admin-button" disabled={saving || loading || needsReload || conflict || dirty || !saved.lifecycle?.pending} onClick={() => void actOnDraft('test')}>校验草稿配置</button><button type="button" className="admin-button" disabled={saving || loading || needsReload || dirty || !saved.lifecycle?.pending || saved.lifecycle.conflict || saved.lifecycle.test?.revision !== saved.revision || !saved.lifecycle.test?.success} onClick={() => void actOnDraft('publish')}>确认影响并发布</button><button type="button" className="admin-button" disabled={saving || loading || needsReload || dirty || !saved.lifecycle?.pending} onClick={() => void actOnDraft('discard')}>放弃已保存草稿</button></div>
     </form>}
   </div>;
 }

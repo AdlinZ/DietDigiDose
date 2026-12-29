@@ -1,6 +1,6 @@
 import { createLatestRequest } from "../utils/latestRequest";
 import { legacyConfigPatch } from "../services/legacyAIConfig";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Bot, Key, Globe, Cpu, Zap, Save, CheckCircle2, AlertCircle, RefreshCw, Mic, SlidersHorizontal, Image } from "lucide-react";
 import api from "../services/api";
 
@@ -53,6 +53,9 @@ const mutedClass = "text-xs text-text-muted";
 
 const policyInputClass = "w-full border rounded p-2";
 
+const taskPolicyDefaults = { ttsModel: "", mealPhotoMinConfidence: 0.65, mealPhotoOutput: "estimate",
+    mealPhotoGuidance: "", receiptGuidance: "", inventoryPhotoGuidance: "", chatPhotoGuidance: "" };
+
 export default function AIConfig() {
   // 全局默认配置
   const [apiKey, setApiKey] = useState("");
@@ -96,8 +99,6 @@ export default function AIConfig() {
   const [asrBaseUrl, setAsrBaseUrl] = useState("");
   const [asrModel, setAsrModel] = useState("FunAudioLLM/SenseVoiceSmall");
 
-  const taskPolicyDefaults = { ttsModel: "", mealPhotoMinConfidence: 0.65, mealPhotoOutput: "estimate",
-    mealPhotoGuidance: "", receiptGuidance: "", inventoryPhotoGuidance: "", chatPhotoGuidance: "" };
   const [taskPolicy, setTaskPolicy] = useState({ ...taskPolicyDefaults, mealPhotoMinConfidence: "0.65" });
 
   // 人设提示词
@@ -121,7 +122,7 @@ export default function AIConfig() {
   const [showKeys, setShowKeys] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
 
-  const fetchConfig = async () => {
+  const fetchConfig = useCallback(async () => {
     const owner = lifecycle.current, request = reads.current.begin();
     try {
       setLoading(true);
@@ -156,13 +157,13 @@ export default function AIConfig() {
     } finally {
       if (owner === lifecycle.current && request.isLatest()) setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     const owner = lifecycle, pendingReads = reads.current;
     fetchConfig();
     return () => { owner.current++; pendingReads.cancel(); };
-  }, []);
+  }, [fetchConfig]);
 
   const handleApplyPreset = (preset: (typeof PROVIDER_PRESETS)[0]) => {
     setBaseUrl(preset.baseUrl);

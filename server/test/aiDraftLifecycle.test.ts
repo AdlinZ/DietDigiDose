@@ -176,3 +176,35 @@ test('publishes vision and TTS policy together and pins the earlier settings dur
     });
   } finally { db.close(); }
 });
+
+test('stale baseline blocks probes and edits before external work, but can be discarded once', async () => {
+  const { db, service } = setup();
+  try {
+    await service.saveResourceConfiguration(update());
+    await service.saveSettings([{ key: 'AI_MODEL', value: 'other-writer' }]);
+    let probes = 0;
+    await assert.rejects(service.testDraft(1, { service: 'chat', run: async () => { probes++; return { latencyMs: 1 }; } }), /版本/);
+    assert.equal(probes, 0);
+    await assert.rejects(service.saveResourceConfiguration(update(1)), /版本/);
+    const cleared = await service.discardDraft(1);
+    await assert.rejects(service.discardDraft(cleared.revision), /版本/);
+    assert.equal((await service.config()).chat.model, 'other-writer');
+  } finally { db.close(); }
+});
+
+test('speech impact follows individual legacy credential and URL fallbacks despite independent chat binding', async () => {
+  const { db, service } = setup();
+  try {
+    await service.saveResourceConfiguration(update()); await publish(service, 1);
+    const independent = new AIRuntimeService(new SqliteAIRuntimeRepository(db), {
+      AI_API_KEY: 'legacy-synthetic', TTS_API_KEY: 'speech-synthetic', TTS_BASE_URL: 'https://tts.invalid',
+    });
+    for (const [key, value] of [['AI_CHAT_API_KEY', 'new-synthetic'], ['AI_CHAT_BASE_URL', 'https://chat.invalid']]) {
+      const { values, revision } = await service.draftSettingsSnapshot();
+      await service.saveValidatedSettings([{ key, value }], values, revision);
+      assert.deepEqual((await service.resourceConfiguration()).lifecycle.changedServices, ['tts']);
+      assert.deepEqual((await independent.resourceConfiguration()).lifecycle.changedServices, []);
+      await service.discardDraft(revision + 1);
+    }
+  } finally { db.close(); }
+});

@@ -718,6 +718,7 @@ export default function CookingModeScreen() {
       timer.finish();
 
       setShowFinishModal(false);
+      const share = { text: "晒饭", onPress: () => router.replace("/post-create", { source: "meal:" + result.prepared_meal?.id }) };
       Alert.alert(
         result.repeated ? "已完成" : "烹饪完成！",
         `制作已保存，${result.prepared_meal?.remaining_servings ?? 0} 份留待吃${result.diet_record ? "，实际食用已记入饮食" : "，尚未新增摄入"}${
@@ -727,10 +728,10 @@ export default function CookingModeScreen() {
         }。`,
         fromQueue
           ? [
-            { text: "继续下一道", onPress: () => router.replace("/cooking-queue") },
+            share, { text: "继续下一道", onPress: () => router.replace("/cooking-queue") },
             { text: "查看待吃餐", onPress: () => router.replace("/prepared-meals") },
           ]
-          : [{ text: "查看待吃餐", onPress: () => router.replace("/prepared-meals") }]
+          : [share, { text: "查看待吃餐", onPress: () => router.replace("/prepared-meals") }]
       );
     } catch (error) {
       Alert.alert("完成失败", error instanceof Error ? error.message : "请稍后重试");

@@ -196,6 +196,7 @@ function PreparedMealsAccount({ userId, generation }: { userId?: number; generat
       {!loading && !error && !meals.some(meal => meal.remaining_servings > 0) ? <Text className="text-copy-muted">还没有待吃餐。完成制作时可保存剩余份量。</Text> : null}
       <TouchableOpacity onPress={() => setShowHistory(value => !value)}><Text className="text-brand">{showHistory ? "只看待吃餐" : "同时查看已吃完或丢弃的制作记录"}</Text></TouchableOpacity>
       {meals.filter(meal => showHistory || meal.remaining_servings > 0).map(meal => <View key={meal.id} className="rounded-2xl bg-surface border border-line p-4 gap-2">
+        <TouchableOpacity onPress={() => router.push("/post-create", { source: "meal:" + meal.id })}><Text className="py-2 font-bold text-brand">用这次制作晒饭</Text></TouchableOpacity>
         <Text className="font-bold text-lg text-ink">{meal.food_name}</Text><Text className="text-brand">剩余 {meal.remaining_servings} / 制作 {meal.produced_servings} 份</Text>
         <Text className="text-copy-muted text-xs">{meal.planned_date ? `计划 ${meal.planned_date} ${meal.meal_type}` : "尚未安排餐次"} · {meal.storage_location || "存放条件未记录"}</Text>
         {meal.allocations?.filter(row => row.status === "active" || row.status === "conflict").map(row => <Text key={row.id} className={row.status === "conflict" ? "text-danger text-sm" : "text-copy-muted text-sm"}>{row.plannedDate} · {mealLabel(row.mealType)} · {row.remainingServings} 份{row.status === "conflict" ? " · 安排冲突，请核对餐单" : ""}</Text>)}

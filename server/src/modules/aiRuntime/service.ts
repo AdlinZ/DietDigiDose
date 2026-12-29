@@ -12,7 +12,7 @@ export const AI_SETTING_KEYS = [
   "AI_VISION_API_KEY", "AI_VISION_BASE_URL", "AI_VISION_MODEL",
   "AI_ASR_API_KEY", "AI_ASR_BASE_URL", "AI_ASR_MODEL",
   "AI_SUPERVISOR_MODEL", "AI_NUTRITION_MODEL", "AI_RECIPE_MODEL", "AI_OPERATIONS_MODEL",
-  "AI_SYSTEM_PROMPT", "AI_RUNTIME_POLICY", RESOURCE_SETTING_KEY,
+  "AI_DRAFT_PROMPT", "AI_SYSTEM_PROMPT", "AI_RUNTIME_POLICY", RESOURCE_SETTING_KEY,
 ] as const;
 
 export const AI_DRAFT_KEY = "AI_CONFIGURATION_DRAFT_V1";
@@ -218,7 +218,7 @@ export class AIRuntimeService {
       const resolve = (doc: typeof document, settings: Record<string, string>) => serviceIds.includes(service as ServiceId)
         ? resolveResourceService(doc, service as ServiceId, this.resolveConfig(settings), settings)
         : resolveToolService(doc, service as ToolServiceId);
-      if (serviceIds.includes(service as ServiceId) && ["AI_RUNTIME_POLICY", "AI_SYSTEM_PROMPT"].some(key => values[key] !== all[key])) return true;
+      if (serviceIds.includes(service as ServiceId) && ["AI_RUNTIME_POLICY", "AI_SYSTEM_PROMPT", "AI_DRAFT_PROMPT"].some(key => values[key] !== all[key])) return true;
       const comparable = (value: object) => Object.fromEntries(Object.entries(value).filter(([key]) => key !== "revision"));
       return JSON.stringify(comparable(resolve(document, values))) !== JSON.stringify(comparable(resolve(published, all)));
     });

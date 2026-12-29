@@ -9,6 +9,7 @@ export type PostListInput = {
   snapshotMaxId?: number; limit: number; offset: number;
 };
 export type CreatePostInput = {
+  requestKey?: string;
   userId: number; username: string; avatarUrl: string | null; category: string; content: string; imageUrls: string[];
   eventStartAt: string | null; eventEndAt: string | null; questionStatus: string | null; ipLocation: string | null;
   linkedRecipeId: number | null;

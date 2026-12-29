@@ -1,3 +1,4 @@
+import { postRequestHash, replayPost } from "./postRequest.js";
 import type { Pool, PoolClient, QueryResultRow } from "pg";
 import type { CommunityRepository } from "./repository.js";
 import type {
@@ -35,6 +36,17 @@ export class PostgresCommunityRepository implements CommunityRepository {
 
   constructor(pool: Pool) { this.pool = pool; }
 
+  async draftSources(userId: number, key?: string) {
+    const sql = `SELECT * FROM (
+        SELECT 'meal:' || id AS key, food_name AS name, reported_cooking_minutes AS minutes,
+          NULL AS amount, CAST(produced_at AS TEXT) AS day FROM prepared_meals WHERE user_id=$1
+        UNION ALL
+        SELECT 'diet:' || id, food_name, NULL, amount, CAST(recorded_at AS TEXT)
+          FROM diet_records WHERE user_id=$1
+      ) AS sources` +
+      (key ? " WHERE key=$2" : " ORDER BY day DESC LIMIT 30");
+    return (await this.pool.query(sql, key ? [userId, key] : [userId])).rows;
+  }
   async authUser(userId: number) {
     return row(await this.pool.query("SELECT id,username,avatar_url,role,is_verified_expert FROM users WHERE id=$1", [userId])) as Awaited<ReturnType<CommunityRepository["authUser"]>>;
   }
@@ -168,12 +180,25 @@ export class PostgresCommunityRepository implements CommunityRepository {
 
   async createPost(input: CreatePostInput) {
     return this.tx(async (client) => {
+      const { userId, requestKey } = input;
+      if (requestKey) {
+        await this.lock(client, `community:create:${userId}:${requestKey}`);
+        const receipt = row(await client.query("SELECT post_id, request_hash FROM community_post_create_requests WHERE user_id=$1 AND request_key=$2", [userId, requestKey]));
+        if (receipt) {
+          const post = row(await client.query(`${postSelect(1)} WHERE p.id=$2 AND p.user_id=$1 AND p.deleted_at IS NULL`, [userId, receipt.post_id]));
+          return replayPost(receipt, postRequestHash(input), post);
+        }
+      }
       if (input.linkedRecipeId && !(await client.query(`SELECT 1 FROM recipes WHERE id=$1 AND deleted_at IS NULL
         AND status='approved' AND COALESCE(quality_status,'trusted')<>'needs_review'`, [input.linkedRecipeId])).rowCount) return { kind: "linked_recipe_not_public" as const };
       const inserted = row(await client.query(`INSERT INTO community_posts (user_id,username,avatar_url,category,content,image_url,image_urls,event_start_at,event_end_at,
         question_status,ip_location,linked_recipe_id,likes_count) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,0) RETURNING id`,
       [input.userId, input.username, input.avatarUrl, input.category, input.content, input.imageUrls[0] || null,
         input.imageUrls.length ? JSON.stringify(input.imageUrls) : null, input.eventStartAt, input.eventEndAt, input.questionStatus, input.ipLocation, input.linkedRecipeId]))!;
+      if (requestKey) {
+        await client.query("INSERT INTO community_post_create_requests(user_id,request_key,request_hash,post_id) VALUES($1,$2,$3,$4)",
+          [userId, requestKey, postRequestHash(input), inserted.id]);
+      }
       const post = row(await client.query(`${postSelect(1)} WHERE p.id=$2`, [input.userId, inserted.id]))!;
       return { kind: "created" as const, post };
     });

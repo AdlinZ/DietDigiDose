@@ -2456,6 +2456,16 @@ migrations.push({ version: 90, name: "verified_email_recovery", up(database) {
   ); CREATE INDEX idx_email_auth_user ON email_auth_challenges(user_id, expires_at);`);
 } });
 
+migrations.push({ version: 91, name: "community_post_create_requests", up(database) {
+  database.exec(`CREATE TABLE community_post_create_requests (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    request_key TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    post_id INTEGER REFERENCES community_posts(id) ON DELETE SET NULL,
+    PRIMARY KEY(user_id, request_key)
+  ); CREATE INDEX idx_community_post_request_post ON community_post_create_requests(post_id);`);
+} });
+
 export function runMigrations(database: Database.Database) {
   database.exec(`
     CREATE TABLE IF NOT EXISTS schema_migrations (

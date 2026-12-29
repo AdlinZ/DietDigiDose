@@ -4,6 +4,7 @@ import type {
 } from "./types.js";
 
 export interface CommunityRepository {
+  draftSources(userId: number, key?: string): Promise<Row[]>;
   authUser(userId: number): Promise<AuthUser | null>;
   searchUsers(viewerId: number | null, pattern: string): Promise<Row[]>;
   following(userId: number): Promise<Row[]>;

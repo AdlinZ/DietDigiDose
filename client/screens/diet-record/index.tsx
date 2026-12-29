@@ -777,6 +777,9 @@ export default function DietRecordScreen() {
                           ) : null}
                         </View>
                         <Text className="mt-1 text-[10px] text-copy-muted">{record.amount}</Text>
+                        <TouchableOpacity onPress={() => router.push("/post-create", { source: "diet:" + record.id })}>
+                          <Text className="py-2 text-xs font-bold text-brand">用这条食记晒饭</Text>
+                        </TouchableOpacity>
                       </View>
                       <View className="ml-2 items-end">
                         <Text className="text-xs font-black text-brand">{record.calories == null ? "—" : record.calories}</Text>

@@ -28,6 +28,7 @@ function publicComment(comment: Row) { const { nickname:_nickname,...value}=comm
 export class CommunityService {
   private readonly repository: CommunityRepository;
 
+  draftSources(userId: number, key?: string) { return this.repository.draftSources(userId, key); }
   constructor(repository: CommunityRepository) { this.repository = repository; }
   authUser(userId:number|undefined) { return userId?this.repository.authUser(userId):Promise.resolve(null); }
   searchUsers(viewerId:number|null,query:unknown) { const value=String(query||"").trim(); return this.repository.searchUsers(viewerId,`%${value.replace(/[%_\\]/g,"\\$&")}%`); }
@@ -75,7 +76,7 @@ export class CommunityService {
     const category=["寻味","榜单","活动","问答"].includes(body.category)?body.category:"寻味"; let start:string|null=null,end:string|null=null;
     if(category==="活动") { start=String(body.event_start_at||"").trim(); end=String(body.event_end_at||"").trim(); const a=new Date(start).getTime(),b=new Date(end).getTime();
       if(!start||!end||!Number.isFinite(a)||!Number.isFinite(b))throw new CommunityError(400,"活动需要填写有效的开始和结束日期"); if(b<a)throw new CommunityError(400,"活动结束日期不能早于开始日期"); }
-    const result=await this.repository.createPost({ userId:user.id,username:user.username||`食友${user.id}`,avatarUrl:user.avatar_url,category,content,imageUrls,
+    const result=await this.repository.createPost({ requestKey:body.idempotency_key,userId:user.id,username:user.username||`食友${user.id}`,avatarUrl:user.avatar_url,category,content,imageUrls,
       eventStartAt:start,eventEndAt:end,questionStatus:category==="问答"?"open":null,ipLocation,linkedRecipeId:body.linked_recipe_id?Number(body.linked_recipe_id):null });
     if(result.kind==="linked_recipe_not_public")throw new CommunityError(400,"关联菜谱不存在、尚未公开或需要复核","LINKED_RECIPE_NOT_PUBLIC"); return serializePost(result.post); }
   async toggleJoin(userId:number,postId:number) { const result=await this.repository.toggleJoin(userId,postId,Date.now()); if(result.kind==="not_found")throw new CommunityError(404,"活动不存在");

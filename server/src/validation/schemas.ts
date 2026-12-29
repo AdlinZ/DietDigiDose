@@ -244,6 +244,7 @@ const communityImage = z.string().trim().max(2048, "图片 URL 过长").refine(
   "图片必须来自受控对象存储",
 );
 export const communityPostSchema = z.object({
+  idempotency_key: z.string().uuid().optional(),
   content: z.string().trim().max(5000, "动态内容不能超过 5000 个字符").default(""),
   image_url: communityImage.nullable().optional(),
   image_urls: z.array(communityImage).max(9, "最多上传 9 张图片").optional(),
@@ -719,6 +720,7 @@ export const adminAIConfigSchema = z.object({
   asrApiKey: z.string().trim().max(1000).optional(),
   asrBaseUrl: optionalUrlSchema,
 
+  draftPrompt: z.string().trim().max(2000).optional(),
   systemPrompt: z.string().trim().max(12_000, "人设提示词不能超过 12000 个字符").refine(value => !value || value.length >= 20, "人设提示词至少需要 20 个字符，或留空恢复默认").optional(),
 }).strict().refine((value) => Object.keys(value).length > 0, "至少提供一个需要更新的字段");
 export const adminAIConfigTestSchema = z.object({

@@ -17,6 +17,7 @@ const emptyLevel: LevelSource = {
 
 function repository(overrides: Partial<CommunityRepository> = {}): CommunityRepository {
   return {
+    draftSources: async () => [],
     authUser: async () => null,
     searchUsers: async () => [],
     following: async () => [],

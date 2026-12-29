@@ -717,6 +717,7 @@ export default function DietRecordScreen({ embedded = false, historyTarget, pane
                       <Text className="text-xs leading-5 text-copy-muted">{nutrition||"未记录营养"}</Text>
                     </View>{record.image_url?<Image source={{uri:record.image_url}} className="h-11 w-11 rounded-xl bg-kitchen-sand"/>:null}
                   </TouchableOpacity>
+                  <TouchableOpacity accessibilityRole="button" accessibilityLabel={"用这条食记晒饭 "+record.food_name} onPress={() => router.push("/post-create", { source: "diet:" + record.id })} className="min-h-11 justify-center"><Text className="text-xs font-bold text-brand">晒饭</Text></TouchableOpacity>
                   <TouchableOpacity onPress={()=>openEditModal(record)} accessibilityRole="button" accessibilityLabel={"操作"+record.food_name} className="h-11 w-9 shrink-0 items-center justify-center"><FontAwesome6 name="ellipsis-vertical" size={14} colorClassName="accent-copy-muted" /></TouchableOpacity>
                 </View>;
               }) : <View className="items-center gap-2 py-10"><FontAwesome6 name="utensils" size={24} colorClassName="accent-copy-muted"/><Text className="text-sm font-bold text-ink">还没有饮食记录</Text><Text className="text-xs text-copy-muted">{isSelectedToday?"记录今天的第一餐":"为这一天补记一餐"}</Text><TouchableOpacity accessibilityRole="button" accessibilityLabel="手动记录第一餐" onPress={()=>openAddModal()} className="min-h-11 justify-center"><Text className="text-sm font-bold text-brand">手动记录</Text></TouchableOpacity></View>}

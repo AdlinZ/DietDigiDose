@@ -1,10 +1,10 @@
 {
   "version": 1,
   "generatedFrom": "SQLite schema after initDatabase() and all schema_migrations",
-  "sourceSchemaSha256": "176b213082121c047924578d99e5f9c67ac8d92406cc1595bc9120263996987e",
-  "tableCount": 121,
-  "indexCount": 175,
-  "foreignKeyCount": 193,
+  "sourceSchemaSha256": "1d886a90923804839c5358548dfb8bb84bc39979806d8e305060252180e65290",
+  "tableCount": 122,
+  "indexCount": 176,
+  "foreignKeyCount": 195,
   "tables": [
     {
       "name": "account_reauth_grants",
@@ -1866,6 +1866,60 @@
           "postgresType": "timestamp with time zone",
           "transform": "SQLite UTC datetime -> timestamptz",
           "nullable": false
+        }
+      ]
+    },
+    {
+      "name": "community_post_create_requests",
+      "autoIncrement": false,
+      "primaryKey": [
+        "user_id",
+        "request_key"
+      ],
+      "foreignKeys": [
+        {
+          "column": "post_id",
+          "referencedTable": "community_posts",
+          "referencedColumn": "id",
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        },
+        {
+          "column": "user_id",
+          "referencedTable": "users",
+          "referencedColumn": "id",
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        }
+      ],
+      "columns": [
+        {
+          "name": "user_id",
+          "sqliteType": "INTEGER",
+          "postgresType": "integer",
+          "transform": "identity",
+          "nullable": false
+        },
+        {
+          "name": "request_key",
+          "sqliteType": "TEXT",
+          "postgresType": "text",
+          "transform": "identity",
+          "nullable": false
+        },
+        {
+          "name": "request_hash",
+          "sqliteType": "TEXT",
+          "postgresType": "text",
+          "transform": "identity",
+          "nullable": false
+        },
+        {
+          "name": "post_id",
+          "sqliteType": "INTEGER",
+          "postgresType": "integer",
+          "transform": "identity",
+          "nullable": true
         }
       ]
     },

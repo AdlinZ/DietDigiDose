@@ -2,7 +2,13 @@ import { communityBookmarkResponseSchema } from "@dietdigidose/contracts";
 import { requestJson, publicFetch, type ApiFetch } from "./client";
 import type { CommunityPost } from "./types";
 
+export type DraftSource = { key: string; name: string; day: string; minutes?: number; amount?: string };
+export type MealDraft = { title: string; content: string; topics: string; candidate: string | null; uncertain: boolean };
 export const communityApi = {
+  draftSources: (fetch: ApiFetch, key?: string) => requestJson<DraftSource[]>(fetch,
+    "/api/v1/community/draft-sources" + (key ? "?key=" + encodeURIComponent(key) : ""), { cache: "no-store" }),
+  draft: (fetch: ApiFetch, input: unknown, signal: AbortSignal) => requestJson<MealDraft>(fetch, "/api/v1/community/draft",
+    { method: "POST", body: JSON.stringify(input), signal }),
   posts: <T = CommunityPost>(query = "", apiFetch: ApiFetch = publicFetch) => requestJson<T[]>(apiFetch, `/api/v1/community/posts${query}`),
   postPage: <T = CommunityPost>(query = "", apiFetch: ApiFetch = publicFetch) => requestJson<{ items: T[]; nextCursor: string | null }>(apiFetch, `/api/v1/community/posts${query}`),
   users: <T>(apiFetch: ApiFetch, query: string) => requestJson<T[]>(apiFetch, `/api/v1/community/users?query=${encodeURIComponent(query)}`),

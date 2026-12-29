@@ -75,7 +75,7 @@ export function createAdminAIConfigRouter() {
         baseUrl: "AI_BASE_URL", model: "AI_MODEL", chatBaseUrl: "AI_CHAT_BASE_URL", chatModel: "AI_CHAT_MODEL",
         visionBaseUrl: "AI_VISION_BASE_URL", visionModel: "AI_VISION_MODEL", asrBaseUrl: "AI_ASR_BASE_URL", asrModel: "AI_ASR_MODEL",
         supervisorModel: "AI_SUPERVISOR_MODEL", nutritionModel: "AI_NUTRITION_MODEL", recipeModel: "AI_RECIPE_MODEL", operationsModel: "AI_OPERATIONS_MODEL",
-        systemPrompt: "AI_SYSTEM_PROMPT",
+        draftPrompt: "AI_DRAFT_PROMPT", systemPrompt: "AI_SYSTEM_PROMPT",
       };
       const editable = Object.fromEntries(Object.entries(editableNames).map(([name, key]) => [name, settings[key] ?? ""]));
       res.json({
@@ -131,6 +131,7 @@ export function createAdminAIConfigRouter() {
           isCustomUrl: !!settings.AI_ASR_BASE_URL,
         },
 
+        draftPrompt: settings.AI_DRAFT_PROMPT || "",
         systemPrompt: settings.AI_SYSTEM_PROMPT?.trim() || DEFAULT_AI_PERSONA_PROMPT,
         isSystemPromptCustomized: !!settings.AI_SYSTEM_PROMPT?.trim(),
         isConfiguredFromDB: !!settings.AI_API_KEY,
@@ -167,6 +168,7 @@ export function createAdminAIConfigRouter() {
       add("AI_VISION_API_KEY", visionApiKey); add("AI_VISION_BASE_URL", visionBaseUrl);
       add("AI_ASR_API_KEY", asrApiKey); add("AI_ASR_BASE_URL", asrBaseUrl); add("AI_SYSTEM_PROMPT", systemPrompt);
       if (taskPolicy !== undefined) entries.push({ key: TASK_POLICY_KEY, value: JSON.stringify(taskPolicy) });
+      add("AI_DRAFT_PROMPT", req.body.draftPrompt);
       const current = await aiRuntimeService().draftSettings();
       {
         const merged = { ...current, ...Object.fromEntries(entries.map((entry) => [entry.key, entry.value])) };

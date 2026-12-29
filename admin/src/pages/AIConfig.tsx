@@ -102,6 +102,7 @@ export default function AIConfig() {
   const [taskPolicy, setTaskPolicy] = useState({ ...taskPolicyDefaults, mealPhotoMinConfidence: "0.65" });
 
   // 人设提示词
+  const [draftPrompt, setDraftPrompt] = useState("");
   const [systemPrompt, setSystemPrompt] = useState("");
   const [isSystemPromptCustomized, setIsSystemPromptCustomized] = useState(false);
 
@@ -142,7 +143,7 @@ export default function AIConfig() {
       setChatBaseUrl(fields.chatBaseUrl); setVisionBaseUrl(fields.visionBaseUrl); setAsrBaseUrl(fields.asrBaseUrl);
       setSupervisorModel(fields.supervisorModel); setNutritionModel(fields.nutritionModel);
       setRecipeModel(fields.recipeModel); setOperationsModel(fields.operationsModel);
-      setSystemPrompt(fields.systemPrompt); setIsSystemPromptCustomized(!!fields.systemPrompt);
+      setDraftPrompt(fields.draftPrompt); setSystemPrompt(fields.systemPrompt); setIsSystemPromptCustomized(!!fields.systemPrompt);
       setRuntimePolicy(data.runtimePolicy);
       const keys = data.credentialState;
       setStoredKeys({ apiKey: keys.global, chatApiKey: keys.chat, visionApiKey: keys.vision, asrApiKey: keys.asr }); setClearKeys([]);
@@ -191,7 +192,7 @@ export default function AIConfig() {
     }
     const patch = legacyConfigPatch({ baseUrl, model, chatModel: model, visionModel, asrModel,
       supervisorModel, nutritionModel, recipeModel, operationsModel, chatBaseUrl, visionBaseUrl, asrBaseUrl,
-      systemPrompt, runtimePolicy, taskPolicy: { ...taskPolicy, mealPhotoMinConfidence: threshold } }, initial.current, { apiKey, chatApiKey, visionApiKey, asrApiKey }, clearKeys);
+      draftPrompt, systemPrompt, runtimePolicy, taskPolicy: { ...taskPolicy, mealPhotoMinConfidence: threshold } }, initial.current, { apiKey, chatApiKey, visionApiKey, asrApiKey }, clearKeys);
     if (!Object.keys(patch).length) { setStatusMsg('没有需要保存的修改。'); return; }
     if (clearKeys.length && !window.confirm("确定清除所选数据库密钥覆盖？已有全局或环境凭据仍按旧配置规则回退。")) return;
     saveBusy.current = true;
@@ -484,6 +485,10 @@ export default function AIConfig() {
           </div>
         </div>
 
+        <label className="block text-sm text-text-main">晒饭创作提示词（有图使用视觉服务，无图使用对话服务）
+          <textarea value={draftPrompt} onChange={e => setDraftPrompt(e.target.value)} rows={3} maxLength={2000}
+            placeholder="例如，保守识别菜品，优先选择简洁的日常分享风格" className="mt-2 w-full rounded-xl border p-3" />
+        </label>
         {/* 操作按钮区 */}
         <div className="flex flex-wrap items-center justify-between pt-4 border-t border-gray-100 gap-3">
           <div className="flex items-center gap-2">

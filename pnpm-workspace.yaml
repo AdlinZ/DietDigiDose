@@ -74,6 +74,7 @@ overrides:
   "zod@4": 4.6.6
 
 patchedDependencies:
+  '@expo/cli@54.0.26': patches/@expo__cli@54.0.26.patch
   metro@0.83.3: patches/metro@0.83.3.patch
   '@siteed/audio-studio@3.2.1': patches/@siteed__audio-studio@3.2.1.patch
   braces@3.0.3: patches/braces@3.0.3.patch

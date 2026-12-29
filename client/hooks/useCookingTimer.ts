@@ -7,7 +7,7 @@ import { getPrivateStorageGeneration, getUserStorageKey, writeUserPrivateStorage
 
 const revisions = new Map<string, number>();
 const pendingWrites = new Map<string, Promise<unknown>>();
-export function useCookingTimer(userId: number | undefined, task: string, initialSeconds: number | undefined) {
+export function useCookingTimer(userId: number | undefined, task: string, initialSeconds: number | null | undefined) {
   const base = `cooking-timer:${task}`;
   const key = getUserStorageKey(base, userId);
   const [timer, setTimer] = useState<CookingTimer>({ mode: "countdown", seconds: 180, startedAt: null });
@@ -24,7 +24,9 @@ export function useCookingTimer(userId: number | undefined, task: string, initia
     storageGeneration.current = generation;
     void (async () => {
       await pendingWrites.get(key);
-      const value = parseTimer(await AsyncStorage.getItem(key)) || { mode: "countdown" as const, seconds: initialSeconds, startedAt: null };
+      const value = parseTimer(await AsyncStorage.getItem(key)) || (initialSeconds === null
+        ? { mode: "stopwatch" as const, seconds: 0, startedAt: null }
+        : { mode: "countdown" as const, seconds: initialSeconds, startedAt: null });
       if (sequence !== scope.current || generation !== getPrivateStorageGeneration(userId)) return;
       current.current = value; setTimer(value); setNow(Date.now()); setLoadedKey(key); setNotice("");
     })().catch(() => { if (sequence === scope.current) setNotice("计时记录读取失败，请退出后重试。"); });

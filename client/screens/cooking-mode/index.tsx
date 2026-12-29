@@ -99,7 +99,7 @@ export default function CookingModeScreen() {
   >([]);
 
   // Timer State
-  const timer = useCookingTimer(user?.id, queueItemId ? `queue:${queueItemId}` : `recipe:${recipeId}`, recipeLoading ? undefined : cookingSteps[0]?.duration || 180);
+  const timer = useCookingTimer(user?.id, queueItemId ? `queue:${queueItemId}` : `recipe:${recipeId}`, recipeLoading ? undefined : recipe?.source === "private_import" ? null : cookingSteps[0]?.duration || 180);
   const { timerSeconds, timerMode, isTimerRunning, setTimerSeconds, setTimerMode, setIsTimerRunning } = timer;
   const [showTimerModal, setShowTimerModal] = useState(false);
 
@@ -266,16 +266,17 @@ export default function CookingModeScreen() {
     setRecipeLoading(true);
     setCurrentStep(0);
     setRecipeError("");
-    void Promise.all([recipesApi.detail(id), queueItemId ? cookingQueueApi.list(authFetch) : Promise.resolve([])]).then(([latestRecipe, queue]) => {
+    void Promise.all([recipesApi.detail(id, authFetch), queueItemId ? cookingQueueApi.list(authFetch) : Promise.resolve([])]).then(([latestRecipe, queue]) => {
       if (!active) return;
       const queued = queueItemId ? queue.find(item => item.id === queueItemId && item.recipeId === id) : null;
       if (queueItemId && !queued) throw new Error("队列项目已变化，请返回队列重新开始");
       setQueueContext(queued ?? null);
-      setProducedServings(String(queued?.plannedServings ?? 1));
+      if (latestRecipe.source === "private_import") setAutoSpeechEnabled(false);
+      setProducedServings(String(queued?.plannedServings ?? (latestRecipe.source === "private_import" ? "" : 1)));
       setEatenServings("0");
       const parsedSteps: CookingStep[] = (latestRecipe.steps || []).map((s: string) => ({
         text: s,
-        duration: estimateStepDuration(s),
+        duration: latestRecipe.source === "private_import" ? undefined : estimateStepDuration(s),
         completed: false,
       }));
       if (!parsedSteps.length || !latestRecipe.ingredients?.length) throw new Error("菜谱步骤或食材不完整");
@@ -978,7 +979,7 @@ export default function CookingModeScreen() {
                     >
                       {isTimerRunning
                         ? `${formatTime(timerSeconds)} (${timerMode === "countdown" ? "倒计时" : "正计时"})`
-                        : `建议: ${formatDurationText(targetStepDuration)}`}
+                        : recipe.source === "private_import" ? "手动计时" : `建议: ${formatDurationText(targetStepDuration)}`}
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -1009,7 +1010,7 @@ export default function CookingModeScreen() {
                     </View>
                     <View>
                       <Text className="text-[10px] font-bold text-copy-muted">
-                        {timerMode === "countdown" ? "倒计时" : "正计时"} ({formatDurationText(targetStepDuration)})
+                        {timerMode === "countdown" ? "倒计时" : "正计时"}{recipe.source !== "private_import" && " (" + formatDurationText(targetStepDuration) + ")"}
                       </Text>
                       <Text className="text-xl font-black text-brand-strong tracking-wider">
                         {formatTime(timerSeconds)}

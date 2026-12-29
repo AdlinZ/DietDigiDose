@@ -16,6 +16,8 @@ export class SqliteRecipesRepository implements RecipesRepository {
     if (input.scope === "official") filters.push("r.source <> 'user'");
     else if (input.scope === "community") filters.push("r.source = 'user'");
     else if (input.scope === "personal") {
+      filters[0] = `((${PUBLIC_BOUNDARY}) OR (r.status = 'private' AND r.source = 'private_import' AND r.deleted_at IS NULL AND r.author_user_id = ?))`;
+      values.push(input.userId!);
       filters.push("(r.author_user_id = ? OR EXISTS(SELECT 1 FROM recipe_favorites f WHERE f.recipe_id = r.id AND f.user_id = ?))");
       values.push(input.userId!, input.userId!);
     }
@@ -42,9 +44,9 @@ export class SqliteRecipesRepository implements RecipesRepository {
       SUM(CASE WHEN source <> 'user' AND COALESCE(json_extract(base_data_payload,'$.is_primary'),1) <> 0 THEN 1 ELSE 0 END) AS official,
       SUM(CASE WHEN source = 'user' THEN 1 ELSE 0 END) AS community FROM recipes WHERE ${boundary}`).get() as Row;
     const official = Number(totals.official || 0), community = Number(totals.community || 0);
-    const personal = userId ? Number((this.database.prepare(`SELECT COUNT(*) AS count FROM recipes r WHERE ${boundary}
+    const personal = userId ? Number((this.database.prepare(`SELECT COUNT(*) AS count FROM recipes r WHERE ((${boundary}) OR (r.status = 'private' AND r.source = 'private_import' AND r.deleted_at IS NULL AND r.author_user_id = ?))
       AND (r.author_user_id = ? OR EXISTS(SELECT 1 FROM recipe_favorites f WHERE f.recipe_id = r.id AND f.user_id = ?))`)
-      .get(userId, userId) as Row).count) : 0;
+      .get(userId, userId, userId) as Row).count) : 0;
     const favorites = userId ? Number((this.database.prepare(`SELECT COUNT(*) AS count FROM recipe_favorites f JOIN recipes r ON r.id = f.recipe_id
       WHERE f.user_id = ? AND r.deleted_at IS NULL AND r.status = 'approved'
       AND COALESCE(r.quality_status, 'trusted') <> 'needs_review'`).get(userId) as Row).count) : 0;
@@ -72,8 +74,17 @@ export class SqliteRecipesRepository implements RecipesRepository {
       .all(...recipeIds) as Row[];
   }
 
+  async findImport(key: string) {
+    const row = this.database.prepare(`SELECT id FROM recipes WHERE source = 'private_import' AND external_id = ? AND deleted_at IS NULL`).get(key) as Row | undefined;
+    return row ? Number(row.id) : null;
+  }
+
   async createSubmission(input: RecipeSubmissionWrite) {
     return this.database.transaction(() => {
+      if (input.privateImport) {
+        const row = this.database.prepare(`SELECT id FROM recipes WHERE source = 'private_import' AND external_id = ? AND deleted_at IS NULL`).get(input.privateImport.key) as Row | undefined;
+        if (row) return Number(row.id);
+      }
       const recipe = input.recipe;
       const result = this.database.prepare(`INSERT INTO recipes
         (title, description, image_url, cook_time, difficulty, calories, protein, carbs, fat, nutrition_json,
@@ -84,6 +95,9 @@ export class SqliteRecipesRepository implements RecipesRepository {
           ?, ?, ?, ?, ?, ?, ?, ?, 'User-Submitted-Terms-v1', 'ugc-v1', ?, CURRENT_TIMESTAMP)`)
         .run(...this.recipeValues(input), `用户 ${input.authorUserId} 投稿`);
       const recipeId = Number(result.lastInsertRowid);
+      if (input.privateImport) {
+        this.database.prepare(`UPDATE recipes SET source='private_import', status='private', external_id=?, source_revision=?, source_attribution=?, source_url=?, data_license=NULL, nutrition_basis='unknown', calories=NULL, protein=NULL, carbs=NULL, fat=NULL, difficulty=NULL, serving_size=?, cook_time=? WHERE id=?`).run(input.privateImport.key, input.privateImport.revision, input.privateImport.attribution, input.privateImport.url, input.privateImport.servings, input.privateImport.minutes, recipeId);
+      }
       this.replaceRequirements(recipeId, input.requirements);
       return recipeId;
     })();
@@ -127,10 +141,10 @@ export class SqliteRecipesRepository implements RecipesRepository {
   async removeFavorite(userId: number, recipeId: number) { this.database.prepare(
     "DELETE FROM recipe_favorites WHERE user_id = ? AND recipe_id = ?").run(userId, recipeId); }
 
-  async findPublic(recipeId: number) { return (this.database.prepare(`SELECT r.*,
+  async findPublic(recipeId: number, userId?: number) { return (this.database.prepare(`SELECT r.*,
     COALESCE(u.username, '食友' || u.id) AS author_username, u.avatar_url AS author_avatar_url
-    FROM recipes r LEFT JOIN users u ON u.id = r.author_user_id WHERE r.id = ? AND ${PUBLIC_BOUNDARY}`)
-    .get(recipeId) as Row | undefined) || null; }
+    FROM recipes r LEFT JOIN users u ON u.id = r.author_user_id WHERE r.id = ? AND ((${PUBLIC_BOUNDARY}) OR (r.status = 'private' AND r.source = 'private_import' AND r.deleted_at IS NULL AND r.author_user_id = ?))`)
+    .get(recipeId, userId ?? null) as Row | undefined) || null; }
 
   private recipeValues(input: RecipeSubmissionWrite) {
     const recipe = input.recipe;

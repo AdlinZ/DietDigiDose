@@ -15,7 +15,7 @@ function cancellationFixture() {
       prepared_ingredients_json TEXT, shopping_list_synced_at TEXT, completed_at TEXT);
     CREATE TABLE meal_plan_items(id TEXT PRIMARY KEY, user_id INTEGER, queue_item_id TEXT, status TEXT,
       version INTEGER, deleted_at TEXT, updated_at TEXT, confirmed_at TEXT);
-    CREATE TABLE recipes(id INTEGER, title TEXT, image_url TEXT, cook_time INTEGER, calories INTEGER,
+    CREATE TABLE recipes(source TEXT, author_user_id INTEGER, id INTEGER, title TEXT, image_url TEXT, cook_time INTEGER, calories INTEGER,
       difficulty TEXT, ingredients_json TEXT, deleted_at TEXT, status TEXT);
   `);
   for (const [id, userId, status] of [["a", 1, "waiting"], ["b", 1, "cooking"], ["done", 1, "completed"], ["other", 2, "waiting"]] as const) {

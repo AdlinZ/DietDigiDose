@@ -30,7 +30,7 @@ export function formatQueueItem(row: QueueRow) {
       ? (typeof snapshot.imageUrl === "string" ? snapshot.imageUrl : null)
       : String(row.current_image_url),
     cookTime: Number.isFinite(minutes) && minutes >= 0 ? minutes : null,
-    calories: Number(row.current_calories ?? snapshot.calories ?? 0),
+    calories: row.current_calories == null && snapshot.calories == null ? null : Number(row.current_calories ?? snapshot.calories),
     difficulty: String(row.current_difficulty || snapshot.difficulty || "难度未知"),
     ingredients: row.source_plan_item_id && Array.isArray(snapshot.ingredients) ? snapshot.ingredients : currentIngredients.length ? currentIngredients : Array.isArray(snapshot.ingredients) ? snapshot.ingredients : [],
     preparedIngredientNames: parseJson<string[]>(row.prepared_ingredients_json, []),
@@ -75,7 +75,7 @@ export class CookingQueueService {
   }
 
   async create(userId: number, input: QueueCreateInput) {
-    const recipe = await this.repository.findApprovedRecipe(input.recipeId);
+    const recipe = await this.repository.findApprovedRecipe(input.recipeId, userId);
     if (!recipe) throw new CookingQueueError(404, "菜谱不存在或尚未通过审核", "RECIPE_NOT_AVAILABLE");
     let selectionEvidence: Record<string, unknown> | null = null;
     if (input.recommendationRequestId) {

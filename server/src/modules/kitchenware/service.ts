@@ -32,7 +32,7 @@ export class KitchenwareService {
   }
 
   async compatibility(userId: number, recipeId: number) {
-    if (!await this.repository.recipeAvailable(recipeId)) throw new KitchenwareError(404, "菜谱不存在");
+    if (!await this.repository.recipeAvailable(recipeId, userId)) throw new KitchenwareError(404, "菜谱不存在");
     return this.evaluateRequirements(userId, recipeId);
   }
 

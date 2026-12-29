@@ -17,7 +17,7 @@ import {
   aiVoiceCommandSchema,
 } from "../validation/schemas.js";
 import { uuidParam } from "../middleware/validateParam.js";
-import { sharedRateLimit } from "../middleware/sharedRateLimit.js";
+import { aiRateLimit } from "../middleware/aiRateLimit.js";
 import { startSupervisorRun, waitForSupervisorRunCompletion } from "../services/agent/runtime.js";
 import { getAgentRunRow, toAgentRunSummary } from "../services/agent/repository.js";
 import { buildAgentSolutionCards } from "../services/agent/cards.js";
@@ -29,15 +29,6 @@ import { recommendationsService } from "../modules/recommendations/runtime.js";
 const router = Router();
 router.param("jobId", uuidParam);
 router.param("confirmationId", uuidParam);
-const aiRateLimit = sharedRateLimit({
-  namespace: "ai-user",
-  limit: Math.max(1, Number(process.env.AI_RATE_LIMIT) || 30),
-  windowMs: 15 * 60 * 1000,
-  key: (req) => String((req as AuthRequest).userId || "unknown"),
-  message: "AI 请求过于频繁，请稍后重试",
-  code: "AI_RATE_LIMITED",
-});
-
 router.use(authMiddleware);
 router.use((req, res, next) => {
   if (req.method !== "POST" || req.path.includes("/write-confirmations/")) return next();

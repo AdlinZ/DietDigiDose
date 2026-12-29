@@ -1854,6 +1854,10 @@ export default function InventoryScreen() {
                   </View>
                   <Text className="mt-0.5 text-[10px] font-medium text-copy-muted">优先展示与你保鲜库食材更匹配的菜谱</Text>
                 </View>
+                <TouchableOpacity onPress={() => router.push(isAuthenticated ? "/recipe-import" : "/login")}
+                  className="mr-2 rounded-full bg-brand px-3 py-2">
+                  <Text className="text-xs font-bold text-white">智能导入</Text>
+                </TouchableOpacity>
                 <TouchableOpacity
                   onPress={() => router.push("/recipe-submit")}
                   className="flex-row items-center rounded-full border border-line bg-brand-soft px-3 py-1.5 active:opacity-80"
@@ -1886,7 +1890,7 @@ export default function InventoryScreen() {
               </View>
 
               <View className="mb-3 flex-row items-center justify-between rounded-xl bg-background-secondary px-3 py-2">
-                <Text className="text-[11px] font-bold text-ink">{activeRecipeLibrary === "official" ? "平台审核食谱" : "投稿与收藏"}</Text>
+                <Text className="text-[11px] font-bold text-ink">{activeRecipeLibrary === "official" ? "平台审核食谱" : "个人导入、投稿与收藏"}</Text>
                 <Text className="text-[10px] text-copy-muted">
                   已加载 {recipes.length} / 共 {recipeTotal} 道
                 </Text>
@@ -2059,7 +2063,7 @@ export default function InventoryScreen() {
                       >
                         <TouchableOpacity
                           activeOpacity={0.85}
-                          onPressIn={() => void recipesApi.prefetchDetail(recipe.id).catch(() => undefined)}
+                          onPressIn={recipe.source === "private_import" ? undefined : () => void recipesApi.prefetchDetail(recipe.id).catch(() => undefined)}
                           onPress={() => {
                             if (recommendation && recommendationRequestId) {
                               void recommendationsApi.event(authFetch, {
@@ -2158,7 +2162,7 @@ export default function InventoryScreen() {
                               <FontAwesome6 name="clock" size={9} colorClassName="accent-copy-muted" />
                               <Text className="text-[9px] font-bold text-copy-muted">{recipe.cook_time == null ? '用时未标注' : `${recipe.cook_time} 分钟`}</Text>
                               <View className="h-1 w-1 rounded-full bg-background-secondary" />
-                              <Text className="text-[9px] font-bold text-brand">蛋白 {recipe.protein}g</Text>
+                              <Text className="text-[9px] font-bold text-brand">{recipe.protein == null ? '蛋白质未知' : '蛋白 ' + recipe.protein + 'g'}</Text>
                             </View>
                             <Text className="mt-1 text-[8px] text-copy-muted" numberOfLines={1}>
                               规则匹配 · {analysis.dataUpdatedAt ? `库存更新于 ${new Date(analysis.dataUpdatedAt).toLocaleDateString()}` : "基于当前库存快照"}

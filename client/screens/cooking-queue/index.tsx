@@ -460,7 +460,7 @@ export default function CookingQueueScreen() {
                         <Text className="text-[10px] font-bold text-copy-muted">{item.cookTime == null ? "烹饪时间未知" : `${item.cookTime} 分钟（菜谱参考）`}</Text>
                         {item.plannedDate && <Text className="text-[10px] font-bold text-copy-muted">目标餐 {item.plannedDate} · {item.plannedServings ?? "待核对"} 份</Text>}
                         {(item.productionMeals?.length ?? 0) > 1 && <Text className="text-[10px] font-bold text-copy-muted">{item.productionMeals?.length} 餐共用 · {item.plannedServings} 份</Text>}
-                        <Text className="text-[10px] font-bold text-critical">{item.calories} kcal</Text>
+                        <Text className="text-[10px] font-bold text-critical">{item.calories == null ? '营养未知' : item.calories + ' kcal'}</Text>
                         <Text className={`text-[10px] font-black ${!ingredientDataReady || missing.length ? "text-critical" : "text-brand"}`}>
                           {!ingredientDataReady ? "食材待同步" : missing.length ? `缺 ${missing.length} 种食材` : "名称匹配，开火前核量"}
                         </Text>

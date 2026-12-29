@@ -37,6 +37,7 @@ type IngredientGroup = "主料" | "辅料" | "调味料";
 type RecipeIngredient = { name: string; amount: string; group?: IngredientGroup };
 
 interface Recipe {
+  source_attribution?: string;
   id: number;
   title: string;
   description: string;
@@ -109,14 +110,14 @@ export default function RecipeDetailScreen() {
     }
     try {
       setLoading(true);
-      setRecipe(await recipesApi.detail(Number(id)) as Recipe);
+      setRecipe(await recipesApi.detail(Number(id), isAuthenticated ? authFetch : undefined) as Recipe);
     } catch (error) {
       console.error("Failed to fetch recipe:", error);
       setRecipe(null);
     } finally {
       setLoading(false);
     }
-  }, [id]);
+  }, [authFetch, id, isAuthenticated]);
 
   useEffect(() => {
     void fetchRecipe();
@@ -372,7 +373,7 @@ export default function RecipeDetailScreen() {
               >
                 <FontAwesome6 name="flag" size={15} colorClassName="accent-copy-muted" />
               </TouchableOpacity>
-              <TouchableOpacity
+              {recipe.source !== "private_import" && <TouchableOpacity
                 onPress={toggleFavorite}
                 disabled={favoriteLoading}
                 accessibilityLabel={isFavorited ? "取消收藏菜谱" : "收藏菜谱"}
@@ -384,7 +385,7 @@ export default function RecipeDetailScreen() {
                   colorClassName={isFavorited ? "accent-warm" : "accent-ink"}
                   solid={isFavorited}
                 />
-              </TouchableOpacity>
+              </TouchableOpacity>}
             </View>
             {favoriteNotice ? (
               <View
@@ -399,7 +400,7 @@ export default function RecipeDetailScreen() {
                 <Text className="text-xs font-bold text-white">{recipe.category}</Text>
               </View>
               <View className="rounded-full bg-surface/90 px-3 py-1.5">
-                <Text className="text-xs font-bold text-ink">{recipe.difficulty}难度</Text>
+                <Text className="text-xs font-bold text-ink">{recipe.difficulty ? recipe.difficulty + "难度" : "难度未标注"}</Text>
               </View>
             </View>
           </View>
@@ -407,7 +408,7 @@ export default function RecipeDetailScreen() {
           <View className="z-10 mx-4 -mt-2 rounded-[26px] border border-line bg-surface p-5 shadow-sm md:mx-8 md:-mt-8 md:p-7">
             <View className="flex-row items-start justify-between gap-4">
               <View className="flex-1">
-                <Text className="text-[10px] font-bold tracking-[2px] text-copy-muted">今日推荐菜谱</Text>
+                <Text className="text-[10px] font-bold tracking-[2px] text-copy-muted">{recipe.source === "private_import" ? "我的食谱" : "今日推荐菜谱"}</Text>
                 <Text className="mt-1 text-[26px] font-bold leading-8 text-ink md:text-[32px] md:leading-10">
                   {recipe.title}
                 </Text>
@@ -418,7 +419,7 @@ export default function RecipeDetailScreen() {
             </View>
 
             <Text className="mt-3 text-sm leading-6 text-copy-muted md:text-[15px]">
-              {recipe.description}
+              {recipe.source === "private_import" ? [recipe.source_attribution, recipe.source_url].filter(Boolean).join("\n") : recipe.description}
             </Text>
 
             {tags.length > 0 ? (
@@ -451,7 +452,7 @@ export default function RecipeDetailScreen() {
               <View className="w-px bg-background-secondary" />
               <QuickInfo icon="fire" label="热量" value={recipe.calories == null ? '待补全' : `${nutritionPresentation.prefix}${recipe.calories} kcal`} colorClass="accent-critical" />
               <View className="w-px bg-background-secondary" />
-              <QuickInfo icon="signal" label="难度" value={recipe.difficulty} colorClass="accent-warm" />
+              <QuickInfo icon="signal" label="难度" value={recipe.difficulty || "未标注"} colorClass="accent-warm" />
               <View className="w-px bg-background-secondary" />
               <QuickInfo icon="bowl-food" label="食材" value={`${recipe.ingredients?.length || 0}种`} colorClass="accent-brand" />
             </View>
@@ -785,7 +786,7 @@ function IngredientGroupSection({
                     testID="ingredient-card"
                     accessibilityRole="checkbox"
                     accessibilityState={{ checked: prepared }}
-                    accessibilityLabel={`${ingredient.name}，${ingredient.amount || "适量"}`}
+                    accessibilityLabel={`${ingredient.name}，${ingredient.amount || "用量未注明"}`}
                     onPress={() => onToggle(key)}
                     className={`min-h-20 flex-1 justify-between rounded-2xl border p-3 active:opacity-80 ${prepared ? "border-brand bg-brand-soft" : "border-line bg-surface"}`}
                   >
@@ -803,7 +804,7 @@ function IngredientGroupSection({
                       </Text>
                     </View>
                     <Text className={`mt-2 self-end text-sm font-black ${style.textClass}`}>
-                      {ingredient.amount || "适量"}
+                      {ingredient.amount || "用量未注明"}
                     </Text>
                   </TouchableOpacity>
                 );

@@ -5,6 +5,9 @@ import { decodeCursor, encodeCursor } from "../../utils/cursor.js";
 import { ensureIngredientGroups, normalizeIngredientGroup } from "../../utils/ingredientGroups.js";
 import { normalizeContentTerm } from "../../utils/contentNormalization.js";
 import { RecipesError } from "./errors.js";
+import { approvedRecipeLink, loadRecipeLink } from "./publicRecipe.js";
+import { linkReceipt, readReceipt, recognize, sourceKey, type ImportSource } from "./recognize.js";
+import { importKey, parseRecipeText, type Confirmation } from "./importDraft.js";
 import type { RecipesRepository } from "./repository.js";
 import type {
   NutritionItem, RecipeInput, RecipeRequirementWrite, RecipeSubmissionWrite, Row,
@@ -171,6 +174,47 @@ export class RecipesService {
 
   async favoriteCount(userId: number) { return { count: await this.repository.favoriteCount(userId) }; }
 
+  async recognizeImport(userId: number, source: ImportSource, signal: AbortSignal) {
+    if ("link" in source) {
+      const target = approvedRecipeLink(source.link);
+      const key = importKey(userId, source.link);
+      const existingId = await this.repository.findImport?.(key);
+      if (existingId) return { existingId };
+      const draft = await loadRecipeLink(target, signal);
+      return { draft, provider: "public-recipe", url: source.link, receipt: linkReceipt(userId, source.link, key) };
+    }
+    const key = sourceKey(userId, source);
+    const existingId = await this.repository.findImport?.(key);
+    if (existingId) return { existingId };
+    return recognize(userId, source, key, signal);
+  }
+
+  async previewImport(userId: number, text: string) {
+    const draft = parseRecipeText(text);
+    const existingId = await this.repository.findImport?.(importKey(userId, text));
+    return { draft, existingId, provider: "text-rules" };
+  }
+
+  async confirmImport(userId: number, body: Confirmation) {
+    const origin = "receipt" in body ? readReceipt(userId, body.receipt) : null;
+    const key = "text" in body ? importKey(userId, body.text) : origin!.key;
+    if ("text" in body) parseRecipeText(body.text);
+    const existingId = await this.repository.findImport?.(key);
+    if (existingId) return { id: existingId, existing: true };
+    const recipe = normalizeRecipeInput(body.draft);
+    recipe.requiredKitchenware = body.draft.required_kitchenware;
+    validateRecipe(recipe);
+    const write = await this.submissionWrite(userId, recipe);
+    write.privateImport = {
+      key, minutes: body.draft.cook_time, servings: body.draft.serving_size,
+      url: origin?.url ?? null,
+      revision: origin?.kind === "link" ? "schema-recipe-v1" : origin ? "recipe-import-v1-r" + origin.revision : "text-rules-v1",
+      attribution: origin?.kind === "link" ? "个人导入 · 公开菜谱" : origin?.kind === "image" ? "个人导入 · 自有图片" : "个人导入 · 粘贴文字",
+    };
+    write.requirements = write.requirements.filter(item => item.catalogId !== null);
+    return { id: await this.repository.createSubmission(write) };
+  }
+
   async createSubmission(userId: number, body: Row) {
     const input = normalizeRecipeInput(body);
     validateRecipe(input);
@@ -211,8 +255,8 @@ export class RecipesService {
     return { success: true, is_favorited: false };
   }
 
-  async detail(recipeId: number, origin: RequestOrigin) {
-    const recipe = await this.repository.findPublic(recipeId);
+  async detail(recipeId: number, origin: RequestOrigin, userId?: number) {
+    const recipe = await this.repository.findPublic(recipeId, userId);
     if (!recipe) throw new RecipesError(404, "未找到该食谱");
     return (await this.formatMany([recipe], origin))[0];
   }

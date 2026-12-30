@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Image, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Image, Keyboard, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import FontAwesome6 from '@/components/ThemedFontAwesome6';
 import { useCSSVariable } from 'uniwind';
@@ -12,6 +12,12 @@ import { validateAuthReturnTo } from '@/utils/authReturnTo';
 const REMEMBERED_IDENTIFIER_KEY = '@remembered_login_identifier';
 
 export default function LoginScreen() {
+  const [keyboardVisible, setKeyboardVisible] = useState(false);
+  useEffect(() => {
+    const show = Keyboard.addListener('keyboardDidShow', () => setKeyboardVisible(true));
+    const hide = Keyboard.addListener('keyboardDidHide', () => setKeyboardVisible(false));
+    return () => { show.remove(); hide.remove(); };
+  }, []);
   const [mode, setMode] = useState<'sms' | 'password'>('sms');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -45,6 +51,7 @@ export default function LoginScreen() {
   }, []);
 
   const changeMode = (next: 'sms' | 'password') => {
+    Keyboard.dismiss();
     setMode(next);
     setError('');
   };
@@ -143,20 +150,21 @@ export default function LoginScreen() {
           </View>
         </View>
 
-        <View className="mt-10">
+        <View className={keyboardVisible ? "mt-3" : "mt-10"}>
           <Text className="max-w-[330px] text-[32px] font-black leading-[39px] text-ink" accessibilityRole="header">
             继续你的食光记录
           </Text>
           <Text className="mt-2 text-[12px] font-medium text-copy-muted">登录后同步饮食、库存与健康资料</Text>
         </View>
 
-        <View className="mt-auto pt-8">
+        <View className={keyboardVisible ? "mt-5" : "mt-auto pt-8"}>
         <View className="overflow-hidden rounded-[24px] border border-line bg-surface/90 shadow-2xs">
           {mode === 'sms' ? (
             <>
               <View className="h-[62px] flex-row items-center px-5">
                 <FontAwesome6 name="mobile-screen-button" size={18} color={brand} className="mr-3" />
                 <TextInput
+                  key="sms-phone"
                   className="flex-1 py-0 text-base text-ink"
                   placeholder="中国大陆手机号"
                   placeholderTextColor={muted}
@@ -201,8 +209,8 @@ export default function LoginScreen() {
             <>
               <View className="h-[62px] flex-row items-center px-5">
                 <FontAwesome6 name="user" size={18} color={brand} className="mr-3" />
-                <TextInput className="flex-1 py-0 text-base text-ink" placeholder="注册邮箱或手机号" placeholderTextColor={muted} value={identifier}
-                  onChangeText={(value) => { identifierWasEdited.current = true; setIdentifier(value); }} autoCapitalize="none" autoCorrect={false} autoComplete="username" textContentType="username" accessibilityLabel="邮箱或手机号" />
+                <TextInput key="password-identifier" className="flex-1 py-0 text-base text-ink" placeholder="注册邮箱或手机号" placeholderTextColor={muted} value={identifier}
+                  onChangeText={(value) => { identifierWasEdited.current = true; setIdentifier(value); }} autoCapitalize="none" autoCorrect={false} keyboardType="email-address" autoComplete="username" textContentType="username" accessibilityLabel="邮箱或手机号" />
                 <TouchableOpacity
                   className="ml-2 min-h-touch flex-row items-center gap-1"
                   onPress={() => setRememberIdentifier((value) => !value)}
@@ -217,7 +225,7 @@ export default function LoginScreen() {
               <View className="mx-5 h-px bg-line" />
               <View className="h-[62px] flex-row items-center px-5">
                 <FontAwesome6 name="lock" size={18} color={brand} className="mr-3" />
-                <TextInput className="flex-1 py-0 text-base text-ink" placeholder="密码" placeholderTextColor={muted} value={password} onChangeText={setPassword}
+                <TextInput key="password-secret" className="flex-1 py-0 text-base text-ink" placeholder="密码" placeholderTextColor={muted} value={password} onChangeText={setPassword}
                   secureTextEntry={!showPassword} autoComplete="current-password" textContentType="password" accessibilityLabel="密码" />
                 <TouchableOpacity onPress={() => setShowPassword((value) => !value)} className="min-h-touch min-w-touch items-center justify-center">
                   <FontAwesome6 name={showPassword ? 'eye-slash' : 'eye'} size={18} color={muted} />

@@ -57,8 +57,17 @@ export function agentInventoryConsumption(raw: Record<string, unknown>, idempote
   const reason = z.enum(["used", "discarded"]).parse(raw.reason ?? "used");
   // An old ID-only proposal cannot prove how much was used. Never silently turn it into all.
   if (!Array.isArray(raw.items)) throw new Error("请确认消耗的库存批次、数量或整项用完，以及当前版本");
+  // Never discard an unrecognised amount or batch field while adapting model output.
+  if (Object.keys(raw).some(key => key !== "items" && key !== "reason")) {
+    throw new Error("请确认每个批次的实际消耗量");
+  }
   const items = raw.items.map(item => {
     const value = z.record(z.string(), z.unknown()).parse(item);
+    if (Object.keys(value).some(key => !["itemId", "item_id", "version", "mode", "amountValue", "amount_value", "unit"].includes(key))
+      || (value.itemId != null && value.item_id != null && value.itemId !== value.item_id)
+      || (value.amountValue != null && value.amount_value != null && value.amountValue !== value.amount_value)) {
+      throw new Error("请确认库存批次及实际消耗量");
+    }
     if (value.mode === "all" && (value.amountValue != null || value.amount_value != null)) {
       throw new Error("部分数量与整项用完冲突，请确认实际消耗量");
     }

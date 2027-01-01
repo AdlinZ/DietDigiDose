@@ -1,9 +1,18 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import type { InventoryItem } from "@dietdigidose/contracts";
+import { inventoryConsumptionSchema, type InventoryItem } from "@dietdigidose/contracts";
 import { InventoryDomainError } from "../src/modules/inventory/errors.js";
 import type { InventoryRepository } from "../src/modules/inventory/repository.js";
 import { InventoryService } from "../src/modules/inventory/service.js";
+
+test("manual whole-batch consumption cannot also specify a partial quantity", () => {
+  const whole = { item_id: 1, version: 1, mode: "all" };
+  const valid = { idempotency_key: "whole-batch-test-189", items: [whole] };
+  assert.ok(inventoryConsumptionSchema.safeParse(valid).success);
+  assert.equal(inventoryConsumptionSchema.safeParse({
+    ...valid, items: [{ ...whole, amount_value: 2, unit: "piece" }],
+  }).success, false);
+});
 
 const item: InventoryItem = {
   id: 1,

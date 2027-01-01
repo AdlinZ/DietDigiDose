@@ -165,6 +165,10 @@ describe("Supervisor Agent architecture", () => {
       { itemIds: [1] },
       { items: [{ itemId: 1, version: 2, mode: "amount" }] },
       { items: [{ itemId: 1, version: 2, mode: "all", amountValue: 2 }] },
+      { items: [{ itemId: 1, version: 2, mode: "all", quantity: "两枚" }] },
+      { items: [{ itemId: 1, version: 2, mode: "all" }], amountValue: 2 },
+      { items: [{ itemId: 1, item_id: 2, version: 2, mode: "all" }] },
+      { items: [{ itemId: 1, version: 2, mode: "amount", amountValue: 2, amount_value: 3, unit: "piece" }] },
       { items: [{ itemId: 1, mode: "all" }] },
     ]) assert.throws(() => normalizeActionProposal({ actionType: "consume_inventory_items", summary: "使用库存", payload }), /确认/);
   });

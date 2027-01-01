@@ -1651,6 +1651,26 @@ describe("user data isolation", () => {
     assert.equal((response.body as JsonObject).code, "SHOPPING_ITEM_CONFLICT");
   });
 
+  test("inventory approval edits cannot substitute a batch or refresh its version", async () => {
+    const runId = randomUUID();
+    const original = { id: randomUUID(), actionType: "consume_inventory_items", riskLevel: "high", summary: "使用两枚鸡蛋",
+      payload: { items: [{ itemId: 1, version: 3, mode: "amount", amountValue: 2, unit: "piece" }] } };
+    const bundle = { version: 1, actions: [original], expiresAt: new Date(Date.now() + 60_000).toISOString() };
+    db.prepare(`INSERT INTO agent_runs
+      (id,user_id,session_id,modality,source,status,input_json,checkpoint_thread_id,pending_approval_json)
+      VALUES (?,?,'inventory-edit','text','assistant','awaiting_approval','{}',?,?)`)
+      .run(runId, first.user.id, runId, JSON.stringify(bundle));
+    for (const target of [{ itemId: 2, version: 3 }, { item_id: 1, version: 4 }]) {
+      const edited = { ...original, payload: { items: [{ ...target, mode: "amount", amountValue: 1, unit: "piece" }] } };
+      const result = await api(`/api/v1/ai/agent-runs/${runId}/resume`, {
+        method: "POST", token: first.token, body: JSON.stringify({ decision: "edit", actions: [edited] }),
+      });
+      assert.equal(result.response.status, 400);
+      assert.match((result.body as JsonObject).error, /不能改变批准对象或版本/);
+    }
+    assert.equal((db.prepare("SELECT status FROM agent_runs WHERE id=?").get(runId) as JsonObject).status, "awaiting_approval");
+  });
+
   test("structured inventory supports FEFO partial consumption, audit history and safe retries", async () => {
     const createBatch = (expirationDate: string, batchCode: string) => api("/api/v1/inventory", {
       method: "POST",

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import express from "express";
-import { APP_UPDATE_MANIFEST_MAX_BYTES, type AppUpdateRelease } from "@dietdigidose/contracts";
+import { APP_UPDATE_MANIFEST_MAX_BYTES, apkVerificationTimeoutMs, type AppUpdateRelease } from "@dietdigidose/contracts";
 import { createAdminAppUpdatesRouter } from "../src/routes/admin/app-updates.js";
 import { createAppUpdatesRouter } from "../src/routes/app-updates.js";
 import {
@@ -62,6 +62,17 @@ async function startServer(t: TestContext, options: Parameters<typeof createAdmi
   assert.ok(address && typeof address !== "string");
   return async (path: string, init: RequestInit = {}) => fetch(`http://127.0.0.1:${address.port}/admin${path}`, init);
 }
+
+test("staging only extends the proxy wait for synchronous APK publication", async () => {
+  const config = await readFile(new URL("../../deploy/nginx.staging.conf.example", import.meta.url), "utf8");
+  const api = config.match(/location\s+\/api\/\s*\{([^}]+)\}/)?.[1];
+  const publish = config.match(/location\s+=\s+\/api\/v1\/admin\/app-updates\/publish\s*\{([^}]+)\}/)?.[1];
+  const readTimeoutMs = (block?: string) => Number(block?.match(/proxy_read_timeout\s+(\d+)s;/)?.[1]) * 1000;
+  assert.equal(readTimeoutMs(api), 65_000);
+  const deadline = apkVerificationTimeoutMs(512 * 1024 * 1024) + 15_000;
+  assert.ok(readTimeoutMs(publish ?? api) >= deadline, "proxy must outlast verification and the admin client's grace period");
+  assert.match(publish ?? "", /proxy_pass\s+http:\/\/127\.0\.0\.1:9091;/);
+});
 
 test("validateAllowedOrigins and parseAllowedOrigins strictly validate HTTPS origins", () => {
   assert.deepEqual(parseAllowedOrigins(undefined), []);

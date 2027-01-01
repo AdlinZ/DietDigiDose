@@ -24,6 +24,7 @@ import {
   Modal,
   Alert,
   ActivityIndicator,
+  Keyboard,
   Platform,
 } from "react-native";
 import { Screen } from "@/components/Screen";
@@ -612,11 +613,13 @@ export default function CookingModeScreen() {
     try {
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     } catch {}
+    setFinishError("");
     persistIngredientSelection(ingredients.map((item,i) => i === index ? { ...item, checked: !item.checked } : item));
   };
 
   const handleToggleSelectAllIngredients = () => {
     const allChecked = ingredients.every((i) => i.checked);
+    setFinishError("");
     persistIngredientSelection(ingredients.map(i => ({ ...i, checked: !allChecked })));
   };
 
@@ -651,6 +654,7 @@ export default function CookingModeScreen() {
 
   const finishCooking = async (consumeInventory: boolean) => {
     if (isCompleting || receipt) return;
+    Keyboard.dismiss();
     const pending = completion.pending;
     const matchingTask = !pending || (pending.recipe_id === Number(recipeId) && (pending.production?.queue_item_id ?? null) === (queueItemId ?? null));
     const generation = user?.id ? getPrivateStorageGeneration(user.id) : 0;
@@ -1306,7 +1310,8 @@ export default function CookingModeScreen() {
         onRequestClose={() => setShowIngredientsDrawer(false)}
       >
         <View className="flex-1 bg-black/60 justify-end">
-          <View className="bg-surface rounded-t-[32px] p-6 max-h-[75%]">
+          {/* Give the flexing list a definite height on native, even before it measures its rows. */}
+          <View className="bg-surface rounded-t-[32px] p-6" style={{ height: "75%", paddingBottom: Math.max(24, insets.bottom) }}>
             <View className="flex-row items-center justify-between mb-4 border-b border-line pb-3">
               <View className="flex-row items-center gap-2">
                 <View className="w-8 h-8 rounded-full bg-brand-soft items-center justify-center">
@@ -1330,11 +1335,13 @@ export default function CookingModeScreen() {
               </View>
             </View>
 
-            <ScrollView className="flex-1" showsVerticalScrollIndicator={false}>
+            <ScrollView className="flex-1">
               <View className="flex-row flex-wrap gap-2.5 pb-4">
                 {ingredients.map((ing, idx) => (
                   <TouchableOpacity
                     key={idx}
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: ing.checked }}
                     onPress={() => handleCheckIngredient(idx)}
                     className={`px-4 py-3 rounded-2xl border flex-row items-center gap-2.5 ${
                       ing.checked
@@ -1458,7 +1465,7 @@ export default function CookingModeScreen() {
                   ] as const).map(([value, label]) => (
                     <TouchableOpacity
                       key={value}
-                      onPress={() => setInventoryConsumptionMode(value)}
+                      onPress={() => { setInventoryConsumptionMode(value); setFinishError(""); }}
                       className={`flex-1 min-h-11 items-center justify-center rounded-xl px-1 py-2 border ${inventoryConsumptionMode === value ? "bg-brand-soft border-brand" : "bg-surface border-line"}`}
                     >
                       <Text className={`text-xs font-black ${inventoryConsumptionMode === value ? "text-brand-strong" : "text-ink"}`}>{label}</Text>
@@ -1474,7 +1481,10 @@ export default function CookingModeScreen() {
                         <Text className="min-w-0 flex-1 text-[10px] font-bold text-ink" numberOfLines={1}>{ingredient.name}</Text>
                         <TextInput
                           value={actualConsumptionAmounts[index] ?? ingredient.amount}
-                          onChangeText={(value) => setActualConsumptionAmounts((current) => ({ ...current, [index]: value }))}
+                          onChangeText={(value) => {
+                            setActualConsumptionAmounts((current) => ({ ...current, [index]: value }));
+                            setFinishError("");
+                          }}
                           placeholder="如 200g"
                           placeholderTextColorClassName="accent-copy-muted"
                           className="h-9 w-24 text-right text-[10px] font-black text-brand"
@@ -1485,11 +1495,16 @@ export default function CookingModeScreen() {
                 ) : null}
                 <Text className="mt-2 text-[9px] leading-4 text-copy-muted">优先扣减更早到期批次；不可换算单位不会被强行扣减。</Text>
               </View>
-              {!!finishError && <Text accessibilityRole="alert" className="text-sm leading-5 text-critical">{finishError}</Text>}
             </View>
             </>)}
           </ScrollView>
-          {!receipt && !productionConflict && !completion.pending ? <View className="border-t border-line bg-surface px-4 pt-3 gap-2">              <TouchableOpacity
+          {!receipt && !productionConflict && !completion.pending ? <View className="border-t border-line bg-surface px-4 pt-3 gap-2">
+              {!!finishError && (
+                <ScrollView style={{ maxHeight: 96, flexGrow: 0 }}>
+                  <Text accessibilityRole="alert" accessibilityLiveRegion="assertive" className="text-sm leading-5 text-critical">{finishError}</Text>
+                </ScrollView>
+              )}
+              <TouchableOpacity
                 onPress={() => finishCooking(true)}
                 disabled={isCompleting}
                 className="bg-brand-fill min-h-14 py-4 rounded-2xl items-center justify-center flex-row gap-2 shadow-sm active:opacity-90"

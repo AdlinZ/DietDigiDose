@@ -2,7 +2,7 @@ let mockFocused = true;
 jest.mock("@react-navigation/native", () => ({ useIsFocused: () => mockFocused }));
 import React from "react";
 import renderer, { act } from "react-test-renderer";
-import { Alert, Modal, Platform, Text, TextInput, TouchableOpacity } from "react-native";
+import { Alert, Modal, Platform, ScrollView, Text, TextInput, TouchableOpacity } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { ApiError, type Recipe } from "@/services/api";
 
@@ -296,6 +296,23 @@ describe("CookingModeScreen", () => {
     }
   });
 
+  test("the prep sheet gives its scrolling checklist a bounded viewport and keeps checks on reopen", async () => {
+    await act(async () => { tree = renderer.create(<CookingModeScreen />); });
+    await pressButton("备料单");
+    const drawer = () => tree!.root.findAllByType(Modal).find(node => node.props.visible && extractText(node).includes("完成备料确认"))!;
+    const list = () => drawer().findByType(ScrollView);
+    expect(list().parent!.props.style).toMatchObject({ height: "75%" });
+    expect(extractText(list())).toContain("鸡蛋 2个");
+    expect(extractText(list())).toContain("番茄 1个");
+    const first = () => list().findAllByType(TouchableOpacity)[0];
+    const checked = first().props.accessibilityState.checked;
+    await act(async () => { first().props.onPress(); });
+    await pressButton("完成备料确认");
+    await pressButton("备料单");
+    expect(first().props.accessibilityState.checked).toBe(!checked);
+    expect(mockCompleteCooking).not.toHaveBeenCalled();
+  });
+
   test("queue checks and scaled portions survive entering cooking, preview errors stay actionable", async () => {
     const id = "b18ee5e0-dc96-4829-97eb-8cbc264e0b7d";
     mockParams = { recipeId: "10", fromQueue: true, queueItemId: id };
@@ -310,6 +327,12 @@ describe("CookingModeScreen", () => {
     await pressButton("按预计扣减并保存制作");
     expect(mockPreview).toHaveBeenCalledWith(mockAuthFetch, [{ food_name: "鸡蛋", amount_value: 4, unit: "piece" }]);
     expect(extractText(tree!.root)).toContain("库存暂时无法读取");
+    const save = tree!.root.findAllByType(TouchableOpacity).find(node => extractText(node) === "按预计扣减并保存制作")!;
+    expect(extractText(save.parent!)).toContain("库存暂时无法读取");
+    expect(save.parent!.findAllByType(Text).some(node => node.props.accessibilityRole === "alert")).toBe(true);
+    await pressButton("番茄 2个 未选");
+    expect(extractText(save.parent!)).not.toContain("库存暂时无法读取");
+    await pressButton("番茄 2个 选中");
     expect(mockCompleteCooking).not.toHaveBeenCalled();
     await pressButton("按预计扣减并保存制作");
     expect(mockCompleteCooking.mock.calls[0][1]).toMatchObject({
@@ -336,6 +359,7 @@ describe("CookingModeScreen", () => {
     expect(mockPreview).not.toHaveBeenCalled();
     expect(mockCompleteCooking).not.toHaveBeenCalled();
     await pressButton("整项用完");
+    expect(extractText(tree!.root)).not.toContain("用量无法换算");
     await pressButton("整项用完并保存制作");
     expect(mockCompleteCooking.mock.calls[0][1].inventory_consumptions).toEqual([{ item_id: 3, version: 2, mode: "all" }]);
   });

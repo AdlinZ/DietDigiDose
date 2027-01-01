@@ -165,6 +165,18 @@ it.each(['connection', 'tool'])('never reuses a removed saved %s ID with credent
   expect([...host.querySelectorAll('article')].at(-1)!.querySelector('small')!.textContent).toBe(kind === 'connection' ? 'provider-2' : 'web-2');
 });
 
+it('keeps a failed service probe blocking publication until that service is retried', async () => {
+  const data = draftFixture();
+  data.lifecycle!.test = { revision: 3, scope: 'vision-probe', service: 'vision', success: false };
+  get.mockResolvedValue({ data }); await mount('services');
+  const button = (label: string) => [...host.querySelectorAll('button')].find(b => b.textContent === label)!;
+  expect(button('校验草稿配置').disabled).toBe(true);
+  expect(button('测试 对话 草稿连接').disabled).toBe(true);
+  expect(button('确认影响并发布').disabled).toBe(true);
+  expect(button('测试 图像分析 草稿识图').disabled).toBe(false);
+  expect(host.textContent).toContain('请重新测试图像分析');
+});
+
 function draftFixture(revision = 3): ResourceConfiguration {
   return { ...fixture(), revision, lifecycle: { pending: true, publishedRevision: 2, conflict: false, test: null, changedServices: ['chat'], changedSettings: [] } };
 }

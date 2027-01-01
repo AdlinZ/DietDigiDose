@@ -25,6 +25,8 @@ import {
   Alert,
   ActivityIndicator,
   Keyboard,
+  KeyboardAvoidingView,
+  useWindowDimensions,
   Platform,
 } from "react-native";
 import { Screen } from "@/components/Screen";
@@ -131,9 +133,12 @@ export default function CookingModeScreen() {
   // View Controls
   const [viewMode, setViewMode] = useState<"hero" | "timeline">("hero");
   const [farText, setFarText] = useState(false);
+  const { height: windowHeight } = useWindowDimensions();
+  const [listHeight, setListHeight] = useState<number>();
+  const [showDetails, setShowDetails] = useState(false);
   const [showIngredientsDrawer, setShowIngredientsDrawer] = useState(false);
   const [reportedMinutes,setReportedMinutes] = useState("");
-  useEffect(() => setReportedMinutes(""),[recipeId,queueItemId,user?.id]);
+  useEffect(() => { setReportedMinutes(""); setShowDetails(false); },[recipeId,queueItemId,user?.id]);
   const [producedServings, setProducedServings] = useState("1");
   const [eatenServings, setEatenServings] = useState("0");
   const [showFinishModal, setShowFinishModal] = useState(false);
@@ -670,6 +675,7 @@ export default function CookingModeScreen() {
           throw new Error("食用份量不能超过制作份量。");
         }
         if (reportedMinutes.trim() && (!/^[1-9]\d{0,3}$/.test(reportedMinutes.trim()) || Number(reportedMinutes) > 1440)) {
+          setShowDetails(true);
           throw new Error("制作时间请填写 1 至 1440 之间的整数分钟，或留空。");
         }
         const inventoryConsumptions = consumeInventory ? await buildInventoryConsumptions() : [];
@@ -817,6 +823,40 @@ export default function CookingModeScreen() {
   const targetStepDuration = cookingSteps[currentStep]?.duration;
   const relatedIngredients = stepIngredientIndexes(cookingSteps[currentStep]?.text || "", ingredients);
   const activeTimerFromOtherStep = timer.ready && (isTimerRunning || timerSeconds > 0) && timerOriginStep !== undefined && timerOriginStep !== currentStep && Boolean(cookingSteps[timerOriginStep]);
+
+  const ingredientRows = (editing: boolean) => ingredients.map((item, index) => {
+    const editAmount = editing && item.checked && inventoryConsumptionMode === "actual";
+    return (
+      <View key={index} className="flex-row items-center border-b border-line">
+        <TouchableOpacity
+          accessibilityRole="checkbox"
+          accessibilityLabel={`${item.name} ${item.amount}`}
+          accessibilityState={{ checked: item.checked }}
+          onPress={() => handleCheckIngredient(index)}
+          className="min-h-12 flex-1 flex-row items-center gap-3 py-2"
+        >
+          <View className={`h-5 w-5 rounded-md border items-center justify-center ${item.checked ? "border-brand bg-brand-fill" : "border-line bg-surface"}`}>
+            {item.checked && <FontAwesome6 name="check" size={11} colorClassName="accent-on-brand" />}
+          </View>
+          <Text className={`flex-1 text-sm font-semibold ${item.checked ? "text-brand-strong" : "text-ink"}`}>{item.name}</Text>
+          {!editAmount && <Text className="text-sm text-copy-muted">{item.amount || "用量未标注"}</Text>}
+        </TouchableOpacity>
+        {editAmount && (
+          <TextInput
+            accessibilityLabel={`${item.name}实际用量`}
+            value={actualConsumptionAmounts[index] ?? item.amount}
+            onChangeText={value => {
+              setActualConsumptionAmounts(current => ({ ...current, [index]: value }));
+              setFinishError("");
+            }}
+            placeholder="如 200g"
+            placeholderTextColorClassName="accent-copy-muted"
+            className="my-1 min-h-11 w-24 rounded-xl border border-line bg-surface px-3 text-right text-sm text-brand"
+          />
+        )}
+      </View>
+    );
+  });
 
   const receiptContent = receipt && (
     <View className="w-full gap-3">
@@ -1310,69 +1350,27 @@ export default function CookingModeScreen() {
         onRequestClose={() => setShowIngredientsDrawer(false)}
       >
         <View className="flex-1 bg-black/60 justify-end">
-          {/* Give the flexing list a definite height on native, even before it measures its rows. */}
-          <View className="bg-surface rounded-t-[32px] p-6" style={{ height: "75%", paddingBottom: Math.max(24, insets.bottom) }}>
-            <View className="flex-row items-center justify-between mb-4 border-b border-line pb-3">
-              <View className="flex-row items-center gap-2">
-                <View className="w-8 h-8 rounded-full bg-brand-soft items-center justify-center">
-                  <FontAwesome6 name="basket-shopping" size={14} colorClassName="accent-brand" />
-                </View>
-                <Text className="text-lg font-bold text-brand-strong">食材备料打勾清单</Text>
-                <Text className="text-xs text-copy-muted">
-                  ({checkedIngredientsCount}/{ingredients.length})
-                </Text>
-              </View>
-
-              <View className="flex-row items-center gap-3">
-                <TouchableOpacity onPress={handleToggleSelectAllIngredients}>
-                  <Text className="text-xs font-bold text-brand">
-                    {checkedIngredientsCount === ingredients.length ? "取消全选" : "全选"}
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity onPress={() => setShowIngredientsDrawer(false)} className="p-1">
-                  <FontAwesome6 name="xmark" size={20} colorClassName="accent-copy-muted" />
-                </TouchableOpacity>
-              </View>
+          <View className="bg-surface rounded-t-3xl px-5 pt-2" style={{ maxHeight: "80%", paddingBottom: Math.max(16, insets.bottom) }}>
+            <View className="flex-row items-center border-b border-line">
+              <Text className="text-base font-bold text-brand-strong">备料清单</Text>
+              <Text className="ml-2 flex-1 text-sm text-copy-muted">{checkedIngredientsCount}/{ingredients.length}</Text>
+              <TouchableOpacity className="min-h-11 justify-center px-2" onPress={handleToggleSelectAllIngredients}>
+                <Text className="text-sm font-semibold text-brand">{checkedIngredientsCount === ingredients.length ? "取消全选" : "全选"}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity accessibilityLabel="关闭备料清单" onPress={() => setShowIngredientsDrawer(false)} className="min-h-11 min-w-11 items-end justify-center">
+                <FontAwesome6 name="xmark" size={18} colorClassName="accent-copy-muted" />
+              </TouchableOpacity>
             </View>
-
-            <ScrollView className="flex-1">
-              <View className="flex-row flex-wrap gap-2.5 pb-4">
-                {ingredients.map((ing, idx) => (
-                  <TouchableOpacity
-                    key={idx}
-                    accessibilityRole="checkbox"
-                    accessibilityState={{ checked: ing.checked }}
-                    onPress={() => handleCheckIngredient(idx)}
-                    className={`px-4 py-3 rounded-2xl border flex-row items-center gap-2.5 ${
-                      ing.checked
-                        ? "bg-brand-soft border-brand"
-                        : "bg-background-secondary border-line"
-                    }`}
-                  >
-                    <View
-                      className={`w-5 h-5 rounded-md items-center justify-center border ${
-                        ing.checked
-                          ? "bg-brand-fill border-brand"
-                          : "border-line"
-                      }`}
-                    >
-                      {ing.checked && <FontAwesome6 name="check" size={10} colorClassName="accent-on-brand" />}
-                    </View>
-                    <Text
-                      className={`text-xs font-bold ${
-                        ing.checked ? "text-brand line-through" : "text-ink"
-                      }`}
-                    >
-                      {ing.name} {ing.amount}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
+            {/* Start with a definite native viewport, then fit the measured rows. Only the list may shrink. */}
+            <ScrollView
+              style={{ height: Math.min(listHeight ?? windowHeight, windowHeight * 0.6), flexGrow: 0, flexShrink: 1 }}
+              onContentSizeChange={(_, height) => { if (height > 0) setListHeight(Math.ceil(height)); }}
+            >
+              {ingredientRows(false)}
             </ScrollView>
-
             <TouchableOpacity
               onPress={() => setShowIngredientsDrawer(false)}
-              className="bg-brand-fill py-4 rounded-2xl items-center justify-center mt-2 shadow-md active:bg-brand-fill"
+              className="bg-brand-fill min-h-12 rounded-2xl items-center justify-center mt-4"
             >
               <Text className="text-white font-bold text-sm">完成备料确认</Text>
             </TouchableOpacity>
@@ -1387,9 +1385,15 @@ export default function CookingModeScreen() {
         transparent
         onRequestClose={() => receipt ? openReceiptDestination() : !isCompleting && setShowFinishModal(false)}
       >
-        <View className="flex-1 bg-background" style={{paddingTop:Math.max(insets.top,12),paddingBottom:Math.max(insets.bottom,12)}}>
-          <View className="flex-row items-center justify-between px-4 py-2 border-b border-line"><TouchableOpacity accessibilityLabel="返回灶台" onPress={()=>receipt ? openReceiptDestination() : !isCompleting && setShowFinishModal(false)} className="min-h-11 justify-center rounded-full border border-line bg-surface px-4"><Text className="font-bold text-ink">‹ 回灶台</Text></TouchableOpacity><Text className="text-base font-black text-ink">完成确认</Text><Text className="rounded-full bg-warm-soft px-3 py-2 text-xs font-bold text-warm">{receipt ? "已确认" : "待确认"}</Text></View>
-          <ScrollView className="flex-1" contentContainerClassName="p-4 items-center" keyboardShouldPersistTaps="handled">
+        <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={{ flex: 1 }}>
+        <View className="flex-1 bg-background" style={{paddingTop:insets.top,paddingBottom:insets.bottom}}>
+          <View className="flex-row items-center px-4 border-b border-line">
+            <TouchableOpacity accessibilityLabel="返回灶台" onPress={()=>receipt ? openReceiptDestination() : !isCompleting && setShowFinishModal(false)} className="min-h-12 justify-center pr-4">
+              <Text className="text-brand font-semibold">{receipt ? "‹ 返回" : "‹ 回灶台"}</Text>
+            </TouchableOpacity>
+            <Text className="flex-1 text-right text-sm text-copy-muted">{receipt ? "制作已确认" : "完成确认"}</Text>
+          </View>
+          <ScrollView className="flex-1" contentContainerClassName="p-4 items-center" keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
             {receipt ? receiptContent : productionConflict ? (
               <View className="w-full gap-4">
                 <Text accessibilityRole="alert" className="text-critical">{productionConflict}</Text>
@@ -1408,19 +1412,46 @@ export default function CookingModeScreen() {
                 </TouchableOpacity>
               </View>
             ) : (<>
-            <View className="mb-3 w-full rounded-[24px] bg-brand-fill p-4">
-              <Text className="text-xl font-black text-white">出锅了！{title || "自制菜品"}</Text>
-              <Text className="mt-2 text-sm font-semibold text-white">本次制作 · 确认库存与食用</Text>
-            </View>
-            <View className="w-full rounded-2xl border border-brand/30 bg-brand-soft p-4"><Text className="text-base font-black text-ink">进食记录状态 · {eatenServings || "0"} 份</Text><Text className="mt-2 text-sm leading-6 text-copy-muted">完成做饭不等于实际进食。默认 0 份，不会自动登记；确认后才会保存制作与所选库存操作。</Text></View>
-
+            <Text className="mb-3 w-full text-lg font-bold text-brand-strong">{title || "自制菜品"}</Text>
             {(queueContext?.productionMeals?.length ?? 0) > 1 && <View className="mb-3 w-full"><Text className="font-bold text-ink">共用一次制作 · 共 {queueContext?.plannedServings} 份</Text>{queueContext?.productionMeals?.map((meal, index) => <Text key={index} className="mt-1 text-copy-muted">{meal.date} · {({ breakfast: "早餐", lunch: "午餐", dinner: "晚餐", snack: "加餐" })[meal.mealType]} · {meal.servings} 份</Text>)}</View>}
-            <MealProductionFields produced={producedServings} eaten={eatenServings} onProducedChange={setProducedServings} onEatenChange={setEatenServings} />
-            <Text className="mt-3 text-copy-muted">实际制作花了几分钟（可留空，不使用菜谱估时）</Text>
-            <TextInput accessibilityLabel="用户报告的实际制作分钟" editable={!isCompleting && !completion.pending} value={reportedMinutes} onChangeText={setReportedMinutes} keyboardType="number-pad" placeholder="例如 25" className="mt-2 w-full rounded-xl border border-line p-3 text-ink" />
-            {/* Nutrition Cards Preview */}
+            <MealProductionFields compact produced={producedServings} eaten={eatenServings} onProducedChange={setProducedServings} onEatenChange={setEatenServings} />
+            <View className="w-full mt-5">
+              <View className="flex-row items-center justify-between">
+                <Text className="text-base font-bold text-ink">库存扣减</Text>
+                <Text className="text-xs text-copy-muted">只扣勾选的 {checkedIngredientsCount} 项</Text>
+              </View>
+                <View className="mt-2 flex-row gap-1.5">
+                  {([
+                    ["estimated", "按菜谱预计"],
+                    ["actual", "修改实际用量"],
+                    ["all", "整项用完"],
+                  ] as const).map(([value, label]) => (
+                    <TouchableOpacity
+                      key={value}
+                      onPress={() => { setInventoryConsumptionMode(value); setFinishError(""); }}
+                      className={`flex-1 min-h-11 items-center justify-center rounded-xl px-1 py-2 border ${inventoryConsumptionMode === value ? "bg-brand-soft border-brand" : "bg-surface border-line"}`}
+                    >
+                      <Text className={`text-xs font-semibold ${inventoryConsumptionMode === value ? "text-brand-strong" : "text-ink"}`}>{label}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              {ingredientRows(true)}
+                {inventoryConsumptionMode === "all" ? <Text className="mt-2 text-xs text-warm">整项用完会扣除所选同名食材的现有库存批次，仅在确实用完时选择。</Text> : null}
+            </View>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityState={{ expanded: showDetails }}
+              onPress={() => { Keyboard.dismiss(); setShowDetails(open => !open); }}
+              className="w-full flex-row items-center min-h-12 gap-2"
+            >
+              <Text className="flex-1 text-sm text-copy-muted">{calories || protein || carbs || fat ? "制作耗时与营养参考" : "制作耗时（可选）"}</Text>
+              {!!reportedMinutes && <Text className="text-sm text-brand">{reportedMinutes} 分钟</Text>}
+              <FontAwesome6 name={showDetails ? "chevron-up" : "chevron-down"} size={12} colorClassName="accent-copy-muted" />
+            </TouchableOpacity>
+            {showDetails && <>
+              <TextInput accessibilityLabel="用户报告的实际制作分钟" editable={!isCompleting && !completion.pending} value={reportedMinutes} onChangeText={setReportedMinutes} keyboardType="number-pad" placeholder="实际耗时（分钟，可留空）" className="mb-3 w-full rounded-xl border border-line bg-surface p-3 text-ink" />
             {(calories || protein || carbs || fat) ? (
-              <View className="w-full bg-background-secondary rounded-2xl p-4 border border-line mb-5">
+              <View className="w-full py-2">
                 <Text className="text-xs font-bold text-brand-strong mb-3 text-center">
                   菜谱营养参考（多份制作的每份营养待核实）
                 </Text>
@@ -1452,62 +1483,19 @@ export default function CookingModeScreen() {
                 </View>
               </View>
             ) : null}
-
-            {/* Actions */}
-            <View className="w-full gap-3">
-              <View className="rounded-2xl border border-line bg-background-secondary p-3">
-                <Text className="text-base font-black text-ink">确认库存处理</Text><Text className="mt-1 text-xs text-copy-muted">确认后才扣减；仅扣已勾选的实际使用食材</Text>
-                <View className="mt-2 flex-row gap-1.5">
-                  {([
-                    ["estimated", "按菜谱预计"],
-                    ["actual", "修改实际用量"],
-                    ["all", "整项用完"],
-                  ] as const).map(([value, label]) => (
-                    <TouchableOpacity
-                      key={value}
-                      onPress={() => { setInventoryConsumptionMode(value); setFinishError(""); }}
-                      className={`flex-1 min-h-11 items-center justify-center rounded-xl px-1 py-2 border ${inventoryConsumptionMode === value ? "bg-brand-soft border-brand" : "bg-surface border-line"}`}
-                    >
-                      <Text className={`text-xs font-black ${inventoryConsumptionMode === value ? "text-brand-strong" : "text-ink"}`}>{label}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-                <View className="mt-3 gap-2">{ingredients.map((ingredient,index)=><TouchableOpacity key={index} accessibilityRole="checkbox" accessibilityState={{checked:ingredient.checked}} onPress={()=>handleCheckIngredient(index)} className="min-h-12 flex-row items-center gap-3 rounded-xl border border-line bg-surface px-3 py-2"><View className={"h-6 w-6 rounded-md border items-center justify-center "+(ingredient.checked?"border-brand bg-brand-fill":"border-line")}>{ingredient.checked&&<FontAwesome6 name="check" size={11} colorClassName="accent-on-brand"/>}</View><View className="flex-1"><Text className="font-bold text-ink">{ingredient.name}</Text><Text className="text-xs text-copy-muted">{ingredient.amount || "用量未标注"}</Text></View><Text className="text-xs text-copy-muted">{ingredient.checked?"选中":"未选"}</Text></TouchableOpacity>)}</View>
-                {inventoryConsumptionMode === "all" ? <Text className="mt-2 text-xs text-warm">整项用完会扣除所选同名食材的现有库存批次，仅在确实用完时选择。</Text> : null}
-                {inventoryConsumptionMode === "actual" ? (
-                  <View className="mt-2 gap-1.5">
-                    {ingredients.map((ingredient, index) => ingredient.checked && (
-                      <View key={index} className="flex-row items-center rounded-xl bg-surface px-3">
-                        <Text className="min-w-0 flex-1 text-[10px] font-bold text-ink" numberOfLines={1}>{ingredient.name}</Text>
-                        <TextInput
-                          value={actualConsumptionAmounts[index] ?? ingredient.amount}
-                          onChangeText={(value) => {
-                            setActualConsumptionAmounts((current) => ({ ...current, [index]: value }));
-                            setFinishError("");
-                          }}
-                          placeholder="如 200g"
-                          placeholderTextColorClassName="accent-copy-muted"
-                          className="h-9 w-24 text-right text-[10px] font-black text-brand"
-                        />
-                      </View>
-                    ))}
-                  </View>
-                ) : null}
-                <Text className="mt-2 text-[9px] leading-4 text-copy-muted">优先扣减更早到期批次；不可换算单位不会被强行扣减。</Text>
-              </View>
-            </View>
+            </>}
             </>)}
           </ScrollView>
-          {!receipt && !productionConflict && !completion.pending ? <View className="border-t border-line bg-surface px-4 pt-3 gap-2">
+          {!receipt && !productionConflict && !completion.pending ? <View className="border-t border-line bg-surface px-4 pt-2 pb-1 gap-1">
               {!!finishError && (
-                <ScrollView style={{ maxHeight: 96, flexGrow: 0 }}>
+                <ScrollView style={{ maxHeight: windowHeight * 0.15, flexGrow: 0 }}>
                   <Text accessibilityRole="alert" accessibilityLiveRegion="assertive" className="text-sm leading-5 text-critical">{finishError}</Text>
                 </ScrollView>
               )}
               <TouchableOpacity
                 onPress={() => finishCooking(true)}
                 disabled={isCompleting}
-                className="bg-brand-fill min-h-14 py-4 rounded-2xl items-center justify-center flex-row gap-2 shadow-sm active:opacity-90"
+                className="bg-brand-fill min-h-12 py-3 rounded-2xl items-center justify-center flex-row gap-2 shadow-sm active:opacity-90"
               >
                 {isCompleting ? (
                   <ActivityIndicator size="small" colorClassName="accent-on-brand" />
@@ -1525,21 +1513,22 @@ export default function CookingModeScreen() {
               <TouchableOpacity
                 onPress={() => finishCooking(false)}
                 disabled={isCompleting}
-                className="flex-1 min-h-12 border border-line bg-surface rounded-2xl items-center justify-center flex-row gap-2"
+                className="flex-1 min-h-11 items-center justify-center flex-row gap-2"
               >
-                <Text className="text-ink font-bold text-sm">保存制作，不扣原料</Text>
+                <Text className="text-brand font-semibold text-sm">保存制作，不扣原料</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
                 onPress={() => setShowFinishModal(false)}
                 disabled={isCompleting}
-                className="flex-1 min-h-12 border border-line bg-surface rounded-2xl items-center justify-center"
+                className="flex-1 min-h-11 items-center justify-center"
               >
-                <Text className="text-copy-muted text-xs font-semibold">稍后保存</Text>
+                <Text className="text-copy-muted text-sm">稍后保存</Text>
               </TouchableOpacity>
               </View>
 </View> : null}
         </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* 🤖 AI CHAT MODAL */}

@@ -301,7 +301,15 @@ describe("CookingModeScreen", () => {
     await pressButton("备料单");
     const drawer = () => tree!.root.findAllByType(Modal).find(node => node.props.visible && extractText(node).includes("完成备料确认"))!;
     const list = () => drawer().findByType(ScrollView);
-    expect(list().parent!.props.style).toMatchObject({ height: "75%" });
+    expect(list().parent!.props.style).toMatchObject({ maxHeight: "80%" });
+    const cap = list().props.style.height;
+    expect(cap).toBeGreaterThan(0);
+    act(() => list().props.onContentSizeChange(340, 96));
+    expect(list().props.style.height).toBe(Math.min(96, cap));
+    act(() => list().props.onContentSizeChange(340, 0));
+    expect(list().props.style.height).toBe(Math.min(96, cap));
+    act(() => list().props.onContentSizeChange(340, 2000));
+    expect(list().props.style.height).toBe(cap);
     expect(extractText(list())).toContain("鸡蛋 2个");
     expect(extractText(list())).toContain("番茄 1个");
     const first = () => list().findAllByType(TouchableOpacity)[0];
@@ -311,6 +319,35 @@ describe("CookingModeScreen", () => {
     await pressButton("备料单");
     expect(first().props.accessibilityState.checked).toBe(!checked);
     expect(mockCompleteCooking).not.toHaveBeenCalled();
+  });
+
+  test("completion keeps optional minutes across collapsing, deferral and retry", async () => {
+    await act(async () => { tree = renderer.create(<CookingModeScreen />); });
+    await finishSteps();
+    const minutes = () => tree!.root.findAllByType(TextInput).find(input => input.props.accessibilityLabel === "用户报告的实际制作分钟");
+    const toggle = async () => {
+      const button = tree!.root.findAllByType(TouchableOpacity).find(item => extractText(item).startsWith("制作耗时"));
+      await act(async () => { button!.props.onPress(); });
+    };
+    expect(minutes()).toBeUndefined();
+    await toggle();
+    act(() => minutes()!.props.onChangeText("25"));
+    await toggle();
+    expect(minutes()).toBeUndefined();
+    await pressButton("稍后保存");
+    expect(mockCompleteCooking).not.toHaveBeenCalled();
+    await pressButton("完成烹饪!");
+    await toggle();
+    expect(minutes()!.props.value).toBe("25");
+    act(() => minutes()!.props.onChangeText("0"));
+    await toggle();
+    await pressButton("保存制作，不扣原料");
+    expect(mockCompleteCooking).not.toHaveBeenCalled();
+    expect(minutes()!.props.value).toBe("0");
+    act(() => minutes()!.props.onChangeText("25"));
+    await toggle();
+    await pressButton("保存制作，不扣原料");
+    expect(mockCompleteCooking.mock.calls[0][1].production).toMatchObject({ reported_cooking_minutes: 25, eaten_servings: 0 });
   });
 
   test("queue checks and scaled portions survive entering cooking, preview errors stay actionable", async () => {
@@ -330,9 +367,9 @@ describe("CookingModeScreen", () => {
     const save = tree!.root.findAllByType(TouchableOpacity).find(node => extractText(node) === "按预计扣减并保存制作")!;
     expect(extractText(save.parent!)).toContain("库存暂时无法读取");
     expect(save.parent!.findAllByType(Text).some(node => node.props.accessibilityRole === "alert")).toBe(true);
-    await pressButton("番茄 2个 未选");
+    await pressButton("番茄 2个");
     expect(extractText(save.parent!)).not.toContain("库存暂时无法读取");
-    await pressButton("番茄 2个 选中");
+    await pressButton("番茄 2个");
     expect(mockCompleteCooking).not.toHaveBeenCalled();
     await pressButton("按预计扣减并保存制作");
     expect(mockCompleteCooking.mock.calls[0][1]).toMatchObject({

@@ -24,6 +24,10 @@ export default function ForgotPasswordScreen() {
   const pending = useRef(false);
   const active = useRef(true);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
+  const invalidateGrant = () => {
+    restart();
+    setError("身份验证已失效，请重新获取验证码");
+  };
   const perform = async (action: "send" | "verify" | "reset") => {
     if (pending.current || (action === "send" && isCoolingDown())) return;
     const rawTrimmed = phone.trim();
@@ -35,7 +39,7 @@ export default function ForgotPasswordScreen() {
     if (action === "send" && channel === "sms" && !/^1[3-9]\d{9}$/.test(normalized)) return setError("请输入已绑定的中国大陆手机号");
     if (action === "verify" && !/^\d{6}$/.test(code)) return setError("请输入 6 位验证码");
     if (action === "reset") {
-      if (!grant || Date.now() >= grant.expiresAt) { setGrant(null); return setError("身份验证已过期，请重新获取验证码"); }
+      if (!grant || Date.now() >= grant.expiresAt) return invalidateGrant();
       if (!accountPasswordSchema.safeParse(password).success) return setError(ACCOUNT_PASSWORD_REQUIREMENTS);
       if (password !== confirmation) return setError("两次输入的新密码不一致");
     }
@@ -55,7 +59,14 @@ export default function ForgotPasswordScreen() {
         if (!active.current) return;
         setPassword(""); setConfirmation(""); setGrant(null); setChallenge(""); setComplete(true);
       }
-    } catch (err) { if (active.current) setError(err instanceof Error ? err.message : "暂时无法完成，请重试"); }
+    } catch (err) {
+      if (!active.current) return;
+      if (action === "reset" && err instanceof Error && "code" in err && err.code === "PASSWORD_RECOVERY_INVALID") {
+        invalidateGrant();
+      } else {
+        setError(err instanceof Error ? err.message : "暂时无法完成，请重试");
+      }
+    }
     finally { pending.current = false; if (active.current) setBusy(false); }
   };
   const restart = () => { setGrant(null); setChallenge(""); setCode(""); setPassword(""); setConfirmation(""); setError(""); };

@@ -126,8 +126,39 @@ test("verified email recovery uses a separate channel through reset", async () =
   await act(async () => { press(tree, "验证身份"); });
   expect(mockEmailVerify).toHaveBeenCalledWith("email-challenge", "123456");
   act(() => { input(tree, "新密码", "NewPass123"); input(tree, "确认新密码", "NewPass123"); });
+  mockReset.mockRejectedValueOnce(new Error("网络连接不可用"));
+  await act(async () => { press(tree, "重设密码"); });
+  expect(JSON.stringify(tree.toJSON())).toContain("网络连接不可用");
+  expect(tree.root.findAllByType(TextInput).every(field => !!field.props.value)).toBe(true);
   await act(async () => { press(tree, "重设密码"); });
   expect(mockReset).toHaveBeenCalledWith("email-proof", "NewPass123", "email");
   expect(JSON.stringify(tree.toJSON())).not.toContain("email-proof");
   act(() => tree.unmount());
+});
+
+test.each(["deadline", "server"])("expired recovery (%s) clears spent proof and password inputs before retry", async reason => {
+  mockSend.mockResolvedValue({ challengeId: "first", resendAfter: 0 });
+  mockVerify.mockResolvedValue({ recoveryToken: "test-only", expiresIn: reason === "deadline" ? 0 : 300 });
+  mockReset.mockRejectedValueOnce(Object.assign(new Error("恢复凭据已失效"), { code: "PASSWORD_RECOVERY_INVALID" }));
+  let tree!: renderer.ReactTestRenderer;
+  await act(async () => { tree = renderer.create(<ForgotPasswordScreen />); });
+  try {
+    act(() => input(tree, "绑定手机号", "13800000000"));
+    await act(async () => { press(tree, "获取恢复验证码"); });
+    const verify = async () => {
+      act(() => input(tree, "恢复验证码", "123456"));
+      await act(async () => { press(tree, "验证身份"); });
+    };
+    await verify();
+    const draft = "OnlyForTest9";
+    act(() => { input(tree, "新密码", draft); input(tree, "确认新密码", draft); });
+    await act(async () => { press(tree, "重设密码"); });
+    expect(mockReset).toHaveBeenCalledTimes(reason === "deadline" ? 0 : 1);
+    expect(tree.root.findAllByType(TextInput).map(field => field.props.accessibilityLabel)).toEqual(["绑定手机号"]);
+    expect(JSON.stringify(tree.toJSON())).toContain("重新获取验证码");
+    mockSend.mockResolvedValue({ challengeId: "second", resendAfter: 60 });
+    await act(async () => { press(tree, "获取恢复验证码"); });
+    await verify();
+    expect(tree.root.findAllByType(TextInput).every(field => !field.props.value)).toBe(true);
+  } finally { act(() => tree.unmount()); mockReset.mockReset(); }
 });

@@ -302,6 +302,28 @@ export default function CookingModeScreen() {
     if (loadedVoiceScopeKey === voiceScopeKey && autoSpeechEnabled && cookingSteps[currentStep]) speakStep(cookingSteps[currentStep].text, currentStep);
   }, [currentStep, autoSpeechEnabled, cookingSteps, speakStep, loadedVoiceScopeKey, voiceScopeKey]);
 
+  const controlVoiceTimer = (action?: string, seconds = 0) => {
+    if (action === "PAUSE_TIMER") {
+      setIsTimerRunning(false);
+      return "计时已暂停";
+    }
+    if (action === "START_TIMER") {
+      setIsTimerRunning(true, currentStep);
+      return "计时已开始";
+    }
+    if (action === "ADD_TIMER" && Number.isSafeInteger(seconds) && seconds > 0) {
+      setTimerSeconds((value) => value + seconds);
+      return `已增加 ${Math.round(seconds / 60)} 分钟`;
+    }
+    return "未执行未知语音指令";
+  };
+
+  const requestScreenConfirmation = (message: string) => {
+    void stopVoiceOutput();
+    Alert.alert("需要屏幕确认", message);
+    setVoiceHudState({ visible: true, type: "notice", aiText: message });
+  };
+
   // 🎙️ Execute Direct Voice Command from HUD
   const executeDirectVoiceCommand = async (commandText: string) => {
     const text = commandText.trim();
@@ -317,7 +339,7 @@ export default function CookingModeScreen() {
     });
 
     try {
-      const data = await aiApi.voiceCommand<{ type: string; action?: string; answerText?: string; run?: CookingAgentRun }>(
+      const data = await aiApi.voiceCommand<{ type: string; action?: string; seconds?: number; answerText?: string; run?: CookingAgentRun }>(
         authFetch,
         {
           speechText: text,
@@ -331,6 +353,10 @@ export default function CookingModeScreen() {
       );
 
       if (!isCurrent()) return;
+      if (data.type === "CONFIRMATION_REQUIRED") {
+        requestScreenConfirmation(data.answerText || "未执行修改。请在对应页面手动确认。");
+        return;
+      }
       if (data.type === "CONTROL") {
         let actionDoneText = "已完成语音控制";
         if (data.action === "NEXT_STEP") {
@@ -348,7 +374,7 @@ export default function CookingModeScreen() {
         } else if (data.action === "TOGGLE_TIMER") {
           setIsTimerRunning((prev) => !prev, currentStep);
           actionDoneText = isTimerRunning ? "已为您暂停计时" : "已为您开启计时";
-        }
+        } else actionDoneText = controlVoiceTimer(data.action, data.seconds);
 
         setVoiceHudState({
           visible: true,
@@ -444,8 +470,11 @@ export default function CookingModeScreen() {
     timerRunning: isTimerRunning,
     recipeSteps: cookingSteps.map((step) => step.text),
     recipeIngredients: ingredients.map((ingredient) => `${ingredient.name} ${ingredient.amount}`),
-    onTranscript: (text) => setVoiceHudState({ visible: true, type: "listening", userText: text }),
-    onStopOutput: () => { void stopVoiceOutput(); },
+    onTranscript: (text) => {
+      voiceGeneration.current += 1;
+      setVoiceHudState({ visible: true, type: "listening", userText: text });
+    },
+    onStopOutput: () => { voiceGeneration.current += 1; void stopVoiceOutput(); },
     onBargeIn: () => {
       void stopVoiceOutput();
       setVoiceHudState((previous) => ({ ...previous, visible: true, type: "listening", aiText: undefined }));
@@ -458,16 +487,7 @@ export default function CookingModeScreen() {
       } else if (action === "PREV_STEP") {
         moveToStep(Math.max(0, currentStep - 1));
         message = currentStep > 0 ? "已返回上一步" : "已经是第一步";
-      } else if (action === "PAUSE_TIMER") {
-        setIsTimerRunning(false);
-        message = "计时已暂停";
-      } else if (action === "START_TIMER") {
-        setIsTimerRunning(true, currentStep);
-        message = "计时已开始";
-      } else if (action === "ADD_TIMER") {
-        setTimerSeconds((value) => value + seconds);
-        message = `已增加 ${Math.round(seconds / 60)} 分钟`;
-      }
+      } else message = controlVoiceTimer(action, seconds);
       setVoiceHudState({ visible: true, type: "result", actionDoneText: message });
       if (autoSpeechEnabled) speak(message);
     },
@@ -481,11 +501,7 @@ export default function CookingModeScreen() {
       setVoiceHudState((previous) => ({ ...previous, visible: true, type: "result", aiText: text }));
       if (autoSpeechEnabled && !streamed) speak(text, true);
     },
-    onConfirmationRequired: (message) => {
-      void stopVoiceOutput();
-      Alert.alert("需要屏幕确认", message);
-      setVoiceHudState({ visible: true, type: "result", aiText: message });
-    },
+    onConfirmationRequired: requestScreenConfirmation,
     onError: (message) => setVoiceHudState({ visible: true, type: "notice", aiText: message }),
   });
 
@@ -500,13 +516,16 @@ export default function CookingModeScreen() {
       void realtimeVoice.stop();
       return;
     }
-    if (isVoiceRecording) {
+    if (isVoiceRecording && !isVoiceTranscribing) {
       stopVoiceRecording();
       return;
     }
 
     const beginListening = () => {
       if (!focused || !isVoiceScopeCurrent()) return;
+      // Retire both the pending transcription and any command it already submitted.
+      if (realtimeVoice.supported) discardVoiceRecording();
+      voiceGeneration.current += 1;
       if (voiceHudTimerRef.current) clearTimeout(voiceHudTimerRef.current);
       setVoiceHudState({ visible: true, type: "listening" });
       if (realtimeVoice.supported) void realtimeVoice.start();
@@ -1156,9 +1175,11 @@ export default function CookingModeScreen() {
                   ? "正在连接持续语音，点麦克风取消"
                   : realtimeVoice.active
                   ? realtimeVoice.muted ? "持续监听已静音，点麦克风恢复" : realtimeVoice.state === "reconnecting" ? "连接较弱，正在恢复连续语音..." : Platform.OS === "web" ? "连续语音已开启，可直接说话或插话" : "连续语音已开启，请等回复结束后再说话"
+                  : isVoiceTranscribing
+                  ? "正在转写本轮录音..."
                   : isVoiceRecording
                   ? "正在录制本轮语音，请说话..."
-                  : isVoiceTranscribing || voiceHudState.type === "processing"
+                  : voiceHudState.type === "processing"
                   ? "正在调用 AI 大模型解答中..."
                   : voiceHudState.type === "notice" ? "语音提示" : "AI 厨艺语音解答"}
               </Text>
@@ -1182,6 +1203,7 @@ export default function CookingModeScreen() {
               accessibilityRole="button"
               accessibilityLabel="关闭语音助手"
               onPress={() => {
+                voiceGeneration.current += 1;
                 setVoiceHudState((prev) => ({ ...prev, visible: false }));
                 if (isVoiceRecording || isVoiceTranscribing) discardVoiceRecording();
                 if (realtimeVoice.active) void realtimeVoice.stop();
@@ -1195,8 +1217,27 @@ export default function CookingModeScreen() {
 
           {/* Listening State Mode */}
           {voiceHudState.type === "notice" ? (
-            <Text accessibilityLiveRegion="polite" className="text-xs font-bold text-copy-muted">{voiceHudState.aiText}</Text>
-          ) : voiceHudState.type === "listening" ? (
+            <View className="gap-2">
+              <Text accessibilityLiveRegion="polite" className="text-xs font-bold text-copy-muted">{voiceHudState.aiText}</Text>
+              {realtimeVoice.canRecordOnce && !isVoiceRecording && !isVoiceTranscribing ? (
+                <View className="gap-2">
+                  <Text className="text-xs text-copy-muted">点按后仅录一轮，结束后将录音发送给食光烙记转写。</Text>
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel="改用按轮录音"
+                    className="min-h-11 items-center justify-center rounded-xl bg-brand-fill"
+                    onPress={() => {
+                      if (!focused || !isVoiceScopeCurrent()) return;
+                      setVoiceHudState({ visible: true, type: "listening" });
+                      toggleVoiceRecording();
+                    }}
+                  >
+                    <Text className="text-sm font-bold text-white">改用按轮录音</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : null}
+            </View>
+          ) : voiceHudState.type === "listening" && !isVoiceTranscribing ? (
             <View className="gap-2">
               {voiceHudState.userText ? (
                 <View className="flex-row items-start gap-1.5 bg-brand-soft p-2.5 rounded-xl border border-brand/20">
@@ -1205,7 +1246,9 @@ export default function CookingModeScreen() {
                 </View>
               ) : (
                 <Text className="text-xs font-bold text-copy-muted">
-                  {connectingVoice || realtimeVoice.muted ? "可以点击下方常用指令" : "请直接说出问题，或点击下方常用指令："}
+                  {!isVoiceRecording && !realtimeVoice.active
+                    ? "当前未录音，可点麦克风重试或使用下方常用指令。"
+                    : connectingVoice || realtimeVoice.muted ? "可以点击下方常用指令" : "请直接说出问题，或点击下方常用指令："}
                 </Text>
               )}
 

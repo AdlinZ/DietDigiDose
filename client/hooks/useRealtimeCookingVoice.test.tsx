@@ -3,9 +3,10 @@ import { AppState, Platform } from "react-native";
 import renderer, { act } from "react-test-renderer";
 import * as Network from "expo-network";
 import { Audio } from "expo-av";
+import { Base64 } from "js-base64";
 
 import { ApiError, ApiTransportError, aiApi, realtimeVoiceApi, type RealtimeVoiceSession } from "@/services/api";
-import { beginVoiceOutput } from "@/services/voiceCaptureGate";
+import { beginVoiceOutput, noteWebVoicePlayback } from "@/services/voiceCaptureGate";
 import { useRealtimeCookingVoice } from "./useRealtimeCookingVoice";
 
 const mockStartNativeRecording = jest.fn();
@@ -27,7 +28,10 @@ jest.mock("expo-network", () => ({
   addNetworkStateListener: jest.fn(), getNetworkStateAsync: jest.fn(),
 }));
 jest.mock("expo-av", () => ({ Audio: { requestPermissionsAsync: jest.fn() } }));
-jest.mock("expo-crypto", () => ({ randomUUID: () => "00000000-0000-4000-8000-000000000001" }));
+jest.mock("expo-crypto", () => {
+  let serial = 0;
+  return { randomUUID: () => `00000000-0000-4000-8000-${String(++serial).padStart(12, "0")}` };
+});
 jest.mock("@/services/api", () => {
   class ApiError extends Error {
     status: number;
@@ -496,6 +500,138 @@ describe("useRealtimeCookingVoice startup cleanup", () => {
     expect(voice.state).not.toBe("listening");
   });
 
+  async function withWebVoice(run: (instances: WebRecognition[]) => Promise<void>) {
+    Platform.OS = "web";
+    const instances: WebRecognition[] = [];
+    Object.defineProperty(window, "SpeechRecognition", { configurable: true,
+      value: class extends WebRecognition { constructor() { super(); instances.push(this); } } });
+    jest.useFakeTimers();
+    try {
+      await act(async () => { tree.unmount(); tree = renderer.create(<Harness onUpdate={value => { voice = value; }} />); });
+      await act(async () => { await voice.start(); });
+      await run(instances);
+    } finally {
+      await act(async () => { await voice.stop(); });
+      Reflect.deleteProperty(window, "SpeechRecognition");
+      jest.setSystemTime(0);
+      beginVoiceOutput(true)();
+      jest.useRealTimers();
+      jest.mocked(realtimeVoiceApi.turn).mockReset();
+      jest.mocked(realtimeVoiceApi.events).mockReset();
+    }
+  }
+
+  class WebRecognition {
+    onstart?: () => void;
+    onend?: () => void;
+    onspeechstart?: () => void;
+    onresult?: (event: unknown) => void;
+    start() { this.onstart?.(); }
+    abort = jest.fn();
+    results: Array<{ 0: { transcript: string }; isFinal: boolean }> = [];
+    send(text: string, index = 0, final = true) {
+      this.results[index] = { 0: { transcript: text }, isFinal: final };
+      this.onresult?.({ resultIndex: index, results: this.results });
+    }
+  }
+
+  it("ignores Web speaker echo, interrupts a pending answer once and discards its late events", async () => {
+    await withWebVoice(async ([mic]) => {
+      let resolve!: (value: never) => void;
+      jest.mocked(realtimeVoiceApi.turn).mockResolvedValueOnce({ turnId: "question", intent: "question" } as never)
+        .mockResolvedValue({ intent: "control", action: { action: "PAUSE_TIMER" } } as never);
+      jest.mocked(realtimeVoiceApi.events).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+      await act(async () => { mic.send("怎么做"); });
+      const finish = beginVoiceOutput(true);
+      noteWebVoicePlayback("下一步，保持中火。");
+      await act(async () => { mic.onspeechstart?.(); mic.send("下一", 1, false); mic.send("下一步！", 1); });
+      expect(options.onBargeIn).not.toHaveBeenCalled();
+      expect(realtimeVoiceApi.turn).toHaveBeenCalledTimes(1);
+      expect(options.onTranscript).toHaveBeenCalledTimes(1);
+      await act(async () => { mic.onspeechstart?.(); mic.send("暂停", 2, false); });
+      expect(options.onBargeIn).toHaveBeenCalledTimes(1);
+      expect(options.onTranscript).toHaveBeenCalledTimes(2);
+      finish();
+      await act(async () => { mic.send("暂停计时", 2); });
+      expect(realtimeVoiceApi.turn).toHaveBeenLastCalledWith(mockAuthFetch, createdSession.id,
+        expect.objectContaining({ transcript: "暂停计时", interruptedResponse: true }));
+      await act(async () => { resolve({ events: [
+        { sequence: 1, type: "response.text.delta", payload: { turnId: "question", delta: "迟到" } },
+        { sequence: 2, type: "response.completed", payload: { turnId: "question", text: "旧答案" } },
+      ] } as never); });
+      expect(options.onBargeIn).toHaveBeenCalledTimes(1);
+      expect(options.onControl).toHaveBeenCalledTimes(1);
+      expect(options.onAnswerDelta).not.toHaveBeenCalled();
+      expect(options.onAnswer).not.toHaveBeenCalled();
+    });
+  });
+
+  it("stops still-playing Web speech on the first different interim even after response completion", async () => {
+    await withWebVoice(async ([mic]) => {
+      const finish = beginVoiceOutput(true);
+      noteWebVoicePlayback("计时已开始");
+      await act(async () => { mic.onspeechstart?.(); mic.send("上一步", 0, false); });
+      expect(options.onBargeIn).toHaveBeenCalledTimes(1);
+      expect(options.onTranscript.mock.calls).toEqual([["上一步", false]]);
+      expect(realtimeVoiceApi.turn).not.toHaveBeenCalled();
+      finish();
+    });
+  });
+
+  it.each(["turn", "events"] as const)("stops before offering per-turn input on a Web %s outage", async phase => {
+    await withWebVoice(async ([mic]) => {
+      if (phase === "events") jest.mocked(realtimeVoiceApi.turn).mockResolvedValueOnce({
+        turnId: "question", intent: "question",
+      } as never);
+      jest.mocked(realtimeVoiceApi[phase]).mockRejectedValueOnce(new ApiError("通道暂不可用", 503));
+      await act(async () => { mic.send("怎么做"); });
+      expect(mic.abort).toHaveBeenCalledTimes(1);
+      expect(voice.state).toBe("fallback");
+      expect(voice.canRecordOnce).toBe(true);
+      expect(options.onStopOutput).toHaveBeenCalled();
+      await act(async () => { mic.send("上一条的迟到回调", 1); });
+      expect(realtimeVoiceApi.turn).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("closes a stalled answer instead of leaving the mic stuck in processing", async () => {
+    await withWebVoice(async ([mic]) => {
+      jest.mocked(realtimeVoiceApi.turn).mockResolvedValueOnce({ turnId: "question", intent: "question" } as never);
+      jest.mocked(realtimeVoiceApi.events).mockResolvedValue({ events: [] } as never);
+      await act(async () => { mic.send("怎么做"); });
+      await act(async () => { await jest.advanceTimersByTimeAsync(120_500); });
+      expect(mic.abort).toHaveBeenCalledTimes(1);
+      expect(voice.state).toBe("fallback");
+      expect(voice.canRecordOnce).toBe(true);
+      expect(options.onError).toHaveBeenCalledWith(expect.stringContaining("超时"));
+    });
+  });
+
+  it("never offers a second input when Web release is uncertain during an outage", async () => {
+    await withWebVoice(async ([mic]) => {
+      mic.abort.mockImplementation(() => { throw new Error("synthetic abort failure"); });
+      jest.mocked(realtimeVoiceApi.turn).mockRejectedValueOnce(new ApiError("unavailable", 503));
+      await act(async () => { mic.send("怎么做"); });
+      expect(voice.canRecordOnce).toBe(false);
+      expect(options.onError).toHaveBeenCalledWith(expect.stringContaining("无法确认麦克风已关闭"));
+    });
+  });
+
+  it("deduplicates final Web slots but allows an intentional repeat and a fresh recognizer", async () => {
+    await withWebVoice(async instances => {
+      const mic = instances[0];
+      jest.mocked(realtimeVoiceApi.turn).mockResolvedValue({ intent: "control", action: { action: "NEXT_STEP" } } as never);
+      await act(async () => { mic.send("下一步"); });
+      await act(async () => { mic.send("下一步"); mic.send("下一步", 1); });
+      expect(realtimeVoiceApi.turn).toHaveBeenCalledTimes(2);
+      await act(async () => { mic.onend?.(); jest.advanceTimersByTime(320); });
+      await act(async () => { mic.send("迟到的指令", 2); instances.at(-1)!.send("下一步"); });
+      expect(realtimeVoiceApi.turn).toHaveBeenCalledTimes(3);
+      expect(options.onControl).toHaveBeenCalledTimes(3);
+      expect(options.onTranscript.mock.calls).toEqual(Array(3).fill(["下一步", true]));
+    });
+  });
+
   it.each(["stopped", "muted", "resumed", "offline"])("retires late Web recognition callbacks when %s", async phase => {
     Platform.OS = "web";
     const instances: FakeRecognition[] = [];
@@ -836,6 +972,97 @@ describe("useRealtimeCookingVoice startup cleanup", () => {
       expect(aiApi.transcribe).not.toHaveBeenCalled();
       expect(voice.active).toBe(false);
     } finally { jest.useRealTimers(); }
+  });
+
+  it("runs six PCM16 turns with partial + final WAV and drops simulated playback and its tail", async () => {
+    jest.useFakeTimers();
+    const rounds = [
+      ["开始计时", "START_TIMER"], ["暂停计时", "PAUSE_TIMER"], ["继续计时", "START_TIMER"],
+      ["下一步", "NEXT_STEP"], ["上一步", "PREV_STEP"], ["增加5分钟", "ADD_TIMER"],
+    ];
+    // Fixed 100 ms square waves, not speech. Their amplitudes select canned transcripts.
+    function frame(id: number) {
+      const data = new Uint8Array(3200);
+      const view = new DataView(data.buffer);
+      for (let i = 0; i < 1600; i++) view.setInt16(2 * i, (i % 40 < 20 ? 1 : -1) * (2000 + id), true);
+      return Base64.fromUint8Array(data);
+    }
+    const packets: Array<{ id: number; header: string; format: number[]; bytes: number }> = [];
+    jest.mocked(realtimeVoiceApi.audioChunk).mockImplementation(async (_fetch, _session, input) => {
+      const wav = Base64.toUint8Array(input.audioBase64);
+      const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
+      const id = view.getInt16(44, true) - 2000;
+      packets.push({ id, header: String.fromCharCode(...wav.slice(0, 4), ...wav.slice(8, 12)),
+        format: [view.getUint16(22, true), view.getUint32(24, true), view.getUint16(34, true)], bytes: wav.byteLength });
+      return { transcript: input.final ? rounds[id][0] : rounds[id][0].slice(0, 2) } as never;
+    });
+    jest.mocked(realtimeVoiceApi.turn).mockImplementation(async (_fetch, _session, input) => ({
+      intent: "control", action: { action: rounds.find(([text]) => text === input.transcript)![1] },
+    } as never));
+    try {
+      await act(async () => { await voice.start(); });
+      const recorder = mockStartNativeRecording.mock.calls[0][0];
+      const send = async (id: number, count: number) => {
+        const data = frame(id);
+        await recorder.onAudioAnalysis({ dataPoints: [{ silent: false, rms: 0.061 }] });
+        for (let i = 0; i < count; i++) {
+          await recorder.onAudioStream({ data });
+          jest.advanceTimersByTime(100);
+        }
+      };
+      for (const [id, [text]] of rounds.entries()) {
+        await act(async () => { await send(id, 11); });
+        expect(options.onTranscript).toHaveBeenLastCalledWith(text.slice(0, 2), false);
+        expect(realtimeVoiceApi.turn).toHaveBeenCalledTimes(id);
+        await act(async () => {
+          await recorder.onAudioAnalysis({ dataPoints: [{ silent: true, rms: 0 }] });
+          jest.advanceTimersByTime(650);
+        });
+        expect(options.onTranscript).toHaveBeenLastCalledWith(text, true);
+        const finish = beginVoiceOutput(true);
+        await act(async () => { await send(99, 10); finish(); await send(99, 2); jest.advanceTimersByTime(101); });
+        expect(voice.state).toBe("listening");
+      }
+      expect(mockStartNativeRecording).toHaveBeenCalledTimes(1);
+      expect(options.onControl.mock.calls.map(([action]) => action)).toEqual(rounds.map(([, action]) => action));
+      expect(packets).toEqual(rounds.flatMap((_, id) => [10, 11].map(count => ({
+        id, header: "RIFFWAVE", format: [1, 16000, 16], bytes: 44 + 3200 * count,
+      }))));
+      const parts = jest.mocked(realtimeVoiceApi.audioChunk).mock.calls.map(([, , input]) => input);
+      expect(parts.map(part => [part.sequence, part.final])).toEqual(rounds.flatMap(() => [[1, false], [2, true]]));
+      expect(new Set(parts.map(part => part.turnId)).size).toBe(rounds.length);
+      expect(aiApi.transcribe).not.toHaveBeenCalled();
+      expect(options.onBargeIn).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => { await voice.stop(); });
+      jest.mocked(realtimeVoiceApi.audioChunk).mockReset();
+      jest.mocked(realtimeVoiceApi.turn).mockReset();
+      jest.setSystemTime(0);
+      beginVoiceOutput(true)();
+      jest.useRealTimers();
+    }
+  });
+
+  it("recovers after mute without waiting for a superseded native transcription", async () => {
+    jest.useFakeTimers();
+    try {
+      let resolve!: (value: never) => void;
+      jest.mocked(realtimeVoiceApi.audioChunk).mockReturnValueOnce(new Promise(done => { resolve = done; }))
+        .mockResolvedValueOnce({ transcript: "暂停计时" } as never);
+      jest.mocked(realtimeVoiceApi.turn).mockResolvedValueOnce({ intent: "control", action: { action: "PAUSE_TIMER" } } as never);
+      await act(async () => { await voice.start(); });
+      await act(utterance);
+      await act(async () => { await voice.toggleMute(); await voice.toggleMute(); });
+      await act(utterance);
+      await act(async () => { resolve({ transcript: "下一步" } as never); });
+      expect(options.onTranscript.mock.calls).toEqual([["暂停计时", true]]);
+      expect(options.onControl.mock.calls).toEqual([["PAUSE_TIMER", 0]]);
+    } finally {
+      await act(async () => { await voice.stop(); });
+      jest.mocked(realtimeVoiceApi.audioChunk).mockReset();
+      jest.mocked(realtimeVoiceApi.turn).mockReset();
+      jest.useRealTimers();
+    }
   });
 
   it("halts on ASR transport failure instead of trying fallback", async () => {

@@ -19,6 +19,7 @@ import {
 import { uuidParam } from "../middleware/validateParam.js";
 import { aiRateLimit } from "../middleware/aiRateLimit.js";
 import { startSupervisorRun, waitForSupervisorRunCompletion } from "../services/agent/runtime.js";
+import { parseCookingVoiceIntent } from "../modules/realtimeVoice/intent.js";
 import { getAgentRunRow, toAgentRunSummary } from "../services/agent/repository.js";
 import { buildAgentSolutionCards } from "../services/agent/cards.js";
 import { ensureUserInitialState } from "../modules/accessControl/index.js";
@@ -357,13 +358,12 @@ router.post("/voice-command", validateBody(aiVoiceCommandSchema), async (req: Au
 
     // UI 控制仍由确定性解析器判定，但请求也必须创建 Agent Run，
     // 以便语音能力具备统一审计、限流和 Supervisor 安全检查。
-    const controlAction = text.includes("下一步") || text.includes("继续")
-      ? "NEXT_STEP"
-      : text.includes("上一步") || text.includes("返回上一步")
-        ? "PREV_STEP"
-        : text.includes("重置") || text.includes("暂停")
-          ? "TOGGLE_TIMER"
-          : undefined;
+    const parsed = parseCookingVoiceIntent(text);
+    if (parsed.intent === "confirmation_required") {
+      return res.json({ type: "CONFIRMATION_REQUIRED", requiresConfirmation: true, answerText: parsed.message,
+        responseTimeMs: Date.now() - requestStartedAt });
+    }
+    const controlAction = parsed.action;
 
     const currentStepText = Array.isArray(recipeSteps) && recipeSteps[currentStep]
       ? recipeSteps[currentStep]
@@ -384,7 +384,8 @@ router.post("/voice-command", validateBody(aiVoiceCommandSchema), async (req: Au
         prompt: `用户发出烹饪界面控制指令：${text}。确认它不改变业务数据，并给出一句极简安全提示。`,
         metadata: { controlAction, currentStep, recipeTitle, recipeSteps, recipeIngredients },
       }, 0);
-      return res.status(202).json({ ...response, type: "CONTROL", action: controlAction, responseTimeMs: Date.now() - requestStartedAt });
+      return res.status(202).json({ ...response, type: "CONTROL", action: controlAction, seconds: parsed.seconds,
+        responseTimeMs: Date.now() - requestStartedAt });
     }
     const response = await startSupervisorRun(userId, {
       modality: "cooking", source: "cooking_voice", sessionId,

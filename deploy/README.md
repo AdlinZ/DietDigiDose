@@ -2,6 +2,23 @@
 
 该目录提供独立 HTTPS staging 的可复现部署基线：Caddy 自动签发 TLS 并提供产品官网与管理端静态页面、PostgreSQL 16 持久卷、一次性 Drizzle migration、独立 API/worker，以及使用临时账号并报告清理结果的核心闭环验证。
 
+## #105 本地 HTTPS 恢复演练
+
+在干净候选工作树的仓库根目录运行。需要仓库指定的 Node 和 pnpm、PostgreSQL 16 的 initdb、pg_ctl、postgres，以及支持 -addext 的 OpenSSL。使用普通非 root 用户。Windows PowerShell 请用 $env:PG_BIN 和 $env:OPENSSL_BIN 指定对应路径。
+
+```sh
+pnpm --filter ./server --filter ./packages/contracts install --frozen-lockfile
+export PG_BIN=/usr/lib/postgresql/16/bin
+export OPENSSL_BIN=openssl
+node --test deploy/staging-smoke.test.mjs
+node deploy/local-staging.mjs --local
+```
+
+- 只接受显式 --local。每次运行均生成新数据库、媒体目录、随机口令和一天有效的回环证书。服务只监听 127.0.0.1 的动态端口。仅本轮客户端信任该证书。不读取项目 .env，不使用提供的远端 URL，不修改系统信任。API、worker、迁移和烟测进程只接收各自所需的环境变量。
+- 使用现有 Drizzle 迁移和实际 Express 应用。独立 migrator 拥有数据库，api 角色只授予业务表读写和序列权限。空库中显式创建合成管理员和一条已审核菜谱。核对初始密码轮换、禁用演示数据、HTTP 跳转、明文写入拒绝、CORS 精确匹配。独立恢复账号保留库存，烟测账号由原脚本清理。
+- 每轮执行一次 plan-maintenance-dispatch worker 和现有同 SHA 烟测。两轮之间停止 API、重启数据库并重新启动 worker 和 API。成功时标准输出有两行 JSON，第二行 recovered 为 true。核对迁移哈希、库存、账号、旧密码失效和两次 worker 记录。正常退出后清除本次临时目录。强制终止时先核实临时目录及 postgres 进程归属，避免操作其他集群。
+- 本地 TLS 由 Node 提供。这里不验证 Caddy、外网证书、持久卷挂载、真实管理员或三组常驻 worker。远端仍需按下文部署与回滚流程核验，记录负责人、实际域名、部署时间、候选与回滚 SHA，使用相同候选从外网复跑烟测。
+
 ## 部署
 
 1. 将 staging 域名的 DNS 指向 Linux 主机，开放 TCP 80/443 与 UDP 443。

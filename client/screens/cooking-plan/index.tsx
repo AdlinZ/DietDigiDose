@@ -17,12 +17,16 @@ import { mealPlansApi } from "@/services/api/mealPlans";
 
 export default function CookingPlanScreen() {
   const { user } = useAuth();
-  return <CookingPlanForm key={user?.id ?? "guest"} />;
+  // Route parameters can outlive the signed-in account, including its safety review.
+  const [routeOwner, setRouteOwner] = useState(user?.id);
+  if (routeOwner === undefined && user) setRouteOwner(user.id);
+  return <CookingPlanForm key={user?.id ?? "guest"} useInitialConditions={routeOwner === user?.id} />;
 }
 
-function CookingPlanForm() {
+function CookingPlanForm({ useInitialConditions }: { useInitialConditions: boolean }) {
   const router = useSafeRouter();
-  const { planId, onboarding, initialServings, initialMinutes, initialAvoidSpicy, initialPreferences, sourceMode } = useSafeSearchParams<{ planId?: string; onboarding?: boolean; initialServings?: number; initialMinutes?: number; initialAvoidSpicy?: boolean; initialPreferences?: KitchenPreferences; sourceMode?: string }>();
+  const params = useSafeSearchParams<{ planId?: string; onboarding?: boolean; initialServings?: number; initialMinutes?: number; initialAvoidSpicy?: boolean; initialPreferences?: KitchenPreferences; sourceMode?: string }>();
+  const { planId, onboarding, initialServings, initialMinutes, initialAvoidSpicy, initialPreferences, sourceMode } = useInitialConditions ? params : {};
   // Router decoding may allocate a fresh nested object on every render.
   const initialPreferencesKey = JSON.stringify(initialPreferences ?? {});
   const initialKitchenPreferences = useMemo(() => {
@@ -42,10 +46,12 @@ function CookingPlanForm() {
   const [allowShopping, setAllowShopping] = useState(sourceMode !== "inventory");
   const [productionDate, setProductionDate] = useState(toLocalDateKey());
   const [date, setDate] = useState(toLocalDateKey());
-  const [servings, setServings] = useState(String(initialServings ?? 1));
-  const [minutes, setMinutes] = useState(initialMinutes == null ? "" : String(initialMinutes));
+  // Follow the asynchronously loaded profile only until the user edits or restores a draft.
+  const [editedServings, setServings] = useState<string>();
+  const servings = editedServings ?? String(initialServings ?? initialKitchenPreferences.servings ?? healthProfile?.kitchen_constraints?.servings ?? 1);
+  const [minutes, setMinutes] = useState(String(initialMinutes ?? initialKitchenPreferences.meal_time_minutes ?? ""));
   const [temporaryPreferences, setTemporaryPreferences] = useState<KitchenPreferences>(initialKitchenPreferences);
-  const [temporaryAvoidSpicy,setTemporaryAvoidSpicy] = useState<boolean | undefined>(initialAvoidSpicy ?? undefined);
+  const [temporaryAvoidSpicy,setTemporaryAvoidSpicy] = useState<boolean | undefined>(initialAvoidSpicy ?? initialKitchenPreferences.avoid_spicy ?? undefined);
   const [reheatingDeviceIds, setReheatingDeviceIds] = useState<number[]>();
   const [includeLunch, setIncludeLunch] = useState(!onboarding);
   const [result, setResult] = useState<CookingPlanDraft | null>(null);
@@ -63,7 +69,7 @@ function CookingPlanForm() {
     }
     setReheatingDeviceIds(undefined);
     setTemporaryPreferences(initialKitchenPreferences);
-    setTemporaryAvoidSpicy(initialAvoidSpicy ?? undefined);
+    setTemporaryAvoidSpicy(initialAvoidSpicy ?? initialKitchenPreferences.avoid_spicy ?? undefined);
     setResult(null); setError(""); setLoading(false); setSaved(false); setSaving(false); setReplacement(null); setActivated(false);
     persistedPlan.current = null;
     const owner = user?.id;
@@ -118,7 +124,7 @@ function CookingPlanForm() {
         meals: [{ id: "dinner", date, mealType: "dinner", servings: Number(servings) },
           ...(includeLunch ? [{ id: "lunch", date: nextDate, mealType: "lunch" as const, servings: Number(servings) }] : [])],
         excludedPreparedMealIds: [],
-        preferences: { ...temporaryPreferences, servings: Number(servings), ...(reheatingDeviceIds?.length ? { reheating_available: true } : {}), meal_time_minutes: minutes.trim() ? Number(minutes) : undefined,...(temporaryAvoidSpicy === undefined ? {} : { avoid_spicy: temporaryAvoidSpicy }) },
+        preferences: { ...temporaryPreferences, servings: Number(servings), ...(reheatingDeviceIds?.length ? { reheating_available: true } : {}), meal_time_minutes: minutes.trim() ? Number(minutes) : undefined, avoid_spicy: temporaryAvoidSpicy },
       });
       if (account.current === owner && requestSequence.current === sequence) setResult(draft);
     } catch (e) { if (account.current === owner && requestSequence.current === sequence) setError(e instanceof Error ? e.message : "方案计算失败"); }

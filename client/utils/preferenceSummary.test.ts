@@ -1,5 +1,11 @@
 import { summarizeMealPreferences } from "./preferenceSummary";
 
+test("does not turn missing facilities into positive storage conditions", () => {
+  expect(summarizeMealPreferences("没有条件冷藏，也没有条件加热").preferences).toEqual({
+    refrigeration_available: false, reheating_available: false,
+  });
+});
+
 test("extracts only supported meal details for review", () => {
   expect(summarizeMealPreferences("我们两个人，20分钟，不吃辣，花生过敏").preferences).toEqual({ servings: 2, meal_time_minutes: 20, avoid_spicy: true });
 });

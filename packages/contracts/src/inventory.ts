@@ -129,7 +129,7 @@ export const shoppingInventoryImportSchema = z.object({
   }
 });
 
-const inventoryIntakeItemSchema = inventoryCreateObject.extend({
+const intakeItem = inventoryCreateObject.extend({
   field_evidence: inventoryFieldEvidenceSchema.optional(),
   source_item_id: z.string().trim().min(1).max(200).optional(),
   confidence: z.number().finite().min(0).max(1).nullable().optional(),
@@ -137,6 +137,15 @@ const inventoryIntakeItemSchema = inventoryCreateObject.extend({
   source: z.enum(["barcode", "receipt", "image", "manual", "recent"]),
   barcode: z.string().trim().max(64).nullable().optional(),
 }).strict().superRefine(validateQuantityPairs);
+
+// Recognition may omit fields. Apply its rules before the manual-create defaults.
+const inventoryIntakeItemSchema = z.preprocess((item: z.input<typeof intakeItem>, ctx) => {
+  if (item?.source !== "image" && item?.source !== "receipt") return item;
+  if (item.storage_location === undefined) {
+    ctx.addIssue({ code: "custom", path: ["storage_location"], message: "请确认识别食材的存放位置" });
+  }
+  return item.quantity === undefined ? { ...item, quantity: "数量未知" } : item;
+}, intakeItem);
 
 export const inventoryBulkIntakeSchema = z.object({
   idempotency_key: z.string().trim().min(16).max(200),

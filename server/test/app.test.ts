@@ -1758,6 +1758,23 @@ describe("user data isolation", () => {
     assert.ok((history.body as JsonObject[]).some((entry) => entry.action === "consume_partial" && entry.quantity_after === 400));
   });
 
+  test("confirmed photo and receipt rows cannot invent quantity or storage", async () => {
+    for (const source of ["image", "receipt"]) {
+      const row = { food_name: "待补数量", category: "其他", expiration_date: "", source, confirmed: true };
+      const key = randomUUID();
+      const submit = (item: JsonObject) => api("/api/v1/inventory/bulk-intake", {
+        method: "POST", token: first.token, body: JSON.stringify({ idempotency_key: key, source, items: [item] }),
+      });
+      assert.equal((await submit(row)).response.status, 400);
+      const saved = await submit({ ...row, storage_location: "常温" });
+      assert.equal(saved.response.status, 201);
+      const item = (saved.body as JsonObject).items[0];
+      assert.equal(item.quantity, "数量未知");
+      assert.equal(item.quantity_value, null);
+      assert.equal(item.expiration_date, "");
+    }
+  });
+
   test("unified intake is confirmed, atomic and idempotent across scan sources", async () => {
     const item = {
       food_name: "统一入库酸奶",

@@ -410,6 +410,42 @@ describe("useVoiceRecorder", () => {
     expect(recording.stopAndUnloadAsync).not.toHaveBeenCalled();
   });
 
+  test.each(["transcribe", "poll"])("offline invalidates pending native %s even after reconnection", async stage => {
+    const pending = deferred<any>();
+    const recording = { stopAndUnloadAsync: jest.fn().mockResolvedValue(undefined), getURI: () => "old.m4a" };
+    jest.mocked(Audio.requestPermissionsAsync).mockResolvedValue({ granted: true } as never);
+    jest.mocked(Audio.setAudioModeAsync).mockResolvedValue(undefined);
+    mockPrepareRecording.mockResolvedValue({ recording });
+    jest.mocked(FileSystem.readAsStringAsync).mockResolvedValue("audio");
+    const response = { run: { id: "old", status: "running" } };
+    (aiApi.transcribe as jest.Mock).mockResolvedValue(response);
+    jest.mocked(stage === "transcribe" ? aiApi.transcribe : waitForAgentRun).mockReturnValueOnce(pending.promise);
+    await act(async () => { tree = renderer.create(<TestComponent />); });
+    const network = jest.mocked(Network.addNetworkStateListener).mock.calls.at(-1)![0];
+    act(() => { network({ isConnected: false }); network({ isConnected: true }); });
+    expect(recorderHook.statusText).toBe("");
+    await act(async () => { await recorderHook.startRecording(); recorderHook.stopRecording(); });
+    expect(recorderHook.isTranscribing).toBe(true);
+    expect(aiApi.transcribe).toHaveBeenCalledTimes(1);
+    expect(waitForAgentRun).toHaveBeenCalledTimes(stage === "poll" ? 1 : 0);
+    await act(async () => {
+      network({ isConnected: false });
+      network({ isConnected: true });
+      pending.resolve({ ...response, text: "stale", transcript: "stale" });
+    });
+    expect(onSpeechFinal).not.toHaveBeenCalled();
+    expect(onSpeechResult).not.toHaveBeenCalled();
+    expect(onSpeechEmpty).not.toHaveBeenCalled();
+    expect(waitForAgentRun).toHaveBeenCalledTimes(stage === "poll" ? 1 : 0);
+    expect(recording.stopAndUnloadAsync).toHaveBeenCalledTimes(1);
+    expect(recorderHook.isTranscribing).toBe(false);
+    expect(recorderHook.isRecording).toBe(false);
+    expect(recorderHook.statusText).toContain("请联网后手动重试");
+    expect(mockPrepareRecording).toHaveBeenCalledTimes(1);
+    await act(async () => { await recorderHook.startRecording(); });
+    expect(recorderHook.isRecording).toBe(true);
+  });
+
   test("old transcription cannot emit or reset a new recording in the same scope", async () => {
     const pending = deferred<any>();
     const oldRecording = { stopAndUnloadAsync: jest.fn().mockResolvedValue(undefined), getURI: () => "old.m4a" };
@@ -529,13 +565,13 @@ describe("useVoiceRecorder", () => {
     }
   });
 
-  test.each(["stop", "setup failure", "hidden", "pagehide", "blur", "offline"])("web callbacks cannot affect a newer session (%s)", async reason => {
-    const setupFailure = reason === "setup failure";
+  function mockWebRecorder(setupFailure = false) {
     Platform.OS = "web";
     const oldStop = jest.fn();
     const newStop = jest.fn();
     const close = jest.fn().mockResolvedValue(undefined);
     const recordings: any[] = [];
+    const readers: any[] = [];
     const listeners = new Map<string, () => void>();
     const globals: Record<string, unknown> = {
       document: { hidden: false, addEventListener: (name: string, callback: () => void) => listeners.set(name, callback), removeEventListener: (name: string) => listeners.delete(name) },
@@ -544,6 +580,11 @@ describe("useVoiceRecorder", () => {
       navigator: { mediaDevices: { getUserMedia: jest.fn()
         .mockResolvedValueOnce({ getTracks: () => [{ stop: oldStop }] })
         .mockResolvedValueOnce({ getTracks: () => [{ stop: newStop }] }) } },
+      Blob: class {},
+      FileReader: class {
+        result = "data:audio/webm;base64,YQ==";
+        readAsDataURL() { readers.push(this); }
+      },
       MediaRecorder: class {
         state = "inactive";
         onstop: (() => void) | null = null;
@@ -566,6 +607,18 @@ describe("useVoiceRecorder", () => {
     };
     const previous = Object.fromEntries(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
     for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, value });
+    function restore() {
+      for (const key of Object.keys(globals)) {
+        if (previous[key]) Object.defineProperty(globalThis, key, previous[key]!);
+        else Reflect.deleteProperty(globalThis, key);
+      }
+    }
+    return { recordings, readers, listeners, oldStop, newStop, close, restore };
+  }
+
+  test.each(["stop", "setup failure", "hidden", "pagehide", "blur", "offline"])("web callbacks cannot affect a newer session (%s)", async reason => {
+    const setupFailure = reason === "setup failure";
+    const { recordings, listeners, oldStop, newStop, close, restore } = mockWebRecorder(setupFailure);
     try {
       await act(async () => { tree = renderer.create(<TestComponent />); });
       await act(async () => { await recorderHook.startRecording(); });
@@ -597,10 +650,37 @@ describe("useVoiceRecorder", () => {
       act(() => { tree!.unmount(); tree = null; });
       expect(newStop).toHaveBeenCalledTimes(1);
     } finally {
-      for (const key of Object.keys(globals)) {
-        if (previous[key]) Object.defineProperty(globalThis, key, previous[key]!);
-        else Reflect.deleteProperty(globalThis, key);
+      restore();
+    }
+  });
+
+  test.each(["stop event", "file read"])("offline invalidates pending Web %s without uploading", async stage => {
+    const { recordings, readers, listeners, oldStop, restore } = mockWebRecorder();
+    try {
+      await act(async () => { tree = renderer.create(<TestComponent />); });
+      await act(async () => { await recorderHook.startRecording(); recorderHook.stopRecording(); });
+      const stopped = recordings[0].onstop;
+      if (stage === "file read") {
+        await act(async () => { await stopped(); });
+        expect(recorderHook.isTranscribing).toBe(true);
+        expect(readers).toHaveLength(1);
       }
+      await act(async () => {
+        listeners.get("offline")!();
+        listeners.get("online")?.();
+        if (stage === "stop event") await stopped();
+        await readers[0]?.onloadend();
+      });
+      expect(aiApi.transcribe).not.toHaveBeenCalled();
+      expect(onSpeechFinal).not.toHaveBeenCalled();
+      expect(onSpeechEmpty).not.toHaveBeenCalled();
+      expect(recordings).toHaveLength(1);
+      expect(oldStop).toHaveBeenCalledTimes(1);
+      expect(recorderHook.isTranscribing).toBe(false);
+      expect(recorderHook.statusText).toContain("请联网后手动重试");
+    } finally {
+      act(() => { tree?.unmount(); tree = null; });
+      restore();
     }
   });
 

@@ -63,6 +63,8 @@ export function useVoiceRecorder({ scopeKey, focused = true, onDiscard, onSpeech
   // A scope may return to the same key; each recording attempt must still expire.
   const generation = useRef(0);
   const pendingStart = useRef<number | null>(null);
+  // Recorder handles are released before file reads and ASR polling finish.
+  const pendingTranscription = useRef<number | null>(null);
   const isCurrent = useCallback(() => !disposed.current && currentScope.current === scope, [scope]);
   const onDiscardRef = useRef(onDiscard);
   useLayoutEffect(() => { onDiscardRef.current = onDiscard; }, [onDiscard]);
@@ -91,7 +93,8 @@ export function useVoiceRecorder({ scopeKey, focused = true, onDiscard, onSpeech
   }, [discardCapture, isCurrent]);
   const onOffline = useCallback(() => {
     // The cooking screen mounts both recorders. An idle one must not hide the other's warning.
-    if (pendingStart.current !== null || nativeRecordingRef.current || mediaRecorderRef.current) {
+    if (pendingStart.current !== null || pendingTranscription.current === generation.current ||
+        nativeRecordingRef.current || mediaRecorderRef.current) {
       discardRecording("offline");
     }
   }, [discardRecording]);
@@ -146,6 +149,7 @@ export function useVoiceRecorder({ scopeKey, focused = true, onDiscard, onSpeech
 
   const transcribeNativeRecording = useCallback(async (native: NativeRecording, session: number) => {
     const isSessionCurrent = () => isCurrent() && generation.current === session;
+    pendingTranscription.current = session;
     setIsTranscribing(true);
     setStatusText("正在识别语音...");
     try {
@@ -174,6 +178,7 @@ export function useVoiceRecorder({ scopeKey, focused = true, onDiscard, onSpeech
       emitEmptySpeech();
     } finally {
       if (isSessionCurrent()) {
+        pendingTranscription.current = null;
         nativeRecordingRef.current = null;
         setIsTranscribing(false);
         setIsRecording(false);
@@ -196,9 +201,11 @@ export function useVoiceRecorder({ scopeKey, focused = true, onDiscard, onSpeech
       return;
     }
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      // The Web stop event is queued after this handle is cleared.
+      pendingTranscription.current = generation.current;
       try {
         mediaRecorderRef.current.stop();
-      } catch {}
+      } catch { pendingTranscription.current = null; }
       mediaRecorderRef.current = null;
     }
     cleanupAudioRef.current?.();
@@ -303,6 +310,7 @@ export function useVoiceRecorder({ scopeKey, focused = true, onDiscard, onSpeech
 
         mediaRecorder.onstop = async () => {
           if (!isSessionCurrent()) return;
+          pendingTranscription.current = session;
           mediaRecorderRef.current = null;
           cleanupAudioRef.current?.();
           cleanupAudioRef.current = null;
@@ -332,6 +340,7 @@ export function useVoiceRecorder({ scopeKey, focused = true, onDiscard, onSpeech
               emitEmptySpeech();
             } finally {
               if (isSessionCurrent()) {
+                pendingTranscription.current = null;
                 setIsTranscribing(false);
                 setIsRecording(false);
                 setStatusText("");

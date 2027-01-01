@@ -114,6 +114,12 @@ test("finished production history permits clearing time without changing its dat
   await act(async () => { press(tree, "查看记录"); });
   await act(async () => { press(tree, "详情与更多"); });
   await act(async () => { press(tree,"纠正制作用时"); });
+  for (const value of ["1e2", "0", "1.5", "1441"]) {
+    act(() => tree.root.findAllByType(TextInput).find(node => node.props.accessibilityLabel === "纠正实际制作分钟")!.props.onChangeText(value));
+    await act(async () => { press(tree, "确认保存"); });
+    expect(mockEvent).not.toHaveBeenCalled();
+    expect(output(tree)).toContain("制作时间请填写 1 至 1440 之间的整数分钟，或留空。");
+  }
   await act(async () => { tree.root.findAllByType(TextInput).find(node => node.props.accessibilityLabel === "纠正实际制作分钟")!.props.onChangeText(""); });
   await act(async () => { press(tree,"确认保存"); });
   expect(mockEvent).toHaveBeenCalledWith(mockAuthFetch,"meal",{ idempotency_key: "prepared-meal:stable-time-correction",version: 1,type: "reschedule",reported_cooking_minutes: null });

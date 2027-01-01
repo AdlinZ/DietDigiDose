@@ -362,11 +362,13 @@ describe("CookingModeScreen", () => {
     await pressButton("完成烹饪!");
     await toggle();
     expect(minutes()!.props.value).toBe("25");
-    act(() => minutes()!.props.onChangeText("0"));
-    await toggle();
-    await pressButton("保存制作，不扣原料");
-    expect(mockCompleteCooking).not.toHaveBeenCalled();
-    expect(minutes()!.props.value).toBe("0");
+    for (const value of ["0", "1e2", "1.5", "1441"]) {
+      act(() => minutes()!.props.onChangeText(value));
+      await toggle();
+      await pressButton("保存制作，不扣原料");
+      expect(mockCompleteCooking).not.toHaveBeenCalled();
+      expect(minutes()!.props.value).toBe(value);
+    }
     act(() => minutes()!.props.onChangeText("25"));
     await toggle();
     await pressButton("保存制作，不扣原料");

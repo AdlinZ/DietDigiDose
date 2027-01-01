@@ -1,3 +1,4 @@
+import { cookingMinutesError, isValidCookingMinutes } from "@/utils/reportedCookingMinutes";
 import { useRefreshOnResume } from "@/hooks/useRefreshOnResume";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, Modal, Platform, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
@@ -201,6 +202,9 @@ function PreparedMealsAccount({ userId, generation }: { userId?: number; generat
     recoveryRevision.current += 1;
     setLoading(false);
     try {
+      if (!retry && selection?.editTime && !isValidCookingMinutes(reportedMinutes)) {
+        throw new Error(cookingMinutesError);
+      }
       if (!retry && !selection?.editTime && needsAllocation) throw new Error("请先选择要处理的餐次");
       if (!retry && selection && selection.type !== "reschedule") {
         if (!validServingFormat) throw new Error("请填写十进制数字，份量最多保留六位小数。");

@@ -1,3 +1,4 @@
+import { cookingMinutesError, isValidCookingMinutes } from "@/utils/reportedCookingMinutes";
 import { resolvePreparedNames } from "@/utils/ingredients";
 import { useIsFocused } from "@react-navigation/native";
 import { combineInventoryDeductions, ingredientConsumptionRequests, inventoryPreviewWarnings } from "@/utils/inventoryConsumptions";
@@ -141,6 +142,9 @@ export default function CookingModeScreen() {
   useEffect(() => { setReportedMinutes(""); setShowDetails(false); },[recipeId,queueItemId,user?.id]);
   const [producedServings, setProducedServings] = useState("1");
   const [eatenServings, setEatenServings] = useState("0");
+  const finishScroll = useRef<ScrollView>(null);
+  const minutesInput = useRef<TextInput>(null);
+  const minutesY = useRef(0);
   const [showFinishModal, setShowFinishModal] = useState(false);
   const [savedReceipt, setSavedReceipt] = useState<{
     scope: string;
@@ -701,9 +705,9 @@ export default function CookingModeScreen() {
         if (Number(eatenServings) > Number(producedServings)) {
           throw new Error("食用份量不能超过制作份量。");
         }
-        if (reportedMinutes.trim() && (!/^[1-9]\d{0,3}$/.test(reportedMinutes.trim()) || Number(reportedMinutes) > 1440)) {
+        if (!isValidCookingMinutes(reportedMinutes)) {
           setShowDetails(true);
-          throw new Error("制作时间请填写 1 至 1440 之间的整数分钟，或留空。");
+          throw new Error(cookingMinutesError);
         }
         const inventoryConsumptions = consumeInventory ? await buildInventoryConsumptions() : [];
         if (consumeInventory && !inventoryConsumptions.length) {
@@ -1450,7 +1454,16 @@ export default function CookingModeScreen() {
             </TouchableOpacity>
             <Text className="flex-1 text-right text-sm text-copy-muted">{receipt ? "制作已确认" : "完成确认"}</Text>
           </View>
-          <ScrollView className="flex-1" contentContainerClassName="p-4 items-center" keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+          <ScrollView
+            ref={finishScroll}
+            className="flex-1" contentContainerClassName="p-4 items-center" keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
+            onLayout={() => {
+              // The keyboard lifts the fixed actions over the previously visible time field.
+              if (Platform.OS === "ios" && minutesInput.current?.isFocused()) {
+                finishScroll.current?.scrollTo({ y: minutesY.current, animated: false });
+              }
+            }}
+          >
             {receipt ? receiptContent : productionConflict ? (
               <View className="w-full gap-4">
                 <Text accessibilityRole="alert" className="text-critical">{productionConflict}</Text>
@@ -1506,7 +1519,10 @@ export default function CookingModeScreen() {
               <FontAwesome6 name={showDetails ? "chevron-up" : "chevron-down"} size={12} colorClassName="accent-copy-muted" />
             </TouchableOpacity>
             {showDetails && <>
-              <TextInput accessibilityLabel="用户报告的实际制作分钟" editable={!isCompleting && !completion.pending} value={reportedMinutes} onChangeText={setReportedMinutes} keyboardType="number-pad" placeholder="实际耗时（分钟，可留空）" className="mb-3 w-full rounded-xl border border-line bg-surface p-3 text-ink" />
+              <TextInput
+                ref={minutesInput}
+                onLayout={event => { minutesY.current = event.nativeEvent.layout.y; }}
+                accessibilityLabel="用户报告的实际制作分钟" editable={!isCompleting && !completion.pending} value={reportedMinutes} onChangeText={setReportedMinutes} keyboardType="number-pad" placeholder="实际耗时（分钟，可留空）" className="mb-3 w-full rounded-xl border border-line bg-surface p-3 text-ink" />
             {(calories || protein || carbs || fat) ? (
               <View className="w-full py-2">
                 <Text className="text-xs font-bold text-brand-strong mb-3 text-center">

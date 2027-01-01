@@ -10,7 +10,7 @@ import { useAppThemeColors } from "@/hooks/useAppThemeColors";
 import { useAuthFetch } from "@/contexts/AuthContext";
 import { recommendationsApi, type CookingQueueItem, type RecipeRecommendationItem, type RecipeRecommendationPage } from "@/services/api";
 import { resolveMediaUrl } from "@/utils/mediaUrl";
-import { getRecommendationPeriod } from "./recommendations";
+import { formatRecommendationTime, getRecommendationPeriod } from "./recommendations";
 import type { Recipe } from "./types";
 
 type Suggestion = RecipeRecommendationItem<Recipe>;
@@ -73,10 +73,10 @@ export function KitchenCarousel({ recipes, recommendations, queue, servings, loa
           const queued = queue.find(entry => entry.recipeId === recipe?.id);
           const { label: status, ready } = ingredientStatus(suggestion);
           const title = recipe?.title ?? (loading ? "正在找菜谱…" : "这顿吃什么？");
-          const time = suggestion?.features?.estimatedTimeMinutes || recipe?.cook_time;
+          const features = suggestion?.features;
           const portions = suggestion && servings ? servings : recipe?.serving_size;
           const meta = [
-            time && time > 0 ? `约 ${time} 分钟` : null,
+            formatRecommendationTime(recipe?.cook_time, features?.estimatedTimeMinutes, features?.cookingSchedule?.complete),
             portions && portions > 0 ? `${portions} 人份` : null,
           ].filter(Boolean).join(compact ? " · " : "   ·   ");
           const action = queued ? "查看队列" : recipe ? (ready ? "开始做饭" : "看做法")

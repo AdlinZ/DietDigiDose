@@ -484,7 +484,7 @@ export default function RecipeDetailScreen() {
             ) : null}
 
             <View className="mt-5 flex-row rounded-2xl bg-background-secondary px-2 py-4">
-              <QuickInfo icon="clock" label="用时" value={recipe.cook_time == null ? '未标注' : `${recipe.cook_time}分钟`} colorClass="accent-brand" />
+              <QuickInfo icon="clock" label="烹饪" value={recipe.cook_time == null ? '未标注' : `${recipe.cook_time}分钟`} colorClass="accent-brand" />
               <View className="w-px bg-background-secondary" />
               <QuickInfo icon="fire" label="热量" value={recipe.calories == null ? '待补全' : `${nutritionPresentation.prefix}${recipe.calories} kcal`} colorClass="accent-critical" />
               <View className="w-px bg-background-secondary" />

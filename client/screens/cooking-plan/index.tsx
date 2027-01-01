@@ -121,7 +121,7 @@ function CookingPlanForm({ useInitialConditions }: { useInitialConditions: boole
         // The quick form represents dinner and optionally an equal-sized lunch the next day.
         const standard = first.id === "dinner" && first.mealType === "dinner" && draft.meals.length <= 2 &&
           (!second || (second.id === "lunch" && second.mealType === "lunch" && second.servings === first.servings &&
-            second.date === toLocalDateKey(addLocalDays(new Date(`${first.date}T12:00:00`), 1))));
+            second.date === toLocalDateKey(addLocalDays(1, new Date(`${first.date}T12:00:00`)))));
         if (!standard && draft.planningMode !== "weekly") {
           setCustomMeals(draft.meals.map(({ id, date, mealType, servings }) => ({ id, date, mealType, servings: String(servings) })));
         }

@@ -373,6 +373,20 @@ describe("CookingPlanScreen", () => {
     expect(mockUpdateDraft).not.toHaveBeenCalled();
   });
 
+  test("an equal next-day lunch still restores in the quick form", async () => {
+    const lunch = { ...sampleDraft.meals[0], id: "lunch", date: "2026-10-21", mealType: "lunch" as const };
+    const draft = { ...sampleDraft, meals: [...sampleDraft.meals, lunch], totalCookServings: 2,
+      cooking: [...sampleDraft.cooking, { ...sampleDraft.cooking[0], targetMealId: "lunch" }],
+      time: { ...sampleDraft.time, incomplete: true, missing: ["future_reheating_schedule"] } };
+    mockParams = { planId: "saved" };
+    mockGetMealPlan.mockResolvedValueOnce({ id: "saved", version: 2, status: "draft", constraints: { currentCookingDraft: draft } });
+    await act(async () => { tree = renderer.create(<CookingPlanScreen />); });
+    expect(extractText(tree!.root)).toContain("已保存");
+    expect(servingsInput().props.value).toBe("1");
+    await press("按当前库存重新计算");
+    expect(mockCookingPlan.mock.calls[0][1].meals[1]).toEqual({ id: "lunch", date: lunch.date, servings: 1, mealType: "lunch" });
+  });
+
   test("handles calculation error gracefully", async () => {
     mockCookingPlan.mockRejectedValueOnce(new Error("当前无可用食材"));
 

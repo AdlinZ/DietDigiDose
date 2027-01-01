@@ -138,6 +138,7 @@ test("Agent inventory uses quantity transactions, versions, history and rollback
     { itemId: 1, version: 3, mode: "amount", amountValue: 1, unit: "g" },
     { itemId: 1, version: 3, mode: "amount", amountValue: 7, unit: "piece" },
     { itemId: 999, version: 1, mode: "all" },
+    { itemId: 1, version: 3, mode: "all", quantity: "两枚" },
   ]) await assert.rejects(() => run([proposal("consume_inventory_items", { items: [item] })]));
   await assert.rejects(() => run([
     proposal("consume_inventory_items", { items: [{ itemId: 1, version: 3, mode: "amount", amountValue: 1, unit: "piece" }] }),

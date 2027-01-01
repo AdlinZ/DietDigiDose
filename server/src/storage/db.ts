@@ -1066,6 +1066,7 @@ function seedExpandedRecipesData() {
   `);
   const repairGovernance = db.prepare(`
     UPDATE recipes SET
+      image_url = NULLIF(image_url, ?),
       quality_status = COALESCE(quality_status, 'trusted'),
       nutrition_basis = CASE WHEN nutrition_basis IS NULL OR nutrition_basis = 'source' THEN 'ingredient_estimate' ELSE nutrition_basis END,
       canonical_key = COALESCE(canonical_key, ?),
@@ -1081,7 +1082,7 @@ function seedExpandedRecipesData() {
       source_attribution = COALESCE(source_attribution, 'DietDigiDose 编辑团队；营养估算基于 USDA FoodData Central')
     WHERE id = ? AND source = 'usda_based'
   `);
-  const image = 'https://images.unsplash.com/photo-1512621776951-a57141f2eefd?w=600&auto=format&fit=crop&q=80';
+  const legacyCatalogCover = 'https://images.unsplash.com/photo-1512621776951-a57141f2eefd?w=600&auto=format&fit=crop&q=80';
   const recipes: Array<{
     title: string; category: string; calories: number; protein: number; carbs: number; fat: number;
     time: number; ingredients: string[]; tags: string[];
@@ -1129,7 +1130,7 @@ function seedExpandedRecipesData() {
         : Number(insert.run(
           recipe.title,
           `按一人份设计的${recipe.category}食谱；营养数值为基于 USDA FoodData Central 公开食材数据的估算值。`,
-          image,
+          null,
           recipe.time,
           recipe.time <= 12 ? '简单' : '中等',
           recipe.calories,
@@ -1144,7 +1145,7 @@ function seedExpandedRecipesData() {
           contentHash,
         ).lastInsertRowid);
       if (existing && existing.source !== 'usda_based') continue;
-      repairGovernance.run(canonicalKey, contentHash, recipeId);
+      repairGovernance.run(legacyCatalogCover, canonicalKey, contentHash, recipeId);
     }
   });
   transaction();

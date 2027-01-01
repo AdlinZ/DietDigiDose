@@ -127,3 +127,16 @@ test('a saved pre-render send callback cannot bypass the deadline after completi
   await act(async () => { send(); });
   expect(mockSend).toHaveBeenCalledTimes(1);
 });
+
+
+test('password mode uses an email-capable input and preserves both modes independently', () => {
+  act(() => input(tree, '手机号', '13800138000'));
+  act(() => press(tree, '密码登录'));
+  const field = () => tree.root.findAllByType(TextInput).find(input => input.props.accessibilityLabel === '邮箱或手机号')!;
+  expect(field().props.keyboardType).toBe('email-address');
+  act(() => input(tree, '邮箱或手机号', 'demo@dietdigidose.test'));
+  act(() => press(tree, '手机登录 / 注册'));
+  expect(tree.root.findAllByType(TextInput).find(input => input.props.accessibilityLabel === '手机号')!.props.value).toBe('13800138000');
+  act(() => press(tree, '密码登录'));
+  expect(field().props.value).toBe('demo@dietdigidose.test');
+});

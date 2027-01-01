@@ -323,6 +323,11 @@ test("vision draft probe sends synthetic image with its own binding and rejects 
     assert.equal(failed.status, 200);
     assert.deepEqual(failed.body.lifecycle.test, { revision, service: "vision", scope: "vision-probe", success: false });
     assert.equal((await request("/admin/ai-config/resources/publish", "POST", token, { revision })).status, 409);
+    // An offline check or an unrelated service cannot clear a failed vision probe.
+    for (const retry of [{ revision }, { revision, service: "chat" }]) {
+      assert.equal((await request("/admin/ai-config/resources/test", "POST", token, retry)).status, 409);
+      assert.equal((await request("/admin/ai-config/resources/publish", "POST", token, { revision })).status, 409);
+    }
     answerImage = true;
     const passed = await request("/admin/ai-config/resources/test", "POST", token, body);
     assert.equal(passed.status, 200);

@@ -79,3 +79,35 @@ test("malformed expected commit is rejected before making requests", async () =>
   assert.match(result.stderr, /EXPECTED_SERVER_GIT_SHA must be/);
   assert.equal(result.stdout, "");
 });
+
+test("smoke never forwards registration credentials through a redirect", async () => {
+  let forwarded = false;
+  const server = createServer((req, res) => {
+    req.resume();
+    if (req.url === "/api/v1/auth/register") {
+      res.writeHead(307, { location: "/unexpected" }).end();
+      return;
+    }
+    if (req.url === "/unexpected") forwarded = true;
+    res.setHeader("content-type", "application/json");
+    res.end("{}");
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const result = await run(`http://127.0.0.1:${server.address().port}`);
+    assert.equal(result.error?.code, 1);
+    assert.equal(forwarded, false);
+    assert.deepEqual(JSON.parse(result.stdout).checks.map(check => check.name), ["health", "version"]);
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
+for (const args of [[], ["--local", "https://unexpected.example.invalid"]]) {
+  test(`local rehearsal refuses implicit or custom targets: ${args.join(" ")}`, async () => {
+    const local = fileURLToPath(new URL("./local-staging.mjs", import.meta.url));
+    const result = await new Promise(resolve => execFile(process.execPath, [local, ...args],
+      { timeout: 5000 }, (error, stdout, stderr) => resolve({ error, stdout, stderr })));
+    assert.equal(result.error?.code, 1);
+    assert.match(result.stderr, /Pass --local|does not accept a target/);
+    assert.equal(result.stdout, "");
+  });
+}

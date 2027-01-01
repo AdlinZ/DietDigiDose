@@ -137,6 +137,8 @@ def build(output, tfda=None):
     with zipfile.ZipFile(output, 'x') as archive:
         for name, raw in sorted(payload.items()):
             info = zipfile.ZipInfo(VERSION + '/' + name, (2026, 10, 3, 0, 0, 0))
+            # Match the frozen archive's Unix creator ID even when building on Windows.
+            info.create_system = 3
             info.compress_type = zipfile.ZIP_DEFLATED
             archive.writestr(info, raw)
     return {'archive': str(output), 'sha256': sha(output.read_bytes()),

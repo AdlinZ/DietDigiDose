@@ -1,8 +1,17 @@
 import type { Pool, PoolClient } from "pg";
-import type { RealtimeVoiceRepository } from "./repository.js";
+import type { RealtimeVoiceRepository, VoiceTurnWrite } from "./repository.js";
 import type { RealtimeVoiceSession } from "./types.js";
 
 type Row = Record<string, unknown>;
+
+// All response writers share one terminal-state check inside the event transaction.
+const pendingAnswer = `NOT EXISTS (SELECT 1 FROM realtime_voice_events e
+  WHERE e.session_id=t.session_id AND e.event_type IN ('response.cancelled','response.completed','response.failed')
+    AND e.payload_json->>'turnId'=t.id)`;
+const eligibleAnswer = `SELECT 1 FROM realtime_voice_sessions s
+  JOIN realtime_voice_turns t ON t.session_id=s.id AND t.user_id=s.user_id
+  WHERE s.id=$1 AND t.id=$2 AND t.agent_run_id IS NOT NULL
+    AND s.status IN ('active','muted') AND s.expires_at>CURRENT_TIMESTAMP AND ${pendingAnswer}`;
 
 export class PostgresRealtimeVoiceRepository implements RealtimeVoiceRepository {
   private readonly pool: Pool;
@@ -46,6 +55,8 @@ export class PostgresRealtimeVoiceRepository implements RealtimeVoiceRepository 
   async recordTranscript(input: { sessionId: string; turnId: string; userId: number; sequence: number; transcript: string;
     final: boolean; audioBytes: number; latencyMs: number; firstTranscriptMs: number }) {
     await this.tx(async (client) => {
+      // Take the event lock before updating the session, as response writers do.
+      await this.lockEvents(client, input.sessionId);
       const inserted = await client.query(`INSERT INTO realtime_voice_transcript_chunks
         (session_id,turn_id,user_id,sequence,transcript,is_final,audio_bytes,latency_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
         ON CONFLICT(session_id,turn_id,sequence) DO NOTHING RETURNING id`, [input.sessionId, input.turnId, input.userId,
@@ -65,29 +76,59 @@ export class PostgresRealtimeVoiceRepository implements RealtimeVoiceRepository 
   }
 
   async recordTurnActivity(sessionId: string, firstTranscriptMs: number, interrupted: boolean) {
-    await this.pool.query(`UPDATE realtime_voice_sessions SET first_transcript_ms=COALESCE(first_transcript_ms,$1),
-      interruption_count=interruption_count+$2,last_heartbeat_at=CURRENT_TIMESTAMP WHERE id=$3`,
+    const updated = await this.pool.query(`UPDATE realtime_voice_sessions SET first_transcript_ms=COALESCE(first_transcript_ms,$1),
+      interruption_count=interruption_count+$2,last_heartbeat_at=CURRENT_TIMESTAMP
+      WHERE id=$3 AND status IN ('active','muted') AND expires_at>CURRENT_TIMESTAMP RETURNING interruption_count`,
     [firstTranscriptMs, interrupted ? 1 : 0, sessionId]);
+    return updated.rows.length ? Number(updated.rows[0].interruption_count) : null;
+  }
+
+  async recentAnswers(sessionId: string, userId: number) {
+    const result = await this.pool.query<{ question: string; answer: string }>(`
+      SELECT t.transcript AS question, LEFT(e.payload_json->>'text',1000) AS answer
+      FROM realtime_voice_events e JOIN realtime_voice_turns t
+        ON t.session_id=e.session_id AND t.id=e.payload_json->>'turnId'
+      WHERE e.session_id=$1 AND t.user_id=$2 AND t.intent='question'
+        AND e.event_type='response.completed' AND e.payload_json->>'status'='completed' AND e.payload_json->>'text'<>''
+        AND NOT EXISTS (SELECT 1 FROM realtime_voice_events c WHERE c.session_id=e.session_id
+          AND c.event_type='response.cancelled' AND c.payload_json->>'turnId'=t.id)
+      ORDER BY e.sequence DESC LIMIT 3`, [sessionId, userId]);
+    return result.rows.reverse();
   }
 
   async interruptedTurn(sessionId: string, userId: number) {
-    const row = (await this.pool.query(`SELECT id,agent_run_id AS "agentRunId" FROM realtime_voice_turns WHERE session_id=$1 AND user_id=$2
-      AND intent='question' AND agent_run_id IS NOT NULL ORDER BY created_at DESC LIMIT 1`, [sessionId, userId])).rows[0];
+    const row = (await this.pool.query(`SELECT t.id,t.agent_run_id AS "agentRunId" FROM realtime_voice_turns t
+      JOIN realtime_voice_events e ON e.session_id=t.session_id AND e.event_type='response.started' AND e.payload_json->>'turnId'=t.id
+      WHERE t.session_id=$1 AND t.user_id=$2 AND t.intent='question' AND t.agent_run_id IS NOT NULL
+        AND ${pendingAnswer} ORDER BY e.sequence DESC LIMIT 1`, [sessionId, userId])).rows[0];
     return row ? { id: String(row.id), agentRunId: String(row.agentRunId) } : null;
   }
 
-  async recordTurn(input: { id: string; sessionId: string; userId: number; transcript: string; intent: string;
-    action: Record<string, unknown>; agentRunId?: string | null; eventType: string; eventPayload: Record<string, unknown> }) {
-    await this.tx(async (client) => {
+  async recordTurn(input: VoiceTurnWrite) {
+    return this.tx(async (client) => {
+      await this.lockEvents(client, input.sessionId);
+      const session = (await client.query(`SELECT interruption_count FROM realtime_voice_sessions WHERE id=$1 AND user_id=$2
+        AND status IN ('active','muted') AND expires_at>CURRENT_TIMESTAMP FOR UPDATE`, [input.sessionId, input.userId])).rows[0];
+      if (!session) return false;
+      const superseded = Number(session.interruption_count) !== input.expectedInterruptions;
+      if (superseded && !input.agentRunId) return false;
       await client.query(`INSERT INTO realtime_voice_turns(id,session_id,user_id,transcript,intent,action_json,agent_run_id)
         VALUES($1,$2,$3,$4,$5,$6::jsonb,$7)`, [input.id, input.sessionId, input.userId, input.transcript, input.intent,
         JSON.stringify(input.action), input.agentRunId ?? null]);
-      await this.event(client, input.sessionId, input.eventType, input.eventPayload);
+      // Retain the idempotency key for a superseded question, never its buffered answer.
+      if (superseded) await this.event(client, input.sessionId, "response.cancelled", { turnId: input.id, reason: "barge_in" });
+      else await this.event(client, input.sessionId, input.eventType, input.eventPayload);
+      return !superseded;
     });
   }
 
   async emitEvent(sessionId: string, eventType: string, payload: Record<string, unknown>) {
-    return this.tx((client) => this.event(client, sessionId, eventType, payload));
+    return this.tx(async (client) => {
+      await this.lockEvents(client, sessionId);
+      if ((eventType === "response.cancelled" || eventType === "response.failed")
+        && !(await client.query(eligibleAnswer, [sessionId, payload.turnId])).rowCount) return 0;
+      return this.event(client, sessionId, eventType, payload);
+    });
   }
 
   async appendResponseDelta(input: { sessionId: string; userId: number; turnId: string; runId: string; index: number;
@@ -97,13 +138,8 @@ export class PostgresRealtimeVoiceRepository implements RealtimeVoiceRepository 
       // Otherwise a cancellation could commit while this transaction is waiting to
       // append its event, leaving a stale delta after the cancellation marker.
       await this.lockEvents(client, input.sessionId);
-      const eligible = (await client.query(`SELECT 1 FROM realtime_voice_sessions s
-        JOIN realtime_voice_turns t ON t.session_id=s.id AND t.user_id=s.user_id
-        WHERE s.id=$1 AND s.user_id=$2 AND s.status IN ('active','muted') AND s.expires_at>CURRENT_TIMESTAMP
-          AND t.id=$3 AND t.agent_run_id=$4
-          AND NOT EXISTS (SELECT 1 FROM realtime_voice_events e WHERE e.session_id=s.id
-            AND e.event_type='response.cancelled' AND e.payload_json->>'turnId'=t.id)`,
-      [input.sessionId, input.userId, input.turnId, input.runId])).rows[0];
+      const eligible = (await client.query(`${eligibleAnswer} AND s.user_id=$3 AND t.agent_run_id=$4`,
+        [input.sessionId, input.turnId, input.userId, input.runId])).rows[0];
       if (!eligible) return false;
       await this.event(client, input.sessionId, "response.text.delta",
         { turnId: input.turnId, index: input.index, delta: input.delta, upstream: true });
@@ -122,6 +158,8 @@ export class PostgresRealtimeVoiceRepository implements RealtimeVoiceRepository 
 
   async completeResponse(input: { sessionId: string; turnId: string; text: string; status: string; firstResponseMs: number }) {
     await this.tx(async (client) => {
+      await this.lockEvents(client, input.sessionId);
+      if (!(await client.query(eligibleAnswer, [input.sessionId, input.turnId])).rowCount) return;
       const alreadyStreamed = (await client.query(`SELECT 1 FROM realtime_voice_events
         WHERE session_id=$1 AND event_type='response.text.delta' AND payload_json->>'turnId'=$2 LIMIT 1`,
       [input.sessionId, input.turnId])).rows[0];
@@ -134,12 +172,14 @@ export class PostgresRealtimeVoiceRepository implements RealtimeVoiceRepository 
   }
 
   async pendingRuns(sessionId: string, userId: number) {
-    return (await this.pool.query(`SELECT agent_run_id AS "runId" FROM realtime_voice_turns
-      WHERE session_id=$1 AND user_id=$2 AND agent_run_id IS NOT NULL`, [sessionId, userId])).rows.map((row) => String(row.runId));
+    return (await this.pool.query(`SELECT t.agent_run_id AS "runId" FROM realtime_voice_turns t
+      WHERE t.session_id=$1 AND t.user_id=$2 AND t.agent_run_id IS NOT NULL AND ${pendingAnswer}`,
+    [sessionId, userId])).rows.map((row) => String(row.runId));
   }
 
   async close(sessionId: string, userId: number) {
     return this.tx(async (client) => {
+      await this.lockEvents(client, sessionId);
       const row = (await client.query(`UPDATE realtime_voice_sessions SET status='closed',version=version+1,closed_at=CURRENT_TIMESTAMP
         WHERE id=$1 AND user_id=$2 AND status<>'closed' RETURNING *`, [sessionId, userId])).rows[0];
       if (row) await this.event(client, sessionId, "session.closed", { rawAudioRetained: false });

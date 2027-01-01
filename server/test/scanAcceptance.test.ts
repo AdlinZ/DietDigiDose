@@ -27,6 +27,14 @@ test("identical photo bytes share identity independent of base64 framing", () =>
 const completeItem = { foodName: "牛奶", quantity: "1升", suggestedStorageLocation: "冷藏", confidence: 0.99 };
 const scanUnits = ["g", "kg", "ml", "l", "克", "千克", "毫升", "升", "个", "枚", "只", "袋", "盒", "瓶", "罐", "份"];
 
+test("unknown names and out-of-contract OCR fields stay in review without blocking valid rows", () => {
+  const result = classifyScanAcceptance("mixed", [
+    completeItem, { ...completeItem, foodName: "未知" }, { ...completeItem, foodName: "菜".repeat(101) },
+    { ...completeItem, foodName: "苹果", quantity: "1".repeat(40) + "个" },
+  ], []);
+  assert.deepEqual(result.map(item => item.acceptance), ["automatic", "review", "review", "review"]);
+});
+
 for (const amount of ["0.5", "0.25", "0.05", "1", "12.5", "00.5", "半"]) {
   test(`scan accepts complete positive quantity ${amount} with each supported unit`, () => {
     for (const unit of scanUnits) {

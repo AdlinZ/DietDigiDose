@@ -15,7 +15,7 @@ import {
   voicePreferenceStorageKey,
   VOICE_PREFERENCE_STORAGE_PREFIX,
 } from "@/services/voicePreferenceScope";
-import { beginVoiceOutput } from "@/services/voiceCaptureGate";
+import { beginVoiceOutput, noteWebVoicePlayback } from "@/services/voiceCaptureGate";
 import { KeyedSerialQueue } from "@/services/voiceOutputQueue";
 import { ScopedTaskCoordinator } from "@/services/scopedTaskCoordinator";
 import { loadVoiceOnnxRuntime } from "@/services/voiceOnnxRuntime";
@@ -70,7 +70,8 @@ const defaultDeviceState: DeviceVoicePackState = { installedPacks: [], benchmark
 const defaultPreference: UserVoicePreference = { selectedVoiceId: null, selectedVersion: null, preference: "automatic", version: 0 };
 let activeDownload: FileSystem.DownloadResumable | null = null;
 let activeDownloadContext: VoicePackState["pausedDownload"] = null;
-let activeSound: Audio.Sound | null = null;
+type VoicePlayback = { sound?: Audio.Sound; finish: () => void };
+let activePlayback: VoicePlayback | null = null;
 let playbackGeneration = 0;
 let audioCacheTempSequence = 0;
 const audioCacheTasks = new ScopedTaskCoordinator();
@@ -527,26 +528,42 @@ async function cachedAudio(
   return committed.value;
 }
 
-async function playUri(uri: string, generation: number) {
+async function playUntilStopped(text: string, sound?: Audio.Sound) {
+  const current: VoicePlayback = { sound, finish: () => undefined };
+  activePlayback = current;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      current.finish = resolve;
+      if (Platform.OS === "web") noteWebVoicePlayback(text);
+      if (sound) {
+        sound.setOnPlaybackStatusUpdate(status => { if (voicePlaybackFinished(status)) resolve(); });
+        void sound.playAsync().catch(reject);
+      } else {
+        Speech.speak(text, { language: "zh-CN", rate: 1, onDone: resolve, onStopped: resolve, onError: () => resolve() });
+      }
+    });
+  } finally {
+    if (activePlayback === current) {
+      activePlayback = null;
+      if (sound) {
+        sound.setOnPlaybackStatusUpdate(null);
+        await sound.unloadAsync().catch(() => undefined);
+      }
+    }
+  }
+}
+
+async function playUri(uri: string, generation: number, text: string) {
   if (generation !== playbackGeneration) return;
-  if (activeSound) await activeSound.unloadAsync().catch(() => undefined);
+  if (activePlayback) await stopActiveSoundOnly();
   if (generation !== playbackGeneration) return;
-  const created = await Audio.Sound.createAsync({ uri }, { shouldPlay: true });
+  // Loading may outlive the entire turn. Never let the player start by itself.
+  const { sound } = await Audio.Sound.createAsync({ uri }, { shouldPlay: false });
   if (generation !== playbackGeneration) {
-    await created.sound.unloadAsync().catch(() => undefined);
+    await sound.unloadAsync().catch(() => undefined);
     return;
   }
-  activeSound = created.sound;
-  await new Promise<void>((resolve) => {
-    let settled = false;
-    const finish = () => { if (!settled) { settled = true; resolve(); } };
-    created.sound.setOnPlaybackStatusUpdate((status) => {
-      if (voicePlaybackFinished(status)) finish();
-    });
-  });
-  created.sound.setOnPlaybackStatusUpdate(null);
-  await created.sound.unloadAsync().catch(() => undefined);
-  if (activeSound === created.sound) activeSound = null;
+  await playUntilStopped(text, sound);
 }
 
 function sentences(text: string) {
@@ -562,7 +579,7 @@ async function speakWithGeneration(apiFetch: ApiFetch, text: string,
       for (const sentence of sentences(text)) {
         if (generation !== playbackGeneration) return "local";
         const uri = await cachedAudio(sentence, options.userId, Boolean(options.sensitive), "local", async () => ({ bytes: await synthesizeLocal(sentence, options.userId), extension: "wav" }), cacheTask);
-        await playUri(uri, generation);
+        await playUri(uri, generation, sentence);
       }
       return "local";
     } catch (error) {
@@ -587,20 +604,14 @@ async function speakWithGeneration(apiFetch: ApiFetch, text: string,
           const response = await synthesizeServer();
           return { bytes: Base64.toUint8Array(response.audioBase64), extension: "mp3" };
         }, cacheTask);
-      await playUri(uri, generation);
+      await playUri(uri, generation, text);
       return "server";
     } catch (error) {
       if (error instanceof VoiceCacheTaskCancelledError || generation !== playbackGeneration) return "server";
       // The system voice is the final, offline-capable fallback.
     }
   }
-  if (generation === playbackGeneration) await new Promise<void>((resolve) => Speech.speak(text, {
-    language: "zh-CN",
-    rate: 1,
-    onDone: resolve,
-    onStopped: resolve,
-    onError: () => resolve(),
-  }));
+  if (generation === playbackGeneration) await playUntilStopped(text);
   return "system";
 }
 
@@ -631,12 +642,18 @@ export function enqueueVoiceOutput(apiFetch: ApiFetch, text: string,
 }
 
 async function stopActiveSoundOnly() {
-  if (activeSound) {
-    await activeSound.stopAsync().catch(() => undefined);
-    await activeSound.unloadAsync().catch(() => undefined);
-    activeSound = null;
+  const current = activePlayback;
+  activePlayback = null;
+  try {
+    if (current?.sound) {
+      current.sound.setOnPlaybackStatusUpdate(null);
+      await current.sound.stopAsync().catch(() => undefined);
+      await current.sound.unloadAsync().catch(() => undefined);
+    } else await Speech.stop();
+  } finally {
+    // Some engines omit the end callback when cancelled.
+    current?.finish();
   }
-  await Speech.stop();
 }
 
 export async function stopVoiceOutput() {

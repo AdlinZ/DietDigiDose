@@ -6,9 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import express from "express";
-import { APP_UPDATE_MANIFEST_MAX_BYTES, appUpdateManifestSchema, appUpdateReleaseSchema, type AppUpdateRelease } from "@dietdigidose/contracts";
+import { apkVerificationTimeoutMs, APP_UPDATE_MANIFEST_MAX_BYTES, appUpdateManifestSchema, appUpdateReleaseSchema, type AppUpdateRelease } from "@dietdigidose/contracts";
 import { createAppUpdatesRouter } from "../src/routes/app-updates.js";
-import { hashApk, main, replaceRelease, validateApkPublication, verifyHostedApk } from "../scripts/app-update-manifest.js";
+import { hashApk, main, replaceRelease, validateApkPublication, validateUpgradeSource, verifyHostedApk } from "../scripts/app-update-manifest.js";
 
 const bytes = Buffer.from("signed APK fixture");
 const release: AppUpdateRelease = {
@@ -33,7 +33,8 @@ async function start(t: TestContext, options: Parameters<typeof createAppUpdates
   t.after(() => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }));
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  return async (overrides: Record<string, string> = {}) => fetch(`http://127.0.0.1:${address.port}/updates?${new URLSearchParams({
+  const base = `http://127.0.0.1:${address.port}/updates`;
+  return async (overrides: Record<string, string> = {}, file?: string) => fetch(file ? `${base}/preview/${file}` : `${base}?${new URLSearchParams({
     platform: "android", applicationId: release.applicationId, channel: "preview", buildNumber: "263801", ...overrides,
   })}`);
 }
@@ -42,6 +43,10 @@ test("update endpoint isolates native identity/channel/build and reads channel w
   const path = join(await fixture(t), "updates.json");
   await writeFile(path, JSON.stringify(manifest));
   const get = await start(t, { manifestPath: path, allowedOrigins: "https://downloads.example.com" });
+  const mobile = await get({ _: "1798615200000" });
+  assert.equal(mobile.status, 200);
+  assert.equal(mobile.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await mobile.json(), { update: release });
   const response = await get();
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("cache-control"), "no-store");
@@ -50,7 +55,7 @@ test("update endpoint isolates native identity/channel/build and reads channel w
   for (const query of otherIdentities) {
     assert.deepEqual(await (await get(query)).json(), { update: null });
   }
-  const invalidQueries: Record<string, string>[] = [{ buildNumber: "NaN" }, { buildNumber: "-1" }, { buildNumber: "1e3" }, { channel: "unknown" }, { platform: "ios" }];
+  const invalidQueries: Record<string, string>[] = [{ _: "invalid" }, { _: "12345678901234" }, { unexpected: "1" }, { buildNumber: "NaN" }, { buildNumber: "-1" }, { buildNumber: "1e3" }, { channel: "unknown" }, { platform: "ios" }];
   for (const query of invalidQueries) {
     assert.equal((await get(query)).status, 400);
   }
@@ -75,10 +80,12 @@ test("missing, malformed, oversized and untrusted update manifests fail unavaila
 
 test("publication pins the actual APK signing identity, native channel and snapshot", () => {
   const certificate = "a".repeat(64);
-  const xml = '<manifest><application><meta-data android:name="com.dietdigidose.updates.channel" android:value="candidate" /><meta-data android:name="com.dietdigidose.updates.snapshot" android:value="26w41a" /></application></manifest>';
+  const xml = '<manifest><application><meta-data android:name="com.dietdigidose.updates.channel" android:value="candidate" /><meta-data android:name="com.dietdigidose.updates.snapshot" android:value="26w41a" /><meta-data android:name="com.dietdigidose.updates.origins" android:value="https://downloads.example.com" /></application></manifest>';
   const signature = `Signer #1 certificate SHA-256 digest: ${certificate}\n`;
-  const expected = { certificate, channel: "candidate", snapshot: "26w41a" };
+  const expected = { certificate, url: "https://downloads.example.com/a.apk", channel: "candidate", snapshot: "26w41a" };
   assert.doesNotThrow(() => validateApkPublication(xml, signature, expected));
+  assert.throws(() => validateApkPublication(xml, signature, { ...expected, url: "https://other.example.com/app.apk" }), /origins/);
+  assert.throws(() => validateApkPublication(xml.replace("updates.origins", "updates.missing"), signature, expected), /origins/);
   const v2Signature = `Number of signers: 1\nV2 Signer: certificate SHA-256 digest: ${certificate}\n`;
   assert.doesNotThrow(() => validateApkPublication(xml, v2Signature, expected));
   assert.throws(() => validateApkPublication(xml, v2Signature, { ...expected, certificate: "b".repeat(64) }), /signer/);
@@ -121,7 +128,7 @@ test("publishing verifies streamed public artifact bytes and refuses redirects, 
     return response;
   }) as typeof fetch;
   await verifyHostedApk(release, respond(new Response(bytes)));
-  for (const response of [new Response(null, { status: 302 }), new Response(bytes, { status: 206 }), new Response(bytes.subarray(1)), new Response(Buffer.alloc(bytes.length)), new Response(Buffer.alloc(bytes.length + 1)), new Response(bytes, { headers: { "content-length": "1" } })]) {
+  for (const response of [new Response(bytes, { headers: { "content-encoding": "gzip" } }), new Response(null, { status: 302 }), new Response(bytes, { status: 206 }), new Response(bytes.subarray(1)), new Response(Buffer.alloc(bytes.length)), new Response(Buffer.alloc(bytes.length + 1)), new Response(bytes, { headers: { "content-length": "1" } })]) {
     await assert.rejects(verifyHostedApk(release, respond(response)));
   }
 });
@@ -136,4 +143,69 @@ test("revoking creates a new manifest while preserving other channels and cannot
   assert.deepEqual(JSON.parse(await readFile(output, "utf8")), { schemaVersion: 1, releases: [candidate] });
   assert.equal(JSON.parse(await readFile(previous, "utf8")).releases.length, 2);
   await assert.rejects(main(args), /EEXIST/);
+});
+
+test("preview delivery is opt-in, digest-addressed and independent of recommendations", async (t) => {
+  const directory = await fixture(t);
+  const name = release.sha256 + ".apk";
+  await writeFile(join(directory, name), bytes);
+  await writeFile(join(directory, "secret.txt"), "private");
+  const disabled = await start(t, {});
+  assert.equal((await disabled({}, name)).status, 404);
+  const get = await start(t, { previewDirectory: directory });
+  for (const bad of ["secret.txt", "latest.apk", "a".repeat(64) + ".apk", "..%2Fsecret.txt"]) {
+    assert.equal((await get({}, bad)).status, 404);
+  }
+  const download = await get({}, name);
+  assert.equal(download.status, 200);
+  assert.equal(download.headers.get("content-type"), "application/vnd.android.package-archive");
+  assert.equal(download.headers.get("content-length"), String(bytes.length));
+  assert.equal(download.headers.get("content-encoding"), null);
+  assert.deepEqual(Buffer.from(await download.arrayBuffer()), bytes);
+  assert.equal((await get()).status, 503);
+});
+
+test("offline APK checks cannot activate or revoke a manifest", async () => {
+  const args = ["--check-only", "--application-id", "com.dietdigidose.app.preview", "--channel", "preview"];
+  await assert.rejects(main([...args, "--output", "manifest.json"]), /cannot revoke or write/);
+  await assert.rejects(main([...args, "--revoke"]), /cannot revoke or write/);
+  await assert.rejects(main(args), /Required: --apk/);
+  await assert.rejects(main([...args, "--installed-apk", ""]), /installed-apk/);
+  await assert.rejects(main([...args.slice(1), "--revoke", "--output", "manifest.json", "--installed-apk", "old.apk"]), /installed-apk/);
+});
+
+test("publishing budgets for the full preview on limited bandwidth and stops a stalled request", async (t) => {
+  assert.equal(apkVerificationTimeoutMs(1024), 120_000);
+  assert.ok(apkVerificationTimeoutMs(279551076) > 279551076 * 8 / 5_000);
+  assert.ok(apkVerificationTimeoutMs(512 * 1024 * 1024) <= 25 * 60_000);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const pending = verifyHostedApk(release, async (_url, init) => {
+    const signal = init!.signal!;
+    return new Promise<Response>((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  });
+  const stopped = assert.rejects(pending, { name: "TimeoutError", message: "APK transfer stalled" });
+  t.mock.timers.tick(30_000);
+  await stopped;
+});
+
+test("the installed APK must trust the new origin and share the package, certificate and channel", () => {
+  const target = { ...release, certificate: "a".repeat(64) };
+  const source = {
+    applicationId: target.applicationId, buildNumber: 264001,
+    signature: "Signer #1 certificate SHA-256 digest: " + target.certificate,
+    xml: '<manifest><application><meta-data android:name="com.dietdigidose.updates.channel" android:value="preview" />'
+      + '<meta-data android:name="com.dietdigidose.updates.snapshot" android:value="26w40a" />'
+      + '<meta-data android:name="com.dietdigidose.updates.origins" android:value="https://downloads.example.com" /></application></manifest>',
+  };
+  assert.doesNotThrow(() => validateUpgradeSource(source, target));
+  assert.throws(() => validateUpgradeSource(source, { ...target, channel: "candidate" }), /channel/);
+  assert.throws(() => validateUpgradeSource(source, { ...target, applicationId: "com.dietdigidose.app" }), /package/);
+  assert.throws(() => validateUpgradeSource(source, { ...target, certificate: "f".repeat(64) }), /signer/);
+  assert.throws(() => validateUpgradeSource(source, { ...target, url: "https://new.example.com/build.apk" }), /origins/);
+  assert.throws(() => validateUpgradeSource({ ...source, buildNumber: 264002 }, target), /snapshot/);
+  for (const buildNumber of [NaN, 0, 264101, 264102]) {
+    assert.throws(() => validateUpgradeSource({ ...source, buildNumber }, target), /versionCode/);
+  }
 });

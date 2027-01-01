@@ -3,30 +3,27 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import snapshotTools from "./release-snapshot.cjs";
+
+const { buildWeek, parseSnapshot, validateReleaseNumber } = snapshotTools;
+export { buildWeek };
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const tagPrefix = "apk-build/";
 
-// ISO week-year, using the Shanghai calendar even on UTC CI runners.
-export function buildWeek(now = new Date()) {
-  const local = new Date(now.getTime() + 8 * 60 * 60 * 1000);
-  const day = new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()));
-  day.setUTCDate(day.getUTCDate() + 4 - (day.getUTCDay() || 7));
-  const year = day.getUTCFullYear();
-  const week = Math.ceil(((day - new Date(Date.UTC(year, 0, 1))) / 86400000 + 1) / 7);
-  return `${String(year).slice(-2)}w${String(week).padStart(2, "0")}`;
-}
-
 export function nextBuildRelease(release, snapshots, now = new Date(), requestedSnapshot = "") {
-  if (requestedSnapshot && !/^\d{2}w(0[1-9]|[1-4]\d|5[0-3])[a-z]$/.test(requestedSnapshot)) throw new Error("Invalid requested snapshot");
-  const week = requestedSnapshot ? requestedSnapshot.slice(0, 5) : buildWeek(now);
+  const requested = parseSnapshot(requestedSnapshot);
+  if (requestedSnapshot && !requested) throw new Error("Invalid requested snapshot");
+  validateReleaseNumber(release);
+  const week = requested?.week ?? buildWeek(now);
+  // Even an old, invalid week tag may have shipped. Keep its versionCode as a floor.
   const used = [release.snapshot, ...snapshots].map((snapshot) => /^(\d{2}w\d{2})([a-z])$/.exec(snapshot));
   const revision = used.reduce((highest, match) => match?.[1] === week
     ? Math.max(highest, match[2].charCodeAt(0) - 96) : highest, 0) + 1;
   if (revision > 26) throw new Error(`Week ${week} has exhausted a–z build revisions`);
   const snapshot = `${week}${String.fromCharCode(96 + revision)}`;
   if (requestedSnapshot && snapshot !== requestedSnapshot) throw new Error(`Requested snapshot must be the next unused revision: ${snapshot}`);
-  const buildNumber = Number(`${week.replace("w", "")}${String(revision).padStart(2, "0")}`);
+  const { buildNumber } = parseSnapshot(snapshot);
   const highestReserved = used.reduce((highest, match) => match ? Math.max(highest, Number(`${match[1].replace("w", "")}${String(match[2].charCodeAt(0) - 96).padStart(2, "0")}`)) : highest, release.buildNumber);
   if (buildNumber <= highestReserved) throw new Error("Build date precedes the existing release; refusing to reuse a build number");
   return { ...release, snapshot, buildNumber };

@@ -2,7 +2,7 @@ let mockFocused = true;
 jest.mock("@react-navigation/native", () => ({ useIsFocused: () => mockFocused }));
 import React from "react";
 import renderer, { act } from "react-test-renderer";
-import { Alert, Modal, Platform, Text, TextInput, TouchableOpacity } from "react-native";
+import { Alert, Modal, Platform, ScrollView, Text, TextInput, TouchableOpacity } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { ApiError, type Recipe } from "@/services/api";
 
@@ -21,6 +21,18 @@ const mockRecommendationEvent = jest.fn();
 const mockVoiceCommand = jest.fn();
 const mockWaitForAgentRun = jest.fn();
 const mockVoiceRecorder = jest.fn();
+const mockToggleSingle = jest.fn();
+const mockDiscardSingle = jest.fn();
+const mockVoiceApi = { create: jest.fn(), heartbeat: jest.fn(), close: jest.fn() };
+const mockPermission = jest.fn();
+const mockAudio = { startRecording: jest.fn(), stopRecording: jest.fn(), pauseRecording: jest.fn(), resumeRecording: jest.fn() };
+
+jest.mock("@siteed/audio-studio", () => ({ useAudioRecorder: () => mockAudio }));
+jest.mock("expo-av", () => ({ Audio: { requestPermissionsAsync: () => mockPermission() } }));
+jest.mock("expo-network", () => ({
+  addNetworkStateListener: () => ({ remove: jest.fn() }),
+  getNetworkStateAsync: async () => ({ isConnected: true }),
+}));
 
 jest.mock("@/services/api", () => ({
   recommendationsApi: { event: (...args: unknown[]) => mockRecommendationEvent(...args) },
@@ -31,6 +43,8 @@ jest.mock("@/services/api", () => ({
   inventoryApi: { list: () => mockInventory(), consumptionPreview: (...args: unknown[]) => mockPreview(...args) },
   waitForAgentRun: (...args: unknown[]) => mockWaitForAgentRun(...args),
   ApiError: class extends Error {},
+  ApiTransportError: class extends Error {},
+  get realtimeVoiceApi() { return mockVoiceApi; },
 }));
 
 jest.mock("@/services/api/client", () => ({
@@ -73,7 +87,7 @@ jest.mock("expo-haptics", () => ({
 jest.mock("@/hooks/useVoiceRecorder", () => ({
   useVoiceRecorder: (options: unknown) => {
     mockVoiceRecorder(options);
-    return { isRecording: false, startRecording: jest.fn(), stopRecording: jest.fn() };
+    return { isRecording: false, startRecording: jest.fn(), stopRecording: jest.fn(), toggleRecording: mockToggleSingle, discardRecording: mockDiscardSingle };
   },
 }));
 
@@ -191,6 +205,15 @@ describe("CookingModeScreen", () => {
     await pressButton("完成烹饪!");
   };
 
+  test.each([
+    { servings: null, label: "份数待确认" },
+    { servings: 1.5, label: "1.5 份" },
+  ])("private recipe shows $label on the stove", async ({ servings, label }) => {
+    mockRecipeDetail.mockResolvedValue({ ...sampleRecipe, source: "private_import", serving_size: servings });
+    await act(async () => { tree = renderer.create(<CookingModeScreen />); });
+    expect(extractText(tree!.root)).toContain(`第 1/3 步 · ${label}`);
+  });
+
   test("uses the soup's own steps and does not add pork, beef or seasoning advice", async () => {
     const source = [
       "将食材洗净并按用量切配。",
@@ -296,6 +319,62 @@ describe("CookingModeScreen", () => {
     }
   });
 
+  test("the prep sheet gives its scrolling checklist a bounded viewport and keeps checks on reopen", async () => {
+    await act(async () => { tree = renderer.create(<CookingModeScreen />); });
+    await pressButton("备料单");
+    const drawer = () => tree!.root.findAllByType(Modal).find(node => node.props.visible && extractText(node).includes("完成备料确认"))!;
+    const list = () => drawer().findByType(ScrollView);
+    expect(list().parent!.props.style).toMatchObject({ maxHeight: "80%" });
+    const cap = list().props.style.height;
+    expect(cap).toBeGreaterThan(0);
+    act(() => list().props.onContentSizeChange(340, 96));
+    expect(list().props.style.height).toBe(Math.min(96, cap));
+    act(() => list().props.onContentSizeChange(340, 0));
+    expect(list().props.style.height).toBe(Math.min(96, cap));
+    act(() => list().props.onContentSizeChange(340, 2000));
+    expect(list().props.style.height).toBe(cap);
+    expect(extractText(list())).toContain("鸡蛋 2个");
+    expect(extractText(list())).toContain("番茄 1个");
+    const first = () => list().findAllByType(TouchableOpacity)[0];
+    const checked = first().props.accessibilityState.checked;
+    await act(async () => { first().props.onPress(); });
+    await pressButton("完成备料确认");
+    await pressButton("备料单");
+    expect(first().props.accessibilityState.checked).toBe(!checked);
+    expect(mockCompleteCooking).not.toHaveBeenCalled();
+  });
+
+  test("completion keeps optional minutes across collapsing, deferral and retry", async () => {
+    await act(async () => { tree = renderer.create(<CookingModeScreen />); });
+    await finishSteps();
+    const minutes = () => tree!.root.findAllByType(TextInput).find(input => input.props.accessibilityLabel === "用户报告的实际制作分钟");
+    const toggle = async () => {
+      const button = tree!.root.findAllByType(TouchableOpacity).find(item => extractText(item).startsWith("制作耗时"));
+      await act(async () => { button!.props.onPress(); });
+    };
+    expect(minutes()).toBeUndefined();
+    await toggle();
+    act(() => minutes()!.props.onChangeText("25"));
+    await toggle();
+    expect(minutes()).toBeUndefined();
+    await pressButton("稍后保存");
+    expect(mockCompleteCooking).not.toHaveBeenCalled();
+    await pressButton("完成烹饪!");
+    await toggle();
+    expect(minutes()!.props.value).toBe("25");
+    for (const value of ["0", "1e2", "1.5", "1441"]) {
+      act(() => minutes()!.props.onChangeText(value));
+      await toggle();
+      await pressButton("保存制作，不扣原料");
+      expect(mockCompleteCooking).not.toHaveBeenCalled();
+      expect(minutes()!.props.value).toBe(value);
+    }
+    act(() => minutes()!.props.onChangeText("25"));
+    await toggle();
+    await pressButton("保存制作，不扣原料");
+    expect(mockCompleteCooking.mock.calls[0][1].production).toMatchObject({ reported_cooking_minutes: 25, eaten_servings: 0 });
+  });
+
   test("queue checks and scaled portions survive entering cooking, preview errors stay actionable", async () => {
     const id = "b18ee5e0-dc96-4829-97eb-8cbc264e0b7d";
     mockParams = { recipeId: "10", fromQueue: true, queueItemId: id };
@@ -310,6 +389,12 @@ describe("CookingModeScreen", () => {
     await pressButton("按预计扣减并保存制作");
     expect(mockPreview).toHaveBeenCalledWith(mockAuthFetch, [{ food_name: "鸡蛋", amount_value: 4, unit: "piece" }]);
     expect(extractText(tree!.root)).toContain("库存暂时无法读取");
+    const save = tree!.root.findAllByType(TouchableOpacity).find(node => extractText(node) === "按预计扣减并保存制作")!;
+    expect(extractText(save.parent!)).toContain("库存暂时无法读取");
+    expect(save.parent!.findAllByType(Text).some(node => node.props.accessibilityRole === "alert")).toBe(true);
+    await pressButton("番茄 2个");
+    expect(extractText(save.parent!)).not.toContain("库存暂时无法读取");
+    await pressButton("番茄 2个");
     expect(mockCompleteCooking).not.toHaveBeenCalled();
     await pressButton("按预计扣减并保存制作");
     expect(mockCompleteCooking.mock.calls[0][1]).toMatchObject({
@@ -336,6 +421,7 @@ describe("CookingModeScreen", () => {
     expect(mockPreview).not.toHaveBeenCalled();
     expect(mockCompleteCooking).not.toHaveBeenCalled();
     await pressButton("整项用完");
+    expect(extractText(tree!.root)).not.toContain("用量无法换算");
     await pressButton("整项用完并保存制作");
     expect(mockCompleteCooking.mock.calls[0][1].inventory_consumptions).toEqual([{ item_id: 3, version: 2, mode: "all" }]);
   });
@@ -621,6 +707,183 @@ describe("CookingModeScreen", () => {
     const promise = new Promise<any>((res, rej) => { resolve = res; reject = rej; });
     return { promise, resolve, reject };
   };
+
+  const mountVoiceControls = async () => {
+    // Render the production screen and continuous voice hook. Only hardware and transport are fake.
+    mockRealtimeVoice.mockImplementation(jest.requireActual<typeof import("@/hooks/useRealtimeCookingVoice")>(
+      "@/hooks/useRealtimeCookingVoice",
+    ).useRealtimeCookingVoice);
+    let count = 0;
+    mockVoiceApi.create.mockImplementation(async () => ({
+      session: { id: `voice-${++count}`, status: "active", version: 1 },
+    }));
+    mockVoiceApi.close.mockResolvedValue({});
+    mockVoiceApi.heartbeat.mockImplementation(async (_fetch, id, input) => ({
+      session: { id, status: input.muted ? "muted" : "active", version: input.version + 1 },
+    }));
+    await act(async () => { tree = renderer.create(<CookingModeScreen />); });
+  };
+  const pressVoice = async (label: string, taps = 1) => {
+    const button = tree!.root.findAllByType(TouchableOpacity).find(item => item.props.accessibilityLabel === label);
+    expect(button).toBeDefined();
+    await act(async () => { for (let i = 0; i < taps; i++) button!.props.onPress(); });
+  };
+
+  test("offers one-shot recording after a service outage, requiring a separate tap", async () => {
+    Platform.OS = "android";
+    const prompt = jest.spyOn(Alert, "alert").mockImplementation(() => undefined);
+    try {
+      await mountVoiceControls();
+      mockVoiceApi.create.mockRejectedValueOnce(Object.assign(new ApiError("通道暂不可用", 503), { status: 503 }));
+      await pressVoice("语音助手");
+      const confirm = prompt.mock.calls.find(([title]) => title === "开启连续语音")![2]!.find(button => button.text === "开启")!;
+      await act(async () => { confirm.onPress!(); });
+      expect(extractText(tree!.root)).toContain("通道暂不可用");
+      expect(extractText(tree!.root)).toContain("改用按轮录音");
+      expect(extractText(tree!.root)).not.toContain("连续语音已开启");
+      expect(mockToggleSingle).not.toHaveBeenCalled();
+      expect(mockPermission).not.toHaveBeenCalled();
+      await pressVoice("改用按轮录音");
+      expect(mockToggleSingle).toHaveBeenCalledTimes(1);
+      // The stub never grants access. Do not tell the user to speak while off.
+      expect(extractText(tree!.root)).toContain("当前未录音");
+      expect(mockVoiceApi.create).toHaveBeenCalledTimes(1);
+      expect(mockAudio.startRecording).not.toHaveBeenCalled();
+    } finally { prompt.mockRestore(); }
+  });
+
+  test.each([
+    ["START_TIMER", "继续计时", true], ["PAUSE_TIMER", "暂停计时", false],
+  ] as const)("per-turn %s sets an explicit timer value instead of toggling", async (action, text, value) => {
+    mockVoiceCommand.mockResolvedValue({ type: "CONTROL", action });
+    await act(async () => { tree = renderer.create(<CookingModeScreen />); });
+    await act(async () => { mockVoiceRecorder.mock.calls.at(-1)![0].onSpeechFinal(text); });
+    expect(mockSetIsTimerRunning.mock.calls.at(-1)?.[0]).toBe(value);
+  });
+
+  test.each(["dismiss", "new speech", "mute"] as const)("retires a pending shortcut on %s", async phase => {
+    const pending = deferred();
+    mockVoiceCommand.mockReturnValueOnce(pending.promise);
+    mockRealtimeVoice.mockReturnValue({ active: true, supported: true, muted: false, state: "listening", stop: jest.fn() });
+    await act(async () => { tree = renderer.create(<CookingModeScreen />); });
+    const hook = () => mockRealtimeVoice.mock.calls.at(-1)![0];
+    act(() => { hook().onTranscript("请问", false); });
+    const shortcut = tree!.root.findAllByType(TouchableOpacity).find(item => extractText(item).includes("“下一步”"));
+    expect(shortcut).toBeDefined();
+    await act(async () => { shortcut!.props.onPress(); });
+    expect(mockVoiceCommand).toHaveBeenCalledTimes(1);
+    if (phase === "dismiss") await pressVoice("关闭语音助手");
+    if (phase === "new speech") act(() => { hook().onTranscript("新问题", false); });
+    if (phase === "mute") act(() => { hook().onStopOutput(); });
+    await act(async () => { pending.resolve({ type: "CONTROL", action: "NEXT_STEP" }); });
+    expect(extractText(tree!.root)).toContain(sampleRecipe.steps![0]);
+    expect(extractText(tree!.root)).not.toContain("已为您切换至下一步");
+  });
+
+  test("ignores a late one-shot answer after continuous listening starts", async () => {
+    Platform.OS = "android";
+    const prompt = jest.spyOn(Alert, "alert").mockImplementation(() => undefined);
+    const pending = deferred();
+    mockVoiceCommand.mockReturnValueOnce(pending.promise);
+    try {
+      await mountVoiceControls();
+      mockPermission.mockResolvedValueOnce({ granted: true });
+      mockAudio.startRecording.mockResolvedValueOnce(undefined);
+      mockAudio.stopRecording.mockResolvedValueOnce(undefined);
+      await act(async () => { mockVoiceRecorder.mock.calls.at(-1)![0].onSpeechFinal("下一步"); });
+      await pressVoice("语音助手");
+      const confirm = prompt.mock.calls.find(([title]) => title === "开启连续语音")![2]!.find(button => button.text === "开启")!;
+      await act(async () => { confirm.onPress!(); });
+      expect(extractText(tree!.root)).toContain("连续语音已开启");
+      expect(mockDiscardSingle).toHaveBeenCalledTimes(1);
+      await act(async () => { pending.resolve({ type: "CONTROL", action: "NEXT_STEP" }); });
+      expect(extractText(tree!.root)).toContain(sampleRecipe.steps![0]);
+      expect(extractText(tree!.root)).not.toContain("已为您切换至下一步");
+    } finally { prompt.mockRestore(); }
+  });
+
+  test("Web cooking controls require confirmation, coalesce resume and stay off after offline and blur", async () => {
+    Platform.OS = "web";
+    const listeners = new Map<string, () => void>();
+    const confirm = jest.fn().mockReturnValueOnce(false).mockReturnValue(true);
+    let recording = false;
+    const start = jest.fn(() => { recording = true; });
+    const globals = {
+      confirm,
+      addEventListener: (name: string, callback: () => void) => listeners.set(name, callback),
+      removeEventListener: (name: string) => listeners.delete(name),
+      SpeechRecognition: class {
+        onstart?: () => void;
+        start() { start(); this.onstart?.(); }
+        abort() { recording = false; }
+      },
+    };
+    const saved = Object.entries(globals).map(([key, value]) => {
+      const descriptor = Object.getOwnPropertyDescriptor(window, key);
+      Object.defineProperty(window, key, { configurable: true, value });
+      return () => descriptor ? Object.defineProperty(window, key, descriptor) : Reflect.deleteProperty(window, key);
+    });
+    try {
+      await mountVoiceControls();
+      await pressVoice("语音助手");
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining("浏览器可能将音频发送给其语音识别服务"));
+      expect(start).not.toHaveBeenCalled();
+      expect(extractText(tree!.root)).not.toContain("请直接说出问题");
+      await pressVoice("语音助手");
+      expect(recording).toBe(true);
+      const mute = deferred();
+      mockVoiceApi.heartbeat.mockReturnValueOnce(mute.promise);
+      await pressVoice("静音持续监听");
+      expect(recording).toBe(false);
+      expect(extractText(tree!.root)).toContain("持续监听已静音");
+      await act(async () => { mute.resolve({ session: { id: "voice-1", version: 2, status: "muted" } }); });
+      const resume = deferred();
+      mockVoiceApi.heartbeat.mockReturnValueOnce(resume.promise);
+      await pressVoice("恢复持续监听", 2);
+      expect(recording).toBe(false);
+      expect(mockVoiceApi.heartbeat).toHaveBeenCalledTimes(2);
+      await act(async () => { resume.resolve({ session: { id: "voice-1", version: 3, status: "active" } }); });
+      expect(start).toHaveBeenCalledTimes(2);
+      expect(recording).toBe(true);
+      await act(async () => { listeners.get("offline")!(); });
+      expect(recording).toBe(false);
+      expect(extractText(tree!.root)).toContain("请联网后手动开启");
+      await act(async () => { listeners.get("online")?.(); });
+      expect(start).toHaveBeenCalledTimes(2);
+      await pressVoice("语音助手");
+      expect(recording).toBe(true);
+      await act(async () => { mockFocused = false; tree!.update(<CookingModeScreen />); });
+      expect(recording).toBe(false);
+      await act(async () => { mockFocused = true; tree!.update(<CookingModeScreen />); });
+      expect(start).toHaveBeenCalledTimes(3);
+      expect(mockVoiceApi.close).toHaveBeenCalledTimes(2);
+    } finally {
+      await act(async () => { tree?.unmount(); tree = null; });
+      saved.forEach(restore => restore());
+    }
+  });
+
+  test.each(["android", "ios"] as const)("%s cooking controls cancel pending microphone access without a late start", async platform => {
+    Platform.OS = platform;
+    const prompt = jest.spyOn(Alert, "alert").mockImplementation(() => undefined);
+    const permission = deferred();
+    mockPermission.mockReturnValueOnce(permission.promise);
+    try {
+      await mountVoiceControls();
+      await pressVoice("语音助手");
+      expect(mockPermission).not.toHaveBeenCalled();
+      const confirm = prompt.mock.calls.find(([title]) => title === "开启连续语音")![2]!.find(button => button.text === "开启")!;
+      await act(async () => { confirm.onPress!(); });
+      expect(mockPermission).toHaveBeenCalledTimes(1);
+      expect(extractText(tree!.root)).toContain("正在连接持续语音");
+      expect(extractText(tree!.root)).not.toContain("连续语音已开启");
+      await pressVoice("取消开启持续监听");
+      await act(async () => { permission.resolve({ granted: true }); });
+      expect(mockAudio.startRecording).not.toHaveBeenCalled();
+      expect(mockVoiceApi.close).toHaveBeenCalledTimes(1);
+      expect(extractText(tree!.root)).not.toContain("请直接说出问题");
+    } finally { prompt.mockRestore(); }
+  });
 
   test.each(["account", "session", "recipe", "queue", "version", "unmount", "blur", "background"].flatMap((change) => ["TOGGLE_TIMER", "NEXT_STEP"].map((action) => [change, action])))("discards pending direct control after %s changes (%s)", async (change, action) => {
     const pending = deferred();

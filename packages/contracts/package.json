@@ -10,6 +10,7 @@
     "./kitchenware-options": "./src/kitchenwareOptions.ts",
     "./quantity-decimal": "./src/quantityDecimal.ts",
     "./recipe-execution": "./src/recipeExecution.ts",
+    "./app-update-helpers": "./src/appUpdateHelpers.ts",
     "./app-updates": "./src/appUpdates.ts"
   },
   "scripts": {

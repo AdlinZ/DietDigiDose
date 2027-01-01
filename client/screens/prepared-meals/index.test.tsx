@@ -111,8 +111,15 @@ test("finished production history permits clearing time without changing its dat
   jest.spyOn(Alert,"alert").mockImplementation(() => undefined);
   let tree!: renderer.ReactTestRenderer;
   await act(async () => { tree = renderer.create(<PreparedMealsScreen />); });
-  await act(async () => { press(tree,"同时查看已吃完或丢弃的制作记录"); });
+  await act(async () => { press(tree, "查看记录"); });
+  await act(async () => { press(tree, "详情与更多"); });
   await act(async () => { press(tree,"纠正制作用时"); });
+  for (const value of ["1e2", "0", "1.5", "1441"]) {
+    act(() => tree.root.findAllByType(TextInput).find(node => node.props.accessibilityLabel === "纠正实际制作分钟")!.props.onChangeText(value));
+    await act(async () => { press(tree, "确认保存"); });
+    expect(mockEvent).not.toHaveBeenCalled();
+    expect(output(tree)).toContain("制作时间请填写 1 至 1440 之间的整数分钟，或留空。");
+  }
   await act(async () => { tree.root.findAllByType(TextInput).find(node => node.props.accessibilityLabel === "纠正实际制作分钟")!.props.onChangeText(""); });
   await act(async () => { press(tree,"确认保存"); });
   expect(mockEvent).toHaveBeenCalledWith(mockAuthFetch,"meal",{ idempotency_key: "prepared-meal:stable-time-correction",version: 1,type: "reschedule",reported_cooking_minutes: null });
@@ -133,6 +140,36 @@ test("multiple meal allocations require explicit selection and send its version"
   await act(async () => { press(tree, "确认保存"); });
   expect(mockEvent.mock.calls[0][2]).toMatchObject({ allocation_id: "two", allocation_version: 3, version: 1, servings: 1 });
   act(() => tree.unmount());
+});
+
+test("opening yesterday's meal after midnight dates both half portions to the new day", async () => {
+  jest.useFakeTimers().setSystemTime(new Date(2026, 11, 31, 23, 59, 59));
+  const batch = (version: number, remaining: number) => ({
+    ...meal(version, remaining), produced_servings: 1, food_name: "番茄豆腐菌菇汤",
+  });
+  mockList.mockResolvedValueOnce([batch(1, 1)]).mockResolvedValueOnce([batch(2, 0.5)]).mockResolvedValue([]);
+  mockEvent.mockResolvedValueOnce({ prepared_meal: batch(2, 0.5), repeated: false })
+    .mockResolvedValueOnce({ prepared_meal: batch(3, 0), repeated: false });
+  mockRandomUUID.mockReturnValueOnce("eat").mockReturnValueOnce("discard");
+  let tree!: renderer.ReactTestRenderer;
+  try {
+    tree = await renderScreen();
+    jest.setSystemTime(new Date(2027, 0, 1, 0, 1));
+    expect(mockEvent).not.toHaveBeenCalled();
+    await act(async () => press(tree, "我吃了"));
+    await act(async () => press(tree, "半份"));
+    await act(async () => press(tree, "确认保存"));
+    await act(async () => press(tree, "详情与更多"));
+    await act(async () => press(tree, "丢弃"));
+    await act(async () => press(tree, "确认保存"));
+    expect(mockEvent.mock.calls.map(([, , input]) => input)).toEqual([
+      expect.objectContaining({ type: "eat", version: 1, servings: 0.5, recorded_at: "2027-01-01" }),
+      expect.objectContaining({ type: "discard", version: 2, servings: 0.5, recorded_at: "2027-01-01" }),
+    ]);
+  } finally {
+    if (tree) act(() => tree.unmount());
+    jest.useRealTimers();
+  }
 });
 
 test("half-portion shortcut previews the remainder and saves only after confirmation", async () => {
@@ -203,6 +240,7 @@ test("a local read failure does not hide current meals and blocks new writes unt
   expect(output(tree)).toContain("剩余 ");
   expect(output(tree)).toContain("无法恢复本地待确认记录");
   expect(button(tree, "我吃了").props.disabled).toBe(true);
+  await act(async () => press(tree, "详情与更多"));
   expect(button(tree, "这份留着，暂不参与规划").props.disabled).toBe(true);
   await act(async () => { button(tree, "这份留着，暂不参与规划").props.onPress(); });
   expect(mockEvent).not.toHaveBeenCalled();
@@ -430,6 +468,7 @@ test.each([
   mockList.mockResolvedValueOnce([tinyMeal]).mockResolvedValue([emptied]);
   mockEvent.mockResolvedValue({ prepared_meal: emptied, repeated: false });
   const tree = await renderScreen();
+  if (label === "丢弃") await act(async () => press(tree, "详情与更多"));
   await act(async () => { press(tree, label); });
   expect(tree.root.findAllByType(TextInput).find(node => node.props.accessibilityLabel === "食用或丢弃份量")!.props.value).toBe(String(remaining));
   await act(async () => { press(tree, "确认保存"); });
@@ -471,6 +510,7 @@ test.each([
 ])("%s rejects pasted non-decimal or over-precision portions (%s) before saving", async (action, raw) => {
   mockList.mockResolvedValue([meal(1, 1)]);
   const tree = await renderScreen();
+  if (action === "丢弃") await act(async () => press(tree, "详情与更多"));
   await act(async () => { press(tree, action); });
   if (action === "我吃了") await act(async () => { press(tree, "自定义"); });
   act(() => tree.root.findByProps({ accessibilityLabel: "食用或丢弃份量" }).props.onChangeText(raw));
@@ -545,6 +585,7 @@ test("a stale second screen cannot overwrite a lost eating response or replace i
   try {
     mockRandomUUID.mockReturnValueOnce("original-eating-key");
     mockEvent.mockRejectedValueOnce(new Error("断网"));
+    await act(async () => press(second, "详情与更多"));
     await act(async () => { press(first, "我吃了"); press(second, "丢弃"); });
     await act(async () => { press(first, "确认保存"); });
     const original = mockStore.get(storageKey);
@@ -641,4 +682,49 @@ test("resuming supersedes a slow list response and preserves an unconfirmed even
     expect(mockStore.get(storageKey)).toBe(request);
     expect(mockEvent).not.toHaveBeenCalled();
   } finally { act(() => tree.unmount()); }
+});
+
+test("each disclosure belongs to its meal and history never offers another serving", async () => {
+  mockList.mockResolvedValue([
+    { ...meal(2, 1), food_name: "豆腐", storage_location: "冷藏", nutrition_per_serving: { calories: 0, protein: 12 } },
+    { ...meal(3, 0.5), id: "soup", food_name: "菌菇汤" },
+    { ...meal(4, 0), id: "done", food_name: "炒饭" },
+  ]);
+  const tree = await renderScreen();
+  const actions = (label: string) => tree.root.findAllByType(TouchableOpacity)
+    .filter(node => node.findAllByType(Text).some(text => text.props.children === label));
+  expect(actions("我吃了")).toHaveLength(2);
+  expect(actions("丢弃")).toHaveLength(0);
+  expect(output(tree)).toContain("冷藏");
+  expect(output(tree)).not.toContain("炒饭");
+  await act(async () => press(tree, "详情与更多"));
+  expect(output(tree)).toContain("0 kcal · 蛋白质 12g");
+  await act(async () => actions("详情与更多")[0].props.onPress());
+  expect(output(tree)).toContain("营养未记录");
+  expect(output(tree)).not.toContain("蛋白质 12g");
+  await act(async () => press(tree, "用这次制作晒饭"));
+  expect(mockPush).toHaveBeenCalledWith("/post-create", { source: "meal:soup" });
+  await act(async () => press(tree, "查看记录"));
+  expect(output(tree)).toContain("炒饭");
+  expect(actions("我吃了")).toHaveLength(2);
+  expect(mockEvent).not.toHaveBeenCalled();
+  act(() => tree.unmount());
+});
+
+test("discard and reschedule wait for confirmation, and rescheduling never presents an eating receipt", async () => {
+  mockEvent.mockResolvedValue({ prepared_meal: meal(4, 1), repeated: false });
+  const tree = await renderScreen();
+  await act(async () => press(tree, "详情与更多"));
+  await act(async () => press(tree, "丢弃"));
+  await act(async () => tree.root.findByType(Modal).props.onRequestClose());
+  await act(async () => press(tree, "延期"));
+  expect(mockEvent).not.toHaveBeenCalled();
+  expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+  await act(async () => press(tree, "确认保存"));
+  expect(mockEvent).toHaveBeenCalledTimes(1);
+  expect(mockEvent.mock.calls[0][2]).toMatchObject({ type: "reschedule" });
+  expect(mockEvent.mock.calls[0][2]).not.toHaveProperty("servings");
+  expect(output(tree)).toContain("已调整计划日期");
+  expect(output(tree)).not.toContain("查看饮食记录");
+  act(() => tree.unmount());
 });

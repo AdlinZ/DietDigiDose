@@ -1,14 +1,43 @@
 import { Router } from "express";
-import { open } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
+import { lstat, open } from "node:fs/promises";
 import { APP_UPDATE_MANIFEST_MAX_BYTES, appUpdateManifestSchema, appUpdateQuerySchema } from "@dietdigidose/contracts";
 import { sendError } from "../utils/http.js";
 import { validateAllowedOrigins } from "../services/appUpdateManifestService.js";
 
-export function createAppUpdatesRouter(options = {
+type UpdateOptions = {
+  manifestPath?: string;
+  allowedOrigins?: string;
+  previewDirectory?: string;
+};
+
+export function createAppUpdatesRouter(options: UpdateOptions = {
+  previewDirectory: process.env.APP_UPDATE_PREVIEW_DIR,
   manifestPath: process.env.APP_UPDATE_MANIFEST_PATH,
   allowedOrigins: process.env.APP_UPDATE_ALLOWED_ORIGINS,
 }) {
   const router = Router();
+  // Only the dedicated, read-only preview directory is public. The file must be
+  // reachable before publication so the publisher can verify its complete body.
+  router.get("/preview/:file", async (req, res) => {
+    res.set("Cache-Control", "no-store, no-transform");
+    const root = options.previewDirectory;
+    const name = req.params.file;
+    if (!root || !isAbsolute(root) || !/^[a-f0-9]{64}\.apk$/.test(name)) {
+      return res.sendStatus(404);
+    }
+    const path = join(root, name);
+    const entry = await lstat(path).catch(() => null);
+    if (!entry?.isFile() || !entry.size || entry.size > 512 * 1024 * 1024) return res.sendStatus(404);
+    res.set("X-Content-Type-Options", "nosniff");
+    res.type("application/vnd.android.package-archive");
+    res.sendFile(path, { acceptRanges: false, cacheControl: false, lastModified: false }, (error) => {
+      if (!error) return;
+      if (res.headersSent) res.destroy();
+      else res.status(404).end();
+    });
+  });
+
   router.get("/", (req, res) => {
     res.set("Cache-Control", "no-store");
     const query = appUpdateQuerySchema.safeParse(req.query);

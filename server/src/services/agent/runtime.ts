@@ -6,7 +6,7 @@ import { mealPlanRequirementsSchema } from "@dietdigidose/contracts";
 import { recommendationsService } from "../../modules/recommendations/runtime.js";
 import { hasPermanentPreferenceIntent } from "./preferencePayload.js";
 import { kitchenPreferencesSchema, resolveKitchenPreferences, type KitchenPreferences } from "@dietdigidose/contracts";
-import { InventoryActionClarificationError } from "./inventoryPayload.js";
+import { agentInventoryConsumption, InventoryActionClarificationError } from "./inventoryPayload.js";
 import { Annotation, Command, END, START, StateGraph, interrupt } from "@langchain/langgraph";
 import { ChatOpenAI } from "@langchain/openai";
 import { createAgent, createMiddleware, tool, toolCallLimitMiddleware } from "langchain";
@@ -1020,6 +1020,15 @@ export async function resumeSupervisorRun(userId: number, runId: string, resume:
       const original = originals.get(action.id);
       if (!action.id || !original || seen.has(action.id) || action.actionType !== original.actionType) throw new Error("编辑后的操作不属于当前批准包或操作类型已改变");
       seen.add(action.id);
+      if (action.actionType === "consume_inventory_items") {
+        // Approved batch identities and versions live inside items, unlike a single inventory update.
+        const before = agentInventoryConsumption(original.payload, "approval-validation").input;
+        const after = agentInventoryConsumption(action.payload, "approval-validation").input;
+        const versions = new Map(before.items.map(item => [item.item_id, item.version]));
+        if (after.items.some(item => versions.get(item.item_id) !== item.version)) {
+          throw new Error("不能改变批准对象或版本，请重新提出请求");
+        }
+      }
       for (const key of ["itemId", "planId", "recipeId", "mealId", "version"]) {
         if (JSON.stringify(action.payload[key]) !== JSON.stringify(original.payload[key])) throw new Error("不能改变批准对象或版本，请重新提出请求");
       }

@@ -37,8 +37,8 @@ export function summarizeMealPreferences(text: string): { preferences: KitchenPr
   }
   const conditions = [
     { key: "carry_meals", yes: /(?:需要|要|会|每天)带饭/, no: /(?:不带饭|不需要带饭|不用带饭|不要带饭|不会带饭)/, positive: "需要带饭", negative: "不带饭" },
-    { key: "refrigeration_available", yes: /(?:可以|能|可|有条件)冷藏|有冰箱/, no: /(?:不能|无法|不可|不可以|没法)冷藏|没有冰箱|没冰箱/, positive: "可以冷藏", negative: "不能冷藏" },
-    { key: "reheating_available", yes: /(?:可以|能|可|有条件)加热|有微波炉/, no: /(?:不能|无法|不可|不可以|没法)加热|没有微波炉|没微波炉/, positive: "可以加热", negative: "不能加热" },
+    { key: "refrigeration_available", yes: /(?:可以|能|可|有条件)冷藏|有冰箱/, no: /(?:不能|无法|不可|不可以|没法|(?:没有?|无)条件)冷藏|没有冰箱|没冰箱/, positive: "可以冷藏", negative: "不能冷藏" },
+    { key: "reheating_available", yes: /(?:可以|能|可|有条件)加热|有微波炉/, no: /(?:不能|无法|不可|不可以|没法|(?:没有?|无)条件)加热|没有微波炉|没微波炉/, positive: "可以加热", negative: "不能加热" },
   ] as const;
   for (const condition of conditions) {
     const negative = condition.no.test(text);

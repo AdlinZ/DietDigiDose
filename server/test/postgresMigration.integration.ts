@@ -1391,10 +1391,34 @@ try {
     pg_typeof(c.is_final)::text AS final_type, c.is_final FROM realtime_voice_sessions s
     JOIN realtime_voice_transcript_chunks c ON c.session_id=s.id WHERE s.id=$1`, [realtimeSessionId])).rows[0];
   assert.deepEqual(realtimeNativeTypes, { context_type: "jsonb", final_type: "boolean", is_final: true });
+  assert.deepEqual(await realtimeRepository.recentAnswers(realtimeSessionId, user.id),
+    [{ question: "火候怎么控制", answer: "保持中火并持续翻炒。" }]);
+  assert.equal(await realtimeRepository.interruptedTurn(realtimeSessionId, user.id), null);
+  for (const id of ["postgres-pending", "postgres-interrupted"]) {
+    await realtimeRepository.recordTurn({ id, sessionId: realtimeSessionId, userId: user.id, expectedInterruptions: 0, transcript: "还要多久",
+      intent: "question", action: {}, agentRunId: `${id}-run`, eventType: "response.started", eventPayload: { turnId: id } });
+  }
+  assert.equal((await realtimeRepository.interruptedTurn(realtimeSessionId, user.id))?.id, "postgres-interrupted");
+  await realtimeRepository.emitEvent(realtimeSessionId, "response.cancelled", { turnId: "postgres-interrupted" });
+  await realtimeRepository.completeResponse({ sessionId: realtimeSessionId, turnId: "postgres-interrupted",
+    text: "已打断", status: "completed", firstResponseMs: 1 });
+  assert.equal((await realtimeRepository.events(realtimeSessionId, 0)).some(event =>
+    event.payload.turnId === "postgres-interrupted" && ["response.text.delta", "response.completed"].includes(event.type)), false);
+  assert.deepEqual(await realtimeRepository.pendingRuns(realtimeSessionId, user.id), ["postgres-pending-run"]);
+  const lateQuestion = { sessionId: realtimeSessionId, userId: user.id, expectedInterruptions: 0,
+    transcript: "接下来呢", intent: "question", action: {}, agentRunId: "late-start", eventType: "response.started" };
+  assert.equal(await realtimeRepository.recordTurnActivity(realtimeSessionId, 0, true), 1);
+  assert.equal(await realtimeRepository.recordTurn({ ...lateQuestion, id: "late-question",
+    eventPayload: { turnId: "late-question" } }), false);
+  assert.deepEqual((await realtimeRepository.events(realtimeSessionId, 0)).filter(event => event.payload.turnId === "late-question")
+    .map(event => event.type), ["response.cancelled"]);
   assert.equal((await realtimeService.close(user.id, realtimeSessionId)).session.status, "closed");
+  assert.equal(await realtimeRepository.recordTurn({ ...lateQuestion, id: "closed-question", expectedInterruptions: 1,
+    eventPayload: { turnId: "closed-question" } }), false);
+  assert.equal(await realtimeRepository.turn(realtimeSessionId, user.id, "closed-question"), null);
   assert.equal(await realtimeRepository.appendResponseDelta({ sessionId: realtimeSessionId, userId: user.id,
     turnId: "postgres-question-turn", runId: "postgres-realtime-run", index: 2, delta: "不应写入", firstResponseMs: 1 }), false);
-  assert.deepEqual(cancelledRealtimeRuns, ["postgres-realtime-run"]);
+  assert.deepEqual(cancelledRealtimeRuns, ["postgres-pending-run"]);
   const queueInput = {
     userId: user.id,
     recipeId: Number(queueRecipe.id),

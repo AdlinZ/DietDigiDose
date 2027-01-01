@@ -2,12 +2,13 @@
 const { URL } = require('node:url');
 
 function parseDownloadOrigins(value = '') {
-  return [...new Set(value.split(',').map((item) => item.trim()).filter(Boolean).map((item) => {
-    const url = new URL(item);
-    if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+  if (!value.trim()) return [];
+  return [...new Set(value.split(',').map((item) => item.trim()).map((item) => {
+    // Check the original input before URL normalizes paths like /folder/..
+    if (!/^https:\/\/[^/?#@\\\s]+\/?$/i.test(item) || !URL.canParse(item)) {
       throw new Error('EXPO_PUBLIC_APK_DOWNLOAD_ORIGINS must contain comma-separated HTTPS origins, without paths or credentials');
     }
-    return url.origin;
+    return new URL(item).origin;
   }))];
 }
 

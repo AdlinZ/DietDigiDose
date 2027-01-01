@@ -26,7 +26,7 @@ async function request(path, options = {}) {
   if (options.body) headers.set("content-type", "application/json");
   if (token) headers.set("authorization", `Bearer ${token}`);
   const startedAt = performance.now();
-  const response = await fetch(`${baseUrl}${path}`, { ...options, headers, signal: AbortSignal.timeout(20_000) });
+  const response = await fetch(`${baseUrl}${path}`, { ...options, headers, redirect: "error", signal: AbortSignal.timeout(20_000) });
   const body = await response.json().catch(() => null);
   const durationMs = Math.round(performance.now() - startedAt);
   if (!response.ok) throw new Error(`${options.method || "GET"} ${path} -> ${response.status}: ${JSON.stringify(body)}`);

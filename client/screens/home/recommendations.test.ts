@@ -1,4 +1,4 @@
-import { formatRecommendationMetric, getRecommendationPeriod } from "./recommendations";
+import { formatRecommendationTime, formatRecommendationMetric, getRecommendationPeriod } from "./recommendations";
 
 describe("home recommendation presentation", () => {
   it("maps hours to the expected recommendation periods", () => {
@@ -25,4 +25,13 @@ describe("home recommendation presentation", () => {
 test("food cards preserve unknown nutrition and legitimate zero", () => {
   expect(formatRecommendationMetric({ title: "蒸蛋", calories: null })).toBe("营养待补全");
   expect(formatRecommendationMetric({ title: "清茶", calories: 0 })).toBe("0 kcal");
+});
+
+test("distinguishes preparation, cooking, and a complete schedule without inventing missing minutes", () => {
+  expect(formatRecommendationTime(18, 28, false)).toBe("含备料约 28 分钟");
+  expect(formatRecommendationTime(18, 18, false)).toBe("烹饪约 18 分钟");
+  expect(formatRecommendationTime(18, 32, true)).toBe("全程约 32 分钟");
+  expect(formatRecommendationTime(18)).toBe("烹饪约 18 分钟");
+  expect(formatRecommendationTime(0, 10, false)).toBe("备料约 10 分钟");
+  expect(formatRecommendationTime(0, 0)).toBeNull();
 });

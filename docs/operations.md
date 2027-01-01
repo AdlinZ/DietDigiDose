@@ -21,7 +21,7 @@
 - `CORS_ORIGINS` 只列出 App Web 端和管理后台的 HTTPS Origin，不使用通配符
 - TLS 在可信反向代理终止时设置 `TRUST_PROXY=1`、`REQUIRE_HTTPS=1`，并由代理覆盖写入 `X-Forwarded-Proto`
 - `ERROR_MONITOR_WEBHOOK_URL` 指向受控监控接收端
-- `SUPABASE_MEDIA_BUCKET` 指向 staging 独立的 public 社区媒体 bucket，service-role key 只进入服务端密钥存储；未配置时图片发布应明确失败
+- `SUPABASE_MEDIA_BUCKET` 指向 staging 独立的社区媒体 bucket。公开读取范围、最小权限、迁移与回滚按[社区媒体验收清单](community-media-migration.md)核对。service-role key 只进入服务端密钥存储，未配置时图片发布应明确失败
 
 外部内测客户端必须使用 HTTPS staging。发布候选包不得包含 HTTP 后端地址、`EXPO_PUBLIC_ALLOW_INSECURE_HTTP=1`、iOS 任意网络加载或 Android cleartext 放行。先从外部网络调用 `/api/v1/health`，再验证客户端连接；不要只在服务器本机测试。
 

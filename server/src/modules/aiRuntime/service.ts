@@ -109,6 +109,11 @@ export class AIRuntimeService {
     const state = await this.draftState();
     if (state.conflict || !state.draft.pending || state.draft.revision !== revision) throw new AIResourceConflictError();
     try { this.validateValues(state.draft.values); } catch { throw new AIResourceValidationError(); }
+    // A structural check or a different service cannot disprove a failed probe on this revision.
+    const previous = state.draft.test;
+    if (previous?.revision === revision && !previous.success && previous.service && previous.service !== probe?.service) {
+      throw new AIResourceConflictError();
+    }
     let test: NonNullable<ReturnType<typeof draftSchema.parse>["test"]> = { revision, scope: "configuration-validation", success: true };
     if (probe) {
       const { apiKey, baseUrl, model } = resolveResourceService(this.resourceDocument(state.draft.values), probe.service, this.resolveConfig(state.draft.values), state.draft.values);

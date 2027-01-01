@@ -98,7 +98,7 @@ export class CommunityService {
   async toggleCommentLike(userId:number,commentId:number) { const result=await this.repository.toggleCommentLike(userId,commentId); if(result.kind==="not_found")throw new CommunityError(404,"评论不存在");
     return { likes_count:result.count,is_liked:result.active }; }
   private cursorError() { return new CommunityError(400,"分页游标无效","INVALID_CURSOR"); }
-  private async profileForRecommendation(userId:number|null):Promise<CommunityRecommendationProfile> { if(!userId)return {userId:null,healthGoal:"healthy",likedPosts:[],restrictedTerms:[]};
-    const {health,likedPosts}=await this.repository.recommendationSource(userId); return { userId,healthGoal:health?.health_goal||"healthy",dietaryPreference:health?.dietary_preference||"",likedPosts,
+  private async profileForRecommendation(userId:number|null):Promise<CommunityRecommendationProfile> { if(!userId)return {userId:null,healthGoal:null,likedPosts:[],restrictedTerms:[]};
+    const {health,likedPosts}=await this.repository.recommendationSource(userId); return { userId,healthGoal:health?.health_goal||null,dietaryPreference:health?.dietary_preference||"",likedPosts,
       restrictedTerms:[...parseList(health?.allergies_json),...parseList(health?.dietary_restrictions_json),...String(health?.disliked_foods||"").split(/[、,，/;；\s]+/)].filter(Boolean) }; }
 }

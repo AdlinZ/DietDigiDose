@@ -15,14 +15,38 @@ import { cookingPlanDraftSchema, kitchenPreferencesSchema, type KitchenPreferenc
 import * as Crypto from "expo-crypto";
 import { mealPlansApi } from "@/services/api/mealPlans";
 
-export default function CookingPlanScreen() {
-  const { user } = useAuth();
-  return <CookingPlanForm key={user?.id ?? "guest"} />;
+import { QuantityDecimal } from "@dietdigidose/contracts/quantity-decimal";
+import { structuredUnitLabel } from "@/utils/structuredQuantity";
+
+// Keep the per-dish deductions intact for saving and replacement.
+function budgetLabels(parts: CookingPlanDraft["ingredientBudget"]) {
+  const totals = new Map<string, { name: string; unit: string; unknown: boolean; missing: QuantityDecimal }>();
+  for (const part of parts) {
+    const name = part.food_name.trim();
+    const key = JSON.stringify([name, part.unit]);
+    const total = totals.get(key) ?? { name, unit: structuredUnitLabel(part.unit), unknown: false, missing: QuantityDecimal.from(0) };
+    total.unknown ||= part.quantity_status === "unknown";
+    total.missing = total.missing.add(QuantityDecimal.from(part.missing_value));
+    totals.set(key, total);
+  }
+  return Array.from(totals.values(), ({ name, unit, unknown, missing }) => {
+    const status = unknown ? "数量或换算依据未知" : missing.compare(QuantityDecimal.from(0)) > 0 ? `缺 ${missing.toString()} ${unit}` : "已知库存足量";
+    return `${name}：${status}`;
+  });
 }
 
-function CookingPlanForm() {
+export default function CookingPlanScreen() {
+  const { user } = useAuth();
+  // Route parameters can outlive the signed-in account, including its safety review.
+  const [routeOwner, setRouteOwner] = useState(user?.id);
+  if (routeOwner === undefined && user) setRouteOwner(user.id);
+  return <CookingPlanForm key={user?.id ?? "guest"} useInitialConditions={routeOwner === user?.id} />;
+}
+
+function CookingPlanForm({ useInitialConditions }: { useInitialConditions: boolean }) {
   const router = useSafeRouter();
-  const { planId, onboarding, initialServings, initialMinutes, initialAvoidSpicy, initialPreferences, sourceMode } = useSafeSearchParams<{ planId?: string; onboarding?: boolean; initialServings?: number; initialMinutes?: number; initialAvoidSpicy?: boolean; initialPreferences?: KitchenPreferences; sourceMode?: string }>();
+  const params = useSafeSearchParams<{ planId?: string; onboarding?: boolean; initialServings?: number; initialMinutes?: number; initialAvoidSpicy?: boolean; initialPreferences?: KitchenPreferences; sourceMode?: string }>();
+  const { planId, onboarding, initialServings, initialMinutes, initialAvoidSpicy, initialPreferences, sourceMode } = useInitialConditions ? params : {};
   // Router decoding may allocate a fresh nested object on every render.
   const initialPreferencesKey = JSON.stringify(initialPreferences ?? {});
   const initialKitchenPreferences = useMemo(() => {
@@ -42,11 +66,17 @@ function CookingPlanForm() {
   const [allowShopping, setAllowShopping] = useState(sourceMode !== "inventory");
   const [productionDate, setProductionDate] = useState(toLocalDateKey());
   const [date, setDate] = useState(toLocalDateKey());
-  const [servings, setServings] = useState(String(initialServings ?? 1));
-  const [minutes, setMinutes] = useState(initialMinutes == null ? "" : String(initialMinutes));
+  // Follow the asynchronously loaded profile only until the user edits or restores a draft.
+  const [editedServings, setServings] = useState<string>();
+  const servings = editedServings ?? String(initialServings ?? initialKitchenPreferences.servings ?? healthProfile?.kitchen_constraints?.servings ?? 1);
+  const [minutes, setMinutes] = useState(String(initialMinutes ?? initialKitchenPreferences.meal_time_minutes ?? ""));
   const [temporaryPreferences, setTemporaryPreferences] = useState<KitchenPreferences>(initialKitchenPreferences);
-  const [temporaryAvoidSpicy,setTemporaryAvoidSpicy] = useState<boolean | undefined>(initialAvoidSpicy ?? undefined);
+  const [temporaryAvoidSpicy,setTemporaryAvoidSpicy] = useState<boolean | undefined>(initialAvoidSpicy ?? initialKitchenPreferences.avoid_spicy ?? undefined);
   const [reheatingDeviceIds, setReheatingDeviceIds] = useState<number[]>();
+  const [customMeals, setCustomMeals] = useState<Array<{
+    id: string; date: string; mealType: CookingPlanDraft["meals"][number]["mealType"]; servings: string;
+  }>>();
+  const [excludedPreparedMealIds, setExcludedPreparedMealIds] = useState<string[]>([]);
   const [includeLunch, setIncludeLunch] = useState(!onboarding);
   const [result, setResult] = useState<CookingPlanDraft | null>(null);
   const [error, setError] = useState("");
@@ -62,8 +92,10 @@ function CookingPlanForm() {
       return () => { requestSequence.current += 1; };
     }
     setReheatingDeviceIds(undefined);
+    setCustomMeals(undefined);
+    setExcludedPreparedMealIds([]);
     setTemporaryPreferences(initialKitchenPreferences);
-    setTemporaryAvoidSpicy(initialAvoidSpicy ?? undefined);
+    setTemporaryAvoidSpicy(initialAvoidSpicy ?? initialKitchenPreferences.avoid_spicy ?? undefined);
     setResult(null); setError(""); setLoading(false); setSaved(false); setSaving(false); setReplacement(null); setActivated(false);
     persistedPlan.current = null;
     const owner = user?.id;
@@ -83,7 +115,16 @@ function CookingPlanForm() {
         setReheatingDeviceIds(draft.reheatingDeviceIds);
         setResult(draft); setSaved(true); setActivated(plan.status !== "draft");
         setProductionDate(draft.productionDate ?? draft.meals[0].date);
-        setDate(draft.meals[0].date); setServings(String(draft.meals[0].servings));
+        const [first, second] = draft.meals;
+        setDate(first.date); setServings(String(first.servings));
+        setExcludedPreparedMealIds(draft.excludedPreparedMealIds);
+        // The quick form represents dinner and optionally an equal-sized lunch the next day.
+        const standard = first.id === "dinner" && first.mealType === "dinner" && draft.meals.length <= 2 &&
+          (!second || (second.id === "lunch" && second.mealType === "lunch" && second.servings === first.servings &&
+            second.date === toLocalDateKey(addLocalDays(1, new Date(`${first.date}T12:00:00`)))));
+        if (!standard && draft.planningMode !== "weekly") {
+          setCustomMeals(draft.meals.map(({ id, date, mealType, servings }) => ({ id, date, mealType, servings: String(servings) })));
+        }
         setMinutes(String(draft.time.budgetMinutes));
         setIncludeLunch(draft.meals.some(meal => meal.mealType === "lunch"));
       }).catch(e => {
@@ -115,10 +156,11 @@ function CookingPlanForm() {
       const nextDate = Number.isFinite(parsed.getTime()) ? toLocalDateKey(addLocalDays(1, parsed)) : "";
       const draft = await recommendationsApi.cookingPlan(authFetch, {
         productionDate, reheatingDeviceIds,
-        meals: [{ id: "dinner", date, mealType: "dinner", servings: Number(servings) },
+        meals: customMeals?.map(meal => ({ ...meal, servings: Number(meal.servings) })) ?? [
+          { id: "dinner", date, mealType: "dinner", servings: Number(servings) },
           ...(includeLunch ? [{ id: "lunch", date: nextDate, mealType: "lunch" as const, servings: Number(servings) }] : [])],
-        excludedPreparedMealIds: [],
-        preferences: { ...temporaryPreferences, servings: Number(servings), ...(reheatingDeviceIds?.length ? { reheating_available: true } : {}), meal_time_minutes: minutes.trim() ? Number(minutes) : undefined,...(temporaryAvoidSpicy === undefined ? {} : { avoid_spicy: temporaryAvoidSpicy }) },
+        excludedPreparedMealIds,
+        preferences: { ...temporaryPreferences, servings: customMeals ? temporaryPreferences.servings : Number(servings), ...(reheatingDeviceIds?.length ? { reheating_available: true } : {}), meal_time_minutes: minutes.trim() ? Number(minutes) : undefined, avoid_spicy: temporaryAvoidSpicy },
       });
       if (account.current === owner && requestSequence.current === sequence) setResult(draft);
     } catch (e) { if (account.current === owner && requestSequence.current === sequence) setError(e instanceof Error ? e.message : "方案计算失败"); }
@@ -195,13 +237,29 @@ function CookingPlanForm() {
       <Text className="text-copy-muted">先用未保留的待吃餐，再计算需要补做的份量。可到待吃餐页标记“这份留着”。</Text>
       <TouchableOpacity onPress={() => router.push("/prepared-meals")}><Text className="font-bold text-brand">查看待吃餐与保留项</Text></TouchableOpacity>
       {result?.planningMode === "weekly" ? <TouchableOpacity onPress={() => router.push("/weekly-plan")}><Text className="font-bold text-brand">重新核对七日安排与采购缺口</Text></TouchableOpacity> : <View className="rounded-2xl bg-surface p-4 gap-3">
+        {customMeals ? customMeals.map(meal => {
+          const label = ({ breakfast: "早餐", lunch: "午餐", dinner: "晚餐", snack: "加餐" })[meal.mealType];
+          const edit = (patch: { date?: string; servings?: string }) => {
+            setCustomMeals(previous => previous?.map(row => row.id === meal.id ? { ...row, ...patch } : row));
+            invalidateDraft();
+          };
+          return <View key={meal.id} className="gap-2">
+            <Text className="font-bold text-ink">{label}日期和份量</Text>
+            <View className="flex-row gap-2 items-center">
+              <TextInput accessibilityLabel={label + "日期"} value={meal.date} onChangeText={date => edit({ date })} className="flex-1 rounded-xl border border-line p-3 text-ink" />
+              <TextInput accessibilityLabel={label + "份量"} value={meal.servings} onChangeText={servings => edit({ servings })} keyboardType="decimal-pad" className="rounded-xl border border-line p-3 text-ink" />
+              <Text className="text-copy-muted">份</Text>
+            </View>
+          </View>;
+        }) : <>
         <Text className="font-bold text-ink">晚餐日期</Text><TextInput accessibilityLabel="晚餐日期" value={date} onChangeText={value => { setDate(value); if (productionDate === date) setProductionDate(value); invalidateDraft(); }} className="rounded-xl border border-line p-3 text-ink" placeholder="YYYY-MM-DD" />
+        </>}
         <Text className="font-bold text-ink">本次制作日期</Text><TextInput accessibilityLabel="本次制作日期" value={productionDate} onChangeText={value => { setProductionDate(value); invalidateDraft(); }} className="rounded-xl border border-line p-3 text-ink" placeholder="YYYY-MM-DD" />
-        <Text className="font-bold text-ink">每餐需要几份</Text><TextInput accessibilityLabel="每餐份量" value={servings} onChangeText={value => { setServings(value); invalidateDraft(); }} keyboardType="decimal-pad" className="rounded-xl border border-line p-3 text-ink" />
+        {!customMeals && <><Text className="font-bold text-ink">每餐需要几份</Text><TextInput accessibilityLabel="每餐份量" value={servings} onChangeText={value => { setServings(value); invalidateDraft(); }} keyboardType="decimal-pad" className="rounded-xl border border-line p-3 text-ink" /></>}
         <Text className="font-bold text-ink">本次时间上限（分钟）</Text><TextInput accessibilityLabel="本次时间上限" value={minutes} onChangeText={value => { setMinutes(value); invalidateDraft(); }} keyboardType="number-pad" placeholder="留空沿用长期设置，未设置为30" className="rounded-xl border border-line p-3 text-ink" />
         <View className="flex-row flex-wrap gap-3">{([[undefined,"辣度沿用档案"],[true,"本次不吃辣"],[false,"本次不限辣度"]] as Array<[boolean | undefined,string]>).map(([value,label]) => <TouchableOpacity key={label} onPress={() => { setTemporaryAvoidSpicy(value); invalidateDraft(); }}><Text className={temporaryAvoidSpicy === value ? "font-bold text-brand" : "text-copy-muted"}>{label}</Text></TouchableOpacity>)}</View>
         <ReheatingDevicePicker value={reheatingDeviceIds} disabled={loading || saving} onChange={ids => { setReheatingDeviceIds(ids); invalidateDraft(); }} />
-        <TouchableOpacity accessibilityRole="checkbox" accessibilityState={{ checked: includeLunch }} onPress={() => { setIncludeLunch(value => !value); invalidateDraft(); }}><Text className="font-bold text-brand">{includeLunch ? "已包含" : "未包含"} · 次日午餐</Text></TouchableOpacity>
+        {!customMeals && <TouchableOpacity accessibilityRole="checkbox" accessibilityState={{ checked: includeLunch }} onPress={() => { setIncludeLunch(value => !value); invalidateDraft(); }}><Text className="font-bold text-brand">{includeLunch ? "已包含" : "未包含"} · 次日午餐</Text></TouchableOpacity>}
         <TouchableOpacity disabled={!user || loading} onPress={() => void calculate()} className="rounded-xl bg-brand-fill p-3 items-center">{loading ? <ActivityIndicator color="#fff" /> : <Text className="font-bold text-white">{user ? "按当前库存重新计算" : "请先登录"}</Text>}</TouchableOpacity>
       </View>}
       {error ? <Text className="text-danger">{error}</Text> : null}
@@ -236,7 +294,7 @@ function CookingPlanForm() {
           </View>)}
           {result.unresolved.filter(item => item.targetMealId === meal.id).map(item => <Text key={item.targetMealId} className="text-danger">{item.reason}</Text>)}
         </View>)}
-        <View className="rounded-2xl bg-surface p-4 gap-2"><Text className="font-black text-ink">整套原料预算</Text>{result.ingredientBudget.map((item, index) => <Text key={index} className="text-copy-muted">{item.food_name}：{item.quantity_status === "unknown" ? "数量或换算依据未知" : item.fully_covered ? "已知库存足量" : `缺 ${item.missing_value} ${item.unit}`}</Text>)}</View>
+        <View className="rounded-2xl bg-surface p-4 gap-2"><Text className="font-black text-ink">整套原料预算</Text>{budgetLabels(result.ingredientBudget).map((label, index) => <Text key={index} className="text-copy-muted">{label}</Text>)}</View>
         {result.weeklyShopping ? <View className="rounded-2xl bg-surface p-4 gap-2"><Text className="font-black text-ink">七日合并采购缺口（含原有安排）</Text>{result.weeklyShopping.map(item => <View key={`${item.foodName}:${item.unit}`}><Text className="text-copy-muted">{item.foodName}：需要 {item.required} {item.unit}，库存覆盖 {item.covered}，{item.uncertain ? "缺口待核对" : `还缺 ${item.missing}`}</Text>{item.sources.map((source,index) => <Text key={`${source.mealId}:${index}`} className="text-copy-muted text-xs">{result.meals.find(meal => meal.id === source.mealId)?.date ?? "原有安排"}：{source.required} {item.unit}</Text>)}</View>)}</View> : null}
         <Text className="text-copy-muted text-xs">此页只计算方案。实际制作时请按最新库存核对扣减；实际吃下后再记录饮食。</Text>
       </> : null}

@@ -19,6 +19,7 @@ export interface RecipeRecommendationItem<TRecipe> {
     nameMatchedIngredients?: Array<{ name: string; amount?: string }>;
     timeBudgetMinutes: number | null;
     estimatedTimeMinutes: number;
+    cookingSchedule?: { complete: boolean };
     nutritionFit: number;
     favorite: boolean;
     recentRepeat: boolean;

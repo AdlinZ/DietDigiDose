@@ -56,6 +56,9 @@ function ProfileContent() {
         <TouchableOpacity accessibilityRole="button" onPress={() => router.push("/login")} className="w-full items-center rounded-2xl bg-brand-fill px-8 py-4">
           <Text className="font-bold text-on-brand">登录 / 注册</Text>
         </TouchableOpacity>
+        <TouchableOpacity accessibilityRole="button" accessibilityLabel="关于食光烙记" onPress={() => router.push("/about")} className="mt-3 min-h-12 items-center justify-center px-6">
+          <Text className="text-sm font-bold text-brand">关于食光烙记</Text>
+        </TouchableOpacity>
       </View>
     </Screen>
   );

@@ -1,0 +1,5 @@
+# Frozen data checksums and the importer embedded in the nutrition ZIP use Git's LF bytes.
+/datasets/base-data/**/*.json text eol=lf
+/datasets/base-data/**/*.py text eol=lf
+/datasets/base-data/reclean/opencc/TSCharacters.txt text eol=lf
+/server/scripts/import-nutrition-enrichment.mjs text eol=lf

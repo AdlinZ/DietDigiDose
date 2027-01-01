@@ -5,6 +5,8 @@ import type { CookingPlanDraft } from "@dietdigidose/contracts";
 
 const mockRouter = { back: jest.fn(), push: jest.fn(), replace: jest.fn(), setParams: jest.fn() };
 let mockParams: Record<string, unknown> = {};
+let mockSafety = "none";
+let mockKitchen: Record<string, unknown> = {};
 let mockFreshParams = false;
 let mockUser: { id: number; username: string } | null = { id: 1, username: "测试用户" };
 const mockAuthFetch = jest.fn();
@@ -51,7 +53,7 @@ jest.mock("@/hooks/useSafeRouter", () => ({
 
 jest.mock("@/hooks/useHealthSummary", () => ({
   useHealthSummary: () => ({
-    profile: { version: 1, safety_status: "none" },
+    profile: { kitchen_constraints: mockKitchen, version: 1, safety_status: mockSafety },
     targetCalories: 2000,
     targetLabel: "系统标准",
     error: "",
@@ -140,6 +142,8 @@ describe("CookingPlanScreen", () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockSafety = "none";
+    mockKitchen = {};
     mockParams = {};
     mockFreshParams = false;
     mockUser = { id: 1, username: "测试用户" };
@@ -174,6 +178,42 @@ describe("CookingPlanScreen", () => {
 
   const extractText = (node: renderer.ReactTestInstance) =>
     node.findAllByType(Text).map((t) => React.Children.toArray(t.props.children).join("")).join(" ");
+
+  const servingsInput = () => tree!.root.findByProps({ accessibilityLabel: "每餐份量" });
+  const press = (label: string) => act(async () => {
+    tree!.root.findAllByType(TouchableOpacity).find(btn => extractText(btn).includes(label))!.props.onPress();
+  });
+
+  test("uses late profile servings until edited, then resets on account switch", async () => {
+    await act(async () => { tree = renderer.create(<CookingPlanScreen />); });
+    expect(servingsInput().props.value).toBe("1");
+    mockKitchen = { servings: 4 };
+    await act(async () => { tree!.update(<CookingPlanScreen />); });
+    expect(servingsInput().props.value).toBe("4");
+    await press("按当前库存重新计算");
+    expect(mockCookingPlan.mock.calls[0][1].meals.map((meal: { servings: number }) => meal.servings)).toEqual([4, 4]);
+    act(() => { servingsInput().props.onChangeText("2"); });
+    mockKitchen = { servings: 3 };
+    await act(async () => { tree!.update(<CookingPlanScreen />); });
+    expect(servingsInput().props.value).toBe("2");
+    mockUser = { id: 2, username: "另一位用户" };
+    await act(async () => { tree!.update(<CookingPlanScreen />); });
+    expect(servingsInput().props.value).toBe("3");
+  });
+
+  test("temporary preferences override defaults and can be cleared without crossing accounts", async () => {
+    mockKitchen = { servings: 4 };
+    mockParams = { onboarding: true, initialPreferences: { servings: 2, meal_time_minutes: 18, avoid_spicy: true } };
+    await act(async () => { tree = renderer.create(<CookingPlanScreen />); });
+    await press("辣度沿用档案");
+    await press("按当前库存重新计算");
+    expect(mockCookingPlan.mock.calls[0][1].preferences).toEqual({ servings: 2, meal_time_minutes: 18 });
+    mockUser = { id: 2, username: "另一位用户" };
+    await act(async () => { tree!.update(<CookingPlanScreen />); });
+    await press("按当前库存重新计算");
+    expect(mockCookingPlan.mock.calls[1][1].preferences).toEqual({ servings: 4 });
+    expect(mockPatchProfile).not.toHaveBeenCalled();
+  });
 
   test("preserves all once-only voice conditions in calculation without updating the profile", async () => {
     const preferences = { eating_location: "work", carry_meals: true, refrigeration_available: false, reheating_available: false, usual_meals: ["lunch"], budget_per_meal: 30 };
@@ -277,6 +317,74 @@ describe("CookingPlanScreen", () => {
 
     expect(mockActivateDraft).toHaveBeenCalledTimes(1);
     expect(mockRouter.push).toHaveBeenCalledWith("/meal-plans");
+  });
+
+  test("requires a new safety decision after switching accounts and retains edits on network retry", async () => {
+    mockParams = { onboarding: true, initialServings: 2 };
+    await act(async () => { tree = renderer.create(<CookingPlanScreen />); });
+    mockUser = { id: 3, username: "新用户" };
+    mockSafety = "unknown";
+    await act(async () => { tree!.update(<CookingPlanScreen />); });
+    await press("按当前库存重新计算");
+    expect(mockCookingPlan).not.toHaveBeenCalled();
+    await press("稍后填写，先查看方案");
+    act(() => { servingsInput().props.onChangeText("3"); });
+    mockCookingPlan.mockRejectedValueOnce(new Error("网络已断开"));
+    await press("按当前库存重新计算");
+    expect(extractText(tree!.root)).toContain("网络已断开");
+    await press("按当前库存重新计算");
+    expect(mockCookingPlan.mock.calls[1][1]).toEqual(mockCookingPlan.mock.calls[0][1]);
+    expect(mockCookingPlan.mock.calls[1][1].preferences.servings).toBe(3);
+    expect(extractText(tree!.root)).toContain("饮食限制尚未确认");
+    expect(mockPatchProfile).not.toHaveBeenCalled();
+    expect(mockSaveDraft).not.toHaveBeenCalled();
+  });
+
+  test("shows a shared ingredient shortage once without certifying partial stock", async () => {
+    const egg = sampleDraft.ingredientBudget[0];
+    mockCookingPlan.mockResolvedValueOnce({ ...sampleDraft, ingredientBudget: [
+      egg, { ...egg, fully_covered: false, covered_value: 1, missing_value: 1, quantity_status: "insufficient" },
+      { ...egg, food_name: "米", fully_covered: false, quantity_status: "unknown" },
+    ] });
+    await act(async () => { tree = renderer.create(<CookingPlanScreen />); });
+    await press("按当前库存重新计算");
+    const text = extractText(tree!.root);
+    expect(text).not.toContain("鸡蛋：已知库存足量");
+    expect(text).toContain("鸡蛋：缺 1");
+    expect(text).toContain("米：数量或换算依据未知");
+  });
+
+  test("restoring a draft and refreshing stock preserves its dates, portions and excluded batches", async () => {
+    const dinner = sampleDraft.meals[0];
+    const lunch = { ...dinner, id: "lunch", mealType: "lunch" as const, servings: 2, cookServings: 2 };
+    const excludedPreparedMealIds = ["52a6a5f0-4fa8-45a2-812f-8dbb1461d194"];
+    const draft = { ...sampleDraft, excludedPreparedMealIds, meals: [lunch, dinner], totalCookServings: 3,
+      cooking: [{ ...sampleDraft.cooking[0], targetMealId: "lunch", servings: 2 }, ...sampleDraft.cooking] };
+    mockParams = { planId: "saved" };
+    mockGetMealPlan.mockResolvedValueOnce({ id: "saved", version: 2, status: "draft", constraints: { currentCookingDraft: draft } });
+    await act(async () => { tree = renderer.create(<CookingPlanScreen />); });
+    expect(extractText(tree!.root)).toContain("已保存");
+    await act(async () => { tree!.root.findByProps({ accessibilityLabel: "本次时间上限" }).props.onChangeText("45"); });
+    await press("按当前库存重新计算");
+    const request = mockCookingPlan.mock.calls[0][1];
+    expect(request.meals).toEqual(draft.meals.map(({ id, date, mealType, servings }) => ({ id, date, mealType, servings })));
+    expect(request.excludedPreparedMealIds).toEqual(excludedPreparedMealIds);
+    expect(request.preferences.meal_time_minutes).toBe(45);
+    expect(mockUpdateDraft).not.toHaveBeenCalled();
+  });
+
+  test("an equal next-day lunch still restores in the quick form", async () => {
+    const lunch = { ...sampleDraft.meals[0], id: "lunch", date: "2026-10-21", mealType: "lunch" as const };
+    const draft = { ...sampleDraft, meals: [...sampleDraft.meals, lunch], totalCookServings: 2,
+      cooking: [...sampleDraft.cooking, { ...sampleDraft.cooking[0], targetMealId: "lunch" }],
+      time: { ...sampleDraft.time, incomplete: true, missing: ["future_reheating_schedule"] } };
+    mockParams = { planId: "saved" };
+    mockGetMealPlan.mockResolvedValueOnce({ id: "saved", version: 2, status: "draft", constraints: { currentCookingDraft: draft } });
+    await act(async () => { tree = renderer.create(<CookingPlanScreen />); });
+    expect(extractText(tree!.root)).toContain("已保存");
+    expect(servingsInput().props.value).toBe("1");
+    await press("按当前库存重新计算");
+    expect(mockCookingPlan.mock.calls[0][1].meals[1]).toEqual({ id: "lunch", date: lunch.date, servings: 1, mealType: "lunch" });
   });
 
   test("handles calculation error gracefully", async () => {

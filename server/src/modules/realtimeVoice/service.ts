@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { parseCookingVoiceIntent } from "./intent.js";
 import type { RealtimeVoiceRepository } from "./repository.js";
 import { RealtimeVoiceError } from "./errors.js";
 import type { RealtimeVoiceSession } from "./types.js";
@@ -18,24 +19,6 @@ export interface RealtimeVoiceDependencies {
 function timestamp(value: string) {
   const normalized = value.includes("T") ? value : `${value.replace(" ", "T")}Z`;
   return Date.parse(normalized);
-}
-
-function deterministicIntent(text: string) {
-  if (/上一步|返回上一步/.test(text)) return { intent: "control", action: "PREV_STEP" };
-  if (/暂停.*(?:计时|倒计时)|停一下计时/.test(text)) return { intent: "control", action: "PAUSE_TIMER" };
-  if (/开始.*(?:计时|倒计时)|继续(?:倒)?计时/.test(text)) return { intent: "control", action: "START_TIMER" };
-  // Only explicit navigation commands advance the recipe, not questions that
-  // mention “下一步” or “继续”. Specific timer commands above take priority.
-  const command = text.trim().replace(/[，。！!,.\s]+$/u, "");
-  if (/^(?:请|请帮我|帮我)?\s*(?:下一步|继续(?:下一步)?)(?:吧)?$/u.test(command))
-    return { intent: "control", action: "NEXT_STEP" };
-  const add = /(?:增加|加)(\d{1,2})(?:分钟|分)/.exec(text);
-  if (add) return { intent: "control", action: "ADD_TIMER", seconds: Number(add[1]) * 60 };
-  const writeVerb = /保存|记录|添加|新增|创建|制定|生成|修改|更新|删除|扣减|清空|打卡|完成/;
-  const businessObject = /餐单|采购|购物|库存|饮食|健康|体重|饮水|厨具|菜谱|食材|烹饪/;
-  if (/删除|扣减库存|记录饮食|打卡|完成烹饪|清空/.test(text) || (writeVerb.test(text) && businessObject.test(text)))
-    return { intent: "confirmation_required", action: "PERSISTENT_WRITE" };
-  return { intent: "question", action: null };
 }
 
 export function publicRealtimeVoiceSession(session: RealtimeVoiceSession) {
@@ -92,30 +75,37 @@ export class RealtimeVoiceService {
   }
 
   async turn(userId: number, sessionId: string, input: { turnId: string; transcript: string; currentStep: number;
-    timerSeconds: number; interruptedResponse?: boolean }) {
+    timerSeconds: number; timerRunning?: boolean; interruptedResponse?: boolean }) {
     const session = await this.repository.session(sessionId, userId);
     if (!session) throw new RealtimeVoiceError(410, "REALTIME_VOICE_SESSION_EXPIRED", "实时语音会话已结束");
     this.assertActive(session);
     const prior = await this.repository.turn(sessionId, userId, input.turnId);
     if (prior) return { turnId: prior.id, intent: prior.intent, action: prior.action, repeated: true };
-    const text = String(input.transcript); const parsed = deterministicIntent(text);
+    const text = String(input.transcript); const parsed = parseCookingVoiceIntent(text);
     const connectedMs = Math.max(0, Date.now() - timestamp(session.connectedAt));
-    await this.repository.recordTurnActivity(sessionId, connectedMs, Boolean(input.interruptedResponse));
+    const expectedInterruptions = await this.repository.recordTurnActivity(sessionId, connectedMs, Boolean(input.interruptedResponse));
+    if (expectedInterruptions === null) throw new RealtimeVoiceError(410, "REALTIME_VOICE_SESSION_EXPIRED", "实时语音会话已结束");
     if (input.interruptedResponse) {
       const interrupted = await this.repository.interruptedTurn(sessionId, userId);
-      if (interrupted?.agentRunId) try { await this.dependencies.cancelRun(userId, interrupted.agentRunId); } catch { /* terminal */ }
-      await this.repository.emitEvent(sessionId, "response.cancelled", { turnId: interrupted?.id || input.turnId,
-        interruptedByTurnId: input.turnId, reason: "barge_in" });
+      if (interrupted?.agentRunId) {
+        // Fence the answer before asking the provider to cancel. Its callback
+        // can settle successfully while cancellation is still in flight.
+        const sequence = await this.repository.emitEvent(sessionId, "response.cancelled", { turnId: interrupted.id,
+          interruptedByTurnId: input.turnId, reason: "barge_in" });
+        if (sequence) void this.cancelQuietly(userId, interrupted.agentRunId);
+      }
     }
     if (parsed.intent !== "question") {
       const action = parsed.intent === "confirmation_required"
-        ? { action: parsed.action, requiresConfirmation: true, message: "该操作会修改持久数据，请在屏幕上确认后执行" }
+        ? { action: parsed.action, requiresConfirmation: true, message: parsed.message }
         : { action: parsed.action, seconds: parsed.seconds || 0 };
-      await this.repository.recordTurn({ id: input.turnId, sessionId, userId, transcript: text, intent: parsed.intent, action,
-        eventType: parsed.intent === "control" ? "control.ready" : "confirmation.required", eventPayload: { turnId: input.turnId, ...action } });
+      const recorded = await this.repository.recordTurn({ id: input.turnId, sessionId, userId, transcript: text, intent: parsed.intent,
+        expectedInterruptions, action, eventType: parsed.intent === "control" ? "control.ready" : "confirmation.required",
+        eventPayload: { turnId: input.turnId, ...action } });
+      if (!recorded) throw new RealtimeVoiceError(409, "REALTIME_VOICE_TURN_SUPERSEDED", "会话已结束或已被新一轮打断");
       return { turnId: input.turnId, intent: parsed.intent, action, repeated: false };
     }
-    const stream = { text: "", nextIndex: 0, turnReady: false, pending: [] as Array<{ runId: string; delta: string }>,
+    const stream = { text: "", nextIndex: 0, turnReady: false, retired: false, pending: [] as Array<{ runId: string; delta: string }>,
       writes: Promise.resolve() };
     const appendDelta = async (runId: string, delta: string) => {
       const accepted = await this.repository.appendResponseDelta({ sessionId, userId, turnId: input.turnId, runId,
@@ -123,16 +113,35 @@ export class RealtimeVoiceService {
       if (accepted) { stream.text += delta; stream.nextIndex += 1; }
     };
     const onReplyDelta = (runId: string, delta: string) => {
+      if (stream.retired) return Promise.resolve();
       if (!stream.turnReady) { stream.pending.push({ runId, delta }); return Promise.resolve(); }
       stream.writes = stream.writes.then(() => appendDelta(runId, delta));
       return stream.writes;
     };
+    const previous = await this.repository.recentAnswers(sessionId, userId);
+    const { recipeTitle, recipeSteps, recipeIngredients } = session.context;
+    const step = Array.isArray(recipeSteps) ? recipeSteps[input.currentStep] : "";
+    const ingredients = Array.isArray(recipeIngredients) ? recipeIngredients.join("；").slice(0, 2000) : "";
+    const timer = input.timerRunning ? "计时中" : "计时未运行";
     const response = await this.dependencies.startRun(userId, { modality: "cooking", source: "realtime_cooking_voice", sessionId,
       idempotencyKey: `realtime-voice:${sessionId}:${input.turnId}`,
-      prompt: `${text}\n当前菜品：${String(session.context.recipeTitle || "当前菜品")}；当前步骤序号：${input.currentStep}；计时：${input.timerSeconds} 秒。回答限 80 字。`,
-      metadata: { realtimeVoiceSessionId: sessionId, turnId: input.turnId, currentStep: input.currentStep } }, 0, onReplyDelta);
-    await this.repository.recordTurn({ id: input.turnId, sessionId, userId, transcript: text, intent: "question", action: {},
-      agentRunId: response.run.id, eventType: "response.started", eventPayload: { turnId: input.turnId, runId: response.run.id } });
+      messages: previous.flatMap(({ question, answer }) => [
+        { role: "user", content: question }, { role: "assistant", content: answer },
+      ]),
+      prompt: `${text}\n当前菜品：${recipeTitle || "当前菜品"}；食材：${ingredients || "未提供"}；`
+        + `第 ${input.currentStep + 1} 步：${step || "未提供"}；${timer}，${input.timerSeconds} 秒。回答限 80 字。`,
+      metadata: { realtimeVoiceSessionId: sessionId, turnId: input.turnId, currentStep: input.currentStep,
+        timerRunning: Boolean(input.timerRunning) } }, 0, onReplyDelta);
+    // Startup can outlive a barge-in or close before we even have a run ID.
+    const recorded = await this.repository.recordTurn({ id: input.turnId, sessionId, userId, transcript: text, intent: "question",
+      expectedInterruptions, action: {}, agentRunId: response.run.id, eventType: "response.started",
+      eventPayload: { turnId: input.turnId, runId: response.run.id } });
+    if (!recorded) {
+      stream.retired = true;
+      stream.pending.length = 0;
+      void this.cancelQuietly(userId, response.run.id);
+      throw new RealtimeVoiceError(409, "REALTIME_VOICE_TURN_SUPERSEDED", "会话已结束或已被新一轮打断");
+    }
     for (const pending of stream.pending.splice(0)) stream.writes = stream.writes.then(() => appendDelta(pending.runId, pending.delta));
     stream.turnReady = true;
     void this.completeRun(userId, sessionId, input.turnId, response.run.id, stream);
@@ -148,11 +157,17 @@ export class RealtimeVoiceService {
   async close(userId: number, sessionId: string) {
     const session = await this.repository.session(sessionId, userId);
     if (!session) throw new RealtimeVoiceError(404, "REALTIME_VOICE_SESSION_NOT_FOUND", "实时语音会话不存在");
-    if (session.status !== "closed") for (const runId of await this.repository.pendingRuns(sessionId, userId)) {
-      try { await this.dependencies.cancelRun(userId, runId); } catch { /* terminal */ }
-    }
     const closed = session.status === "closed" ? session : await this.repository.close(sessionId, userId);
+    if (session.status !== "closed") for (const runId of await this.repository.pendingRuns(sessionId, userId)) {
+      await this.cancelQuietly(userId, runId);
+    }
     return { session: publicRealtimeVoiceSession(closed ?? session) };
+  }
+
+  private async cancelQuietly(userId: number, runId: string) {
+    // The local terminal event already fences callbacks. A slow cancellation
+    // must not delay a pause or a navigation command.
+    try { await this.dependencies.cancelRun(userId, runId); } catch { /* already terminal or unavailable */ }
   }
 
   private assertActive(session: RealtimeVoiceSession) {

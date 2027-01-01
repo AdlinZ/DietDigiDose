@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpCircle,
@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import api from '../services/api';
 import {
+  apkVerificationTimeoutMs,
   computeBuildNumberFromSnapshot,
   type AppUpdateChannel,
   type AppUpdateManifest,
@@ -44,14 +45,19 @@ export default function AppUpdates() {
   // Modal state
   const [modalOpen, setModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const pendingPublish = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    pendingPublish.current?.abort();
+    pendingPublish.current = null;
+  }, []);
   const [modalError, setModalError] = useState('');
 
   // Form state
   const [channel, setChannel] = useState<AppUpdateChannel>('preview');
   const [applicationId, setApplicationId] = useState('com.dietdigidose.app.preview');
-  const [version, setVersion] = useState('1.0.6');
-  const [snapshot, setSnapshot] = useState('26w44a');
-  const [buildNumber, setBuildNumber] = useState<number>(264401);
+  const [version, setVersion] = useState('');
+  const [snapshot, setSnapshot] = useState('');
+  const buildNumber = computeBuildNumberFromSnapshot(snapshot.trim());
   const [url, setUrl] = useState('');
   const [sizeBytes, setSizeBytes] = useState<number>(0);
   const [sha256, setSha256] = useState('');
@@ -97,12 +103,6 @@ export default function AppUpdates() {
     if (target) setApplicationId(target.defaultAppId);
   };
 
-  const handleSnapshotChange = (nextSnapshot: string) => {
-    setSnapshot(nextSnapshot);
-    const computed = computeBuildNumberFromSnapshot(nextSnapshot);
-    if (computed) setBuildNumber(computed);
-  };
-
   const openPublishModal = (targetChannel?: AppUpdateChannel, existingRelease?: AppUpdateRelease) => {
     const selected = targetChannel || 'preview';
     setChannel(selected);
@@ -110,7 +110,6 @@ export default function AppUpdates() {
       setApplicationId(existingRelease.applicationId);
       setVersion(existingRelease.version);
       setSnapshot(existingRelease.snapshot);
-      setBuildNumber(existingRelease.buildNumber);
       setUrl(existingRelease.url);
       setSizeBytes(existingRelease.sizeBytes);
       setSha256(existingRelease.sha256);
@@ -118,9 +117,8 @@ export default function AppUpdates() {
     } else {
       const target = CHANNELS.find((item) => item.id === selected);
       if (target) setApplicationId(target.defaultAppId);
-      setVersion('1.0.6');
-      setSnapshot('26w44a');
-      setBuildNumber(264401);
+      setVersion('');
+      setSnapshot('');
       setUrl('');
       setSizeBytes(0);
       setSha256('');
@@ -132,6 +130,10 @@ export default function AppUpdates() {
 
   const handlePublish = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (pendingPublish.current) return;
+    if (!buildNumber) { setModalError('请填写构建产物中的有效快照代号，例如 26w53b。'); return; }
+    const controller = new AbortController();
+    pendingPublish.current = controller;
     setSubmitting(true);
     setModalError('');
     try {
@@ -142,22 +144,39 @@ export default function AppUpdates() {
         channel,
         version: version.trim(),
         snapshot: snapshot.trim(),
-        buildNumber: Number(buildNumber),
+        buildNumber,
         url: url.trim(),
         sizeBytes: Number(sizeBytes),
         sha256: sha256.trim().toLowerCase(),
         releaseNotes: releaseNotes.trim(),
         publishedAt: new Date().toISOString(),
       };
-      const res = await api.post('/admin/app-updates/publish', payload);
+      const res = await api.post('/admin/app-updates/publish', payload, {
+        timeout: apkVerificationTimeoutMs(payload.sizeBytes) + 15_000,
+        signal: controller.signal,
+      });
+      if (!pendingPublish.current) return;
       setMessage(res.data.message || '版本发布成功');
       setModalOpen(false);
       await loadData(true);
     } catch (err: any) {
-      setModalError(err.response?.data?.error || err.message || '发布失败，请检查参数');
+      if (!pendingPublish.current) return;
+      if (controller.signal.aborted) {
+        setModalOpen(false);
+        setMessage('已停止等待发布结果。请核对刷新后的推荐版本。');
+        await loadData(true);
+      } else {
+        setModalError(err.response?.data?.error || err.message || '发布失败，请检查参数');
+      }
     } finally {
+      pendingPublish.current = null;
       setSubmitting(false);
     }
+  };
+
+  const closePublish = () => {
+    if (pendingPublish.current) pendingPublish.current.abort();
+    else setModalOpen(false);
   };
 
   const handleRevoke = async (targetAppId: string, targetChannel: AppUpdateChannel) => {
@@ -423,7 +442,8 @@ export default function AppUpdates() {
               </div>
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
+                onClick={closePublish}
+                aria-label={submitting ? '停止等待' : '关闭发布窗口'}
                 className="rounded-xl p-1 text-text-muted hover:bg-gray-100"
               >
                 <X size={18} />
@@ -437,135 +457,140 @@ export default function AppUpdates() {
               </div>
             )}
 
-            <form onSubmit={handlePublish} className="mt-6 space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-text-main">发布渠道</label>
-                <select
-                  value={channel}
-                  onChange={(e) => handleChannelChange(e.target.value as AppUpdateChannel)}
-                  className="mt-1 w-full rounded-xl border border-gray-200 bg-white p-3 text-sm text-text-main outline-none focus:border-primary"
-                >
-                  {CHANNELS.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+            <form onSubmit={handlePublish} className="mt-6">
+              <fieldset className="space-y-4" disabled={submitting}>
+                <div>
+                  <label className="block text-xs font-bold text-text-main">发布渠道</label>
+                  <select
+                    value={channel}
+                    onChange={(e) => handleChannelChange(e.target.value as AppUpdateChannel)}
+                    className="mt-1 w-full rounded-xl border border-gray-200 bg-white p-3 text-sm text-text-main outline-none focus:border-primary"
+                  >
+                    {CHANNELS.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label className="block text-xs font-bold text-text-main">应用包名 (applicationId)</label>
-                  <input
-                    type="text"
-                    required
-                    value={applicationId}
-                    onChange={(e) => setApplicationId(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-gray-200 p-3 text-sm text-text-main outline-none focus:border-primary"
-                  />
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-xs font-bold text-text-main">应用包名 (applicationId)</label>
+                    <input
+                      type="text"
+                      required
+                      value={applicationId}
+                      onChange={(e) => setApplicationId(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-gray-200 p-3 text-sm text-text-main outline-none focus:border-primary"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-text-main">语义版本 (version)</label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="以该 APK 随附的 release.json 为准"
+                      value={version}
+                      onChange={(e) => setVersion(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-gray-200 p-3 text-sm text-text-main outline-none focus:border-primary"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-xs font-bold text-text-main">语义版本 (version)</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="1.0.6"
-                    value={version}
-                    onChange={(e) => setVersion(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-gray-200 p-3 text-sm text-text-main outline-none focus:border-primary"
-                  />
-                </div>
-              </div>
 
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label className="block text-xs font-bold text-text-main">快照代号 (snapshot，例如 26w44a)</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="26w44a"
-                    value={snapshot}
-                    onChange={(e) => handleSnapshotChange(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-gray-200 p-3 text-sm text-text-main outline-none focus:border-primary"
-                  />
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-xs font-bold text-text-main">快照代号 (snapshot，例如 26w44a)</label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="26w44a"
+                      value={snapshot}
+                      onChange={(e) => setSnapshot(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-gray-200 p-3 text-sm text-text-main outline-none focus:border-primary"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-text-main">构建编号 (buildNumber，自动计算)</label>
+                    <input
+                      type="number"
+                      readOnly
+                      value={buildNumber ?? ''}
+                      className="mt-1 w-full rounded-xl border border-gray-200 p-3 text-sm text-text-main outline-none focus:border-primary"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-xs font-bold text-text-main">构建编号 (buildNumber，自动计算)</label>
-                  <input
-                    type="number"
-                    required
-                    value={buildNumber || ''}
-                    onChange={(e) => setBuildNumber(Number(e.target.value))}
-                    className="mt-1 w-full rounded-xl border border-gray-200 p-3 text-sm text-text-main outline-none focus:border-primary"
-                  />
-                </div>
-              </div>
 
-              <div>
-                <label className="block text-xs font-bold text-text-main">APK 绝对下载链接 (HTTPS URL)</label>
-                <input
-                  type="url"
-                  required
-                  placeholder="https://dietdigidose.top/downloads/...apk"
-                  value={url}
-                  onChange={(e) => setUrl(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-gray-200 p-3 text-sm text-text-main outline-none focus:border-primary"
-                />
-                <p className="mt-1 text-[11px] text-text-muted">
-                  必须以受信任的来源域名开头（当前允许: {data?.allowedOrigins.join(', ') || '未配置'}）
+                <div>
+                  <label className="block text-xs font-bold text-text-main">APK 绝对下载链接 (HTTPS URL)</label>
+                  <input
+                    type="url"
+                    required
+                    placeholder="https://dietdigidose.top/downloads/...apk"
+                    value={url}
+                    onChange={(e) => setUrl(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-gray-200 p-3 text-sm text-text-main outline-none focus:border-primary"
+                  />
+                  <p className="mt-1 text-[11px] text-text-muted">
+                    必须以受信任的来源域名开头（当前允许: {data?.allowedOrigins.join(', ') || '未配置'}）
+                  </p>
+                </div>
+
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-xs font-bold text-text-main">文件大小 (sizeBytes 字节)</label>
+                    <input
+                      type="number"
+                      required
+                      placeholder="例如 266889032"
+                      value={sizeBytes || ''}
+                      onChange={(e) => setSizeBytes(Number(e.target.value))}
+                      className="mt-1 w-full rounded-xl border border-gray-200 p-3 text-sm text-text-main outline-none focus:border-primary"
+                    />
+                    {sizeBytes > 0 && (
+                      <p className="mt-1 text-[11px] text-text-muted">
+                        约 {(sizeBytes / (1024 * 1024)).toFixed(1)} MB
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-text-main">SHA-256 校验和 (64 位十六进制)</label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={64}
+                      placeholder="64 位 sha256"
+                      value={sha256}
+                      onChange={(e) => setSha256(e.target.value)}
+                      className="mt-1 w-full font-mono text-xs rounded-xl border border-gray-200 p-3 text-text-main outline-none focus:border-primary"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-text-main">版本更新说明 (releaseNotes)</label>
+                  <textarea
+                    required
+                    rows={3}
+                    placeholder="请输入本次更新的主要改动与说明..."
+                    value={releaseNotes}
+                    onChange={(e) => setReleaseNotes(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-gray-200 p-3 text-sm text-text-main outline-none focus:border-primary"
+                  />
+                </div>
+              </fieldset>
+              {submitting && (
+                <p role="status" className="mt-4 text-sm text-text-muted">
+                  正在下载并校验完整 APK，可能需要几分钟。停止等待后请刷新确认发布状态。
                 </p>
-              </div>
-
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label className="block text-xs font-bold text-text-main">文件大小 (sizeBytes 字节)</label>
-                  <input
-                    type="number"
-                    required
-                    placeholder="例如 266889032"
-                    value={sizeBytes || ''}
-                    onChange={(e) => setSizeBytes(Number(e.target.value))}
-                    className="mt-1 w-full rounded-xl border border-gray-200 p-3 text-sm text-text-main outline-none focus:border-primary"
-                  />
-                  {sizeBytes > 0 && (
-                    <p className="mt-1 text-[11px] text-text-muted">
-                      约 {(sizeBytes / (1024 * 1024)).toFixed(1)} MB
-                    </p>
-                  )}
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-text-main">SHA-256 校验和 (64 位十六进制)</label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={64}
-                    placeholder="64 位 sha256"
-                    value={sha256}
-                    onChange={(e) => setSha256(e.target.value)}
-                    className="mt-1 w-full font-mono text-xs rounded-xl border border-gray-200 p-3 text-text-main outline-none focus:border-primary"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-text-main">版本更新说明 (releaseNotes)</label>
-                <textarea
-                  required
-                  rows={3}
-                  placeholder="请输入本次更新的主要改动与说明..."
-                  value={releaseNotes}
-                  onChange={(e) => setReleaseNotes(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-gray-200 p-3 text-sm text-text-main outline-none focus:border-primary"
-                />
-              </div>
-
+              )}
               <div className="mt-6 flex items-center justify-end gap-3 border-t border-gray-100 pt-4">
                 <button
                   type="button"
-                  onClick={() => setModalOpen(false)}
+                  onClick={closePublish}
                   className="rounded-2xl border border-gray-200 bg-white px-5 py-2.5 text-sm font-semibold text-text-main hover:bg-gray-50"
                 >
-                  取消
+                  {submitting ? '停止等待' : '取消'}
                 </button>
                 <button
                   type="submit"
@@ -573,7 +598,7 @@ export default function AppUpdates() {
                   className="inline-flex items-center gap-1.5 rounded-2xl bg-primary px-6 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-primary-hover disabled:opacity-50"
                 >
                   {submitting && <LoaderCircle className="animate-spin" size={16} />}
-                  {submitting ? '提交发布中…' : '确认发布'}
+                  {submitting ? '正在校验…' : '确认发布'}
                 </button>
               </div>
             </form>

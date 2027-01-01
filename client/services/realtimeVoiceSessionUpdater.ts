@@ -38,6 +38,8 @@ export class RealtimeVoiceSessionUpdater<T extends VersionedRealtimeVoiceSession
 
   invalidate() {
     this.generation += 1;
+    // A closed session's pending request must not block an explicit new session.
+    this.tail = Promise.resolve();
   }
 }
 

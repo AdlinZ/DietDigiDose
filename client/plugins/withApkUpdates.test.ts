@@ -17,3 +17,12 @@ test('origin config defaults closed and refuses paths, credentials, fragments, q
     expect(() => parseDownloadOrigins(origin)).toThrow();
   }
 });
+
+
+test('rejects empty allowlist entries and URLs that normalize away non-origin content', () => {
+  expect(parseDownloadOrigins('   ')).toEqual([]);
+  for (const entry of [',', 'https://a.test,', ',https://a.test', 'https://a.test, ,https://b.test',
+    'https://a.test/path/..', 'https://a.test?', 'https://a.test#', 'https:///a.test']) {
+    expect(() => parseDownloadOrigins(entry)).toThrow(/EXPO_PUBLIC_APK_DOWNLOAD_ORIGINS/);
+  }
+});

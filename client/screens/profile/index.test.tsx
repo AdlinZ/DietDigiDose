@@ -2,6 +2,7 @@ import React from "react";
 import renderer, { act } from "react-test-renderer";
 import { Text } from "react-native";
 
+let mockGuest = false;
 const mockList = jest.fn();
 const mockPush = jest.fn();
 const mockAuthFetch = jest.fn();
@@ -12,7 +13,7 @@ jest.mock("@/services/api", () => ({
   communityApi: { userProfile: async () => ({ posts_count: 2, following_count: 3, level: { level: 2, title: "食友" } }) },
 }));
 jest.mock("@/contexts/AuthContext", () => ({
-  useAuth: () => ({ user: { id: 1, username: "验收用户" }, isAuthenticated: true, isLoading: false }),
+  useAuth: () => mockGuest ? { user: null, isAuthenticated: false, isLoading: false } : ({ user: { id: 1, username: "验收用户" }, isAuthenticated: true, isLoading: false }),
   useAuthFetch: () => mockAuthFetch,
 }));
 jest.mock("@/hooks/useSafeRouter", () => ({ useSafeRouter: () => ({ push: mockPush }) }));
@@ -42,4 +43,20 @@ test("the personal center is a single page with real destinations and no duplica
       mockPush.mockClear(); press(label); expect(mockPush).toHaveBeenCalledWith(...(params ? [path, params] : [path]));
     }
   } finally { if (tree) act(() => tree.unmount()); }
+});
+
+test("a guest can reach the update entry without an account or backend login", async () => {
+  mockGuest = true;
+  mockPush.mockClear();
+  let tree!: renderer.ReactTestRenderer;
+  try {
+    await act(async () => { tree = renderer.create(<ProfileScreen />); });
+    const about = tree.root.findAll(node => node.props.accessibilityLabel === "关于食光烙记" && typeof node.props.onPress === "function")[0];
+    act(() => about.props.onPress());
+    expect(mockPush).toHaveBeenCalledWith("/about");
+    expect(mockPush).toHaveBeenCalledTimes(1);
+  } finally {
+    mockGuest = false;
+    if (tree) act(() => tree.unmount());
+  }
 });

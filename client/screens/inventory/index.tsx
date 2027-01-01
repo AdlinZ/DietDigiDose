@@ -1607,7 +1607,7 @@ function PantryAndRecipes({ recipeLibraryOnly = false, embedded = false }: { rec
         )}
         {activeSegment === "recipes" && (
           <View className="flex-1">
-            <TouchableOpacity accessibilityRole="button" onPress={() => router.push(isAuthenticated ? "/recipe-import" : "/login")} className="self-end rounded-full bg-brand-fill px-3 py-2"><Text className="text-xs font-bold text-on-brand">智能导入</Text></TouchableOpacity>
+            <TouchableOpacity accessibilityRole="button" onPress={() => router.push(isAuthenticated ? "/recipe-import" : "/login")} className="mx-4 mt-2 min-h-10 self-end justify-center rounded-full bg-brand-fill px-3 py-2"><Text className="text-xs font-bold text-on-brand">智能导入</Text></TouchableOpacity>
             <RecipeBrowseControls
               scope={activeRecipeLibrary} onScope={setRecipeLibrary} canViewPersonal={isAuthenticated}
               onLogin={() => router.push("/login", { returnTo: { pathname: "/recipes" } })}
@@ -1697,7 +1697,7 @@ function PantryAndRecipes({ recipeLibraryOnly = false, embedded = false }: { rec
                                   {analysis.missingIngredients.length > 0 ? <View className="rounded-md border border-line px-2 py-1"><Text numberOfLines={1} className="text-[11px] text-ink">缺 {analysis.missingIngredients.length} 样 · {analysis.missingIngredients[0].name}</Text></View> : uncertainQuantity ? <View className="rounded-md border border-line px-2 py-1"><Text className="text-[11px] text-copy-muted">食材用量待核对</Text></View> : null}
                                 </View>
                                 {!!analysis.healthConflicts.length && <Text className="mt-1 text-xs font-bold text-critical" numberOfLines={2}>健康冲突：{analysis.healthConflicts.map(risk => risk.name).join("、")}</Text>}
-                                <Text className="mt-2 text-xs text-copy-muted">{recipe.cook_time == null ? "用时未标注" : `${recipe.cook_time} 分钟`}{recipe.difficulty ? ` · ${recipe.difficulty}` : ""} · {recipe.calories == null ? "营养待补全" : `${recipe.nutrition_is_estimated ? "约" : ""}${recipe.calories} kcal`}</Text>
+                                <Text className="mt-2 text-xs text-copy-muted">{recipe.cook_time == null ? "烹饪时间未标注" : `烹饪 ${recipe.cook_time} 分钟`}{recipe.difficulty ? ` · ${recipe.difficulty}` : ""} · {recipe.calories == null ? "营养待补全" : `${recipe.nutrition_is_estimated ? "约" : ""}${recipe.calories} kcal`}</Text>
                               </View>
                             </View>
                           </TouchableOpacity>

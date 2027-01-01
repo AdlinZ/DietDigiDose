@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { getProviderProfile } from "../providers/profiles.js";
@@ -20,7 +20,37 @@ export type StoredMediaReference =
   | { backend: "local"; path: string }
   | { backend: "supabase"; origin: string; bucket: string; objectPath: string };
 
-type MediaUploadOptions = { deterministicKey?: string; overwrite?: boolean };
+type MediaUploadOptions = { deterministicKey?: string };
+
+// Supabase getPublicUrl only formats a URL. Verify the same anonymous read used by
+// the community client, without forwarding a service credential or following redirects.
+async function verifyPublicImage(url: string, image: ReturnType<typeof parseImageDataUrl>, allowMissing = false) {
+  const failure = new MediaStorageUnavailableError("媒体公开读取或内容校验失败");
+  const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(15_000) })
+    .catch(() => { throw failure; });
+  try {
+    if (allowMissing && response.status === 404) return false;
+    // Some storage API versions return HTTP 400 with a nested 404 for a missing object.
+    if (allowMissing && response.status === 400) {
+      const error = await response.json().catch(() => null) as { statusCode?: string | number } | null;
+      if (Number(error?.statusCode) === 404) return false;
+    }
+    if (response.status !== 200 || !response.body ||
+      response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== image.mimeType) throw failure;
+    let offset = 0;
+    for await (const chunk of response.body) {
+      const end = offset + chunk.byteLength;
+      if (end > image.buffer.length || !image.buffer.subarray(offset, end).equals(chunk)) throw failure;
+      offset = end;
+    }
+    if (offset !== image.buffer.length) throw failure;
+    return true;
+  } catch {
+    throw failure;
+  } finally {
+    if (!response.bodyUsed) await response.body?.cancel();
+  }
+}
 
 export async function uploadImageDataUrl(
   dataUrl: string,
@@ -46,15 +76,25 @@ export async function uploadImageDataUrl(
   const objectPath = options.deterministicKey
     ? `${scope}/${userId}/migration/${options.deterministicKey}.${parsed.extension}`
     : `${scope}/${userId}/${new Date().toISOString().slice(0, 10)}/${randomUUID()}.${parsed.extension}`;
-  const { error } = await client.storage.from(bucket).upload(objectPath, parsed.buffer, {
+  const storage = client.storage.from(bucket);
+  const { data } = storage.getPublicUrl(objectPath);
+  if (!data.publicUrl) throw new MediaStorageUnavailableError("媒体对象存储未返回公开 URL");
+  const result = { url: data.publicUrl, objectPath, bytes: parsed.buffer.byteLength, mimeType: parsed.mimeType };
+  if (options.deterministicKey && await verifyPublicImage(result.url, parsed, true)) return result;
+  const { error } = await storage.upload(objectPath, parsed.buffer, {
     contentType: parsed.mimeType,
     cacheControl: "31536000",
-    upsert: Boolean(options.overwrite),
+    upsert: false,
   });
-  if (error) throw new Error(`媒体上传失败: ${error.message}`);
-  const { data } = client.storage.from(bucket).getPublicUrl(objectPath);
-  if (!data.publicUrl) throw new Error("媒体对象存储未返回公开 URL");
-  return { url: data.publicUrl, objectPath, bytes: parsed.buffer.byteLength, mimeType: parsed.mimeType };
+  if (error) throw new Error("媒体上传失败");
+  try {
+    await verifyPublicImage(result.url, parsed);
+  } catch (error) {
+    // A migration key may be shared by previously committed rows. Only compensate fresh UUIDs.
+    if (!options.deterministicKey) await storage.remove([objectPath]).catch(() => undefined);
+    throw error;
+  }
+  return result;
 }
 
 const getPublicMediaRoot = () => path.resolve(process.env.MEDIA_LOCAL_ROOT || path.join(process.cwd(), "public"));
@@ -74,7 +114,14 @@ async function uploadToLocalMedia(
     throw new InvalidMediaError("媒体保存路径无效");
   }
   await mkdir(path.dirname(destination), { recursive: true });
-  await writeFile(destination, parsed.buffer, { flag: options.overwrite ? "w" : "wx" });
+  try {
+    await writeFile(destination, parsed.buffer, { flag: "wx" });
+  } catch (error) {
+    if (!options.deterministicKey || (error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    if (!(await readFile(destination)).equals(parsed.buffer)) {
+      throw new MediaStorageUnavailableError("现有媒体内容校验失败");
+    }
+  }
   return {
     url: `/media/${objectPath}`,
     objectPath,
@@ -188,7 +235,7 @@ export async function deleteStoredMediaReferences(references: StoredMediaReferen
   if (!client) throw new MediaStorageUnavailableError("媒体对象存储尚未配置");
   const objectPaths = [...new Set(remoteReferences.map((reference) => reference.objectPath))];
   const { error } = await client.storage.from(configuredBucket).remove(objectPaths);
-  if (error) throw new Error(`媒体删除失败: ${error.message}`);
+  if (error) throw new Error("媒体删除失败");
 }
 
 export function parseImageDataUrl(dataUrl: string) {

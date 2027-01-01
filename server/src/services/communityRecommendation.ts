@@ -166,7 +166,7 @@ function scorePost<T extends CommunityRecommendationPost>(
   if (followedAuthor) reason = "关注作者的新动态";
   else if (topicScore >= 8 && (profile.likedPosts?.length || 0) > 0) reason = "根据你的点赞偏好";
   else if (preferenceMatch) reason = "符合你的饮食偏好";
-  else if (goalMatch) reason = "贴合你的健康目标";
+  else if (goalMatch && profile.userId && profile.healthGoal && Object.hasOwn(GOAL_TOPICS, profile.healthGoal)) reason = "贴合你的健康目标";
   else if (ageDays < 3) reason = "新鲜发布";
 
   return {

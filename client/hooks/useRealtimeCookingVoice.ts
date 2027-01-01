@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AppState, Platform } from "react-native";
-import * as Network from "expo-network";
+import { isVoiceOffline, useVoiceNetwork } from "./useVoiceNetwork";
 import * as Crypto from "expo-crypto";
 import { Audio } from "expo-av";
 import { useAudioRecorder, type AudioDataEvent, type AudioAnalysis } from "@siteed/audio-studio";
@@ -10,7 +10,7 @@ import { useAuthFetch } from "@/contexts/AuthContext";
 import { ApiError, ApiTransportError, aiApi, realtimeVoiceApi, waitForAgentRun, type RealtimeVoiceSession } from "@/services/api";
 import { heartbeatWithVersionRecovery, RealtimeVoiceSessionUpdater } from "@/services/realtimeVoiceSessionUpdater";
 
-import { isVoiceOutputBlockingCapture } from "@/services/voiceCaptureGate";
+import { hasPendingVoiceOutput, isLikelyWebVoiceEcho, isVoiceOutputBlockingCapture } from "@/services/voiceCaptureGate";
 
 type Options = {
   focused?: boolean;
@@ -49,6 +49,18 @@ function recognitionConstructor() {
   if (Platform.OS !== "web" || typeof window === "undefined") return null;
   const scope = window as unknown as { SpeechRecognition?: new () => Recognition; webkitSpeechRecognition?: new () => Recognition };
   return scope.SpeechRecognition || scope.webkitSpeechRecognition || null;
+}
+
+const RELEASE_WARNING = "无法确认麦克风已关闭，请退出语音页面并检查系统麦克风使用情况";
+
+function stopRecognition(recognition: Recognition) {
+  try {
+    recognition.abort();
+  } catch {
+    // Some engines reject abort() while the microphone is still starting.
+    try { recognition.stop(); } catch { return false; }
+  }
+  return true;
 }
 
 function pcm16WavBase64(chunks: string[], sampleRate = 16_000) {
@@ -114,6 +126,7 @@ export function useRealtimeCookingVoice(options: Options) {
   const foregroundRef = useRef(AppState.currentState !== "background" && AppState.currentState !== "inactive");
   const nativeLeaseRef = useRef<AudioStudioLease | null>(null);
   const recognitionRef = useRef<Recognition | null>(null);
+  const restartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sessionRef = useRef<RealtimeVoiceSession | null>(null);
   const activeRef = useRef(false);
   const lifecycleRef = useRef(0);
@@ -121,6 +134,7 @@ export function useRealtimeCookingVoice(options: Options) {
   const stoppingRef = useRef(0);
   const responseGeneration = useRef(0);
   const interruptedRef = useRef(false);
+  const pendingTurnRef = useRef(false);
   const heartbeatRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const nativeChunksRef = useRef<string[]>([]);
   const nativePreRollRef = useRef<string[]>([]);
@@ -133,10 +147,11 @@ export function useRealtimeCookingVoice(options: Options) {
   const nativePartialSentLengthRef = useRef(0);
   const nativePartialInFlightRef = useRef<symbol | null>(null);
   const mutedRef = useRef(false);
-  const muteTransitionRef = useRef(false);
+  const muteTransitionRef = useRef<symbol | null>(null);
   const [session, setSession] = useState<RealtimeVoiceSession | null>(null);
   const [state, setState] = useState<"off" | "connecting" | "listening" | "processing" | "reconnecting" | "muted" | "fallback">("off");
   const stateRef = useRef(state);
+  const [canRecordOnce, setCanRecordOnce] = useState(false);
   const supported = Boolean(recognitionConstructor()) || Platform.OS === "android" || Platform.OS === "ios";
   const sessionUpdaterRef = useRef<RealtimeVoiceSessionUpdater<RealtimeVoiceSession> | null>(null);
   if (!sessionUpdaterRef.current) {
@@ -149,7 +164,40 @@ export function useRealtimeCookingVoice(options: Options) {
   useLayoutEffect(() => { optionsRef.current = options; }, [options]);
   useEffect(() => { stateRef.current = state; }, [state]);
 
-  const stop = useCallback(async () => {
+  // Keep only failed DELETEs, in memory and bound to this authenticated client.
+  // Connectivity may recover before the failed fetch rejects. Neither path opens input.
+  const remote = useMemo(() => {
+    const pending = new Set<string>();
+    let recovery = 0;
+    async function close(id: string, retryOnRecovery = true): Promise<void> {
+      const generation = recovery;
+      try { await realtimeVoiceApi.close(authFetch, id); }
+      catch (error) {
+        if (!(error instanceof ApiTransportError || (error instanceof ApiError && error.status >= 500))) return;
+        if (retryOnRecovery && generation !== recovery) return close(id, false);
+        pending.add(id);
+      }
+    }
+    function retryCloses() {
+      recovery += 1;
+      for (const id of pending) {
+        pending.delete(id);
+        void close(id);
+      }
+    }
+    return { close, retryCloses };
+  }, [authFetch]);
+
+  const retireRecognition = useCallback(() => {
+    if (restartTimerRef.current !== null) clearTimeout(restartTimerRef.current);
+    restartTimerRef.current = null;
+    const recognition = recognitionRef.current;
+    // Invalidate even synchronous callbacks from abort() before releasing the device.
+    recognitionRef.current = null;
+    return !recognition || stopRecognition(recognition);
+  }, []);
+
+  const stop = useCallback(async (notice?: string, offerPerTurn = false) => {
     if (stoppingRef.current || (!activeRef.current && !startingRef.current && !sessionRef.current)) return;
     stoppingRef.current += 1;
     const stopOwner = ownerRef.current;
@@ -161,14 +209,15 @@ export function useRealtimeCookingVoice(options: Options) {
       setState("off");
       activeRef.current = false;
       mutedRef.current = false;
+      muteTransitionRef.current = null;
       interruptedRef.current = false;
-      optionsRef.current.onStopOutput();
+      pendingTurnRef.current = false;
+      try { optionsRef.current.onStopOutput(); } catch { /* Always release input. */ }
       responseGeneration.current += 1;
       sessionUpdaterRef.current!.invalidate();
       if (heartbeatRef.current) clearInterval(heartbeatRef.current);
       heartbeatRef.current = null;
-      try { recognitionRef.current?.abort(); } catch {}
-      recognitionRef.current = null;
+      let released = retireRecognition();
       if (nativeSilenceTimerRef.current) clearTimeout(nativeSilenceTimerRef.current);
       nativeSilenceTimerRef.current = null;
       nativeSpeakingRef.current = false;
@@ -181,24 +230,31 @@ export function useRealtimeCookingVoice(options: Options) {
       nativeTranscribingRef.current = null;
       const nativeLease = nativeLeaseRef.current;
       nativeLeaseRef.current = null;
-      if (nativeLease) await nativeLease.stop().catch(() => {
-        if (!mountedRef.current || ownerRef.current !== stopOwner) return;
-        optionsRef.current.onError("无法确认麦克风已关闭，请退出语音页面并检查系统麦克风指示灯");
-      });
-      if (current) void realtimeVoiceApi.close(authFetch, current.id).catch(() => undefined);
+      if (nativeLease) {
+        try { await nativeLease.stop(); } catch { released = false; }
+      }
+      if (current) void remote.close(current.id);
+      // A permission or network notice must never mask a failed hardware release.
+      const message = released ? notice : RELEASE_WARNING;
+      if (message && mountedRef.current && ownerRef.current === stopOwner) {
+        if (released && offerPerTurn && foregroundRef.current) {
+          setCanRecordOnce(true);
+          setState("fallback");
+        }
+        optionsRef.current.onError(message);
+      }
     } finally { stoppingRef.current -= 1; }
-  }, [authFetch]);
+  }, [remote, retireRecognition]);
 
   const interruptConnection = useCallback((message = "网络连接中断，已停止持续监听，请联网后手动开启") => {
     if (!activeRef.current && !startingRef.current) return;
-    void stop(); // Local invalidation and recorder stop happen before any close request.
+    void stop(message); // Local invalidation and recorder stop precede every close request.
     setState("fallback");
-    optionsRef.current.onError(message);
   }, [stop]);
 
   const handleConnectionError = useCallback((error: unknown) => {
     if (error instanceof ApiTransportError) {
-      interruptConnection();
+      interruptConnection("语音服务连接失败，已停止持续监听，请检查网络后手动开启");
       return true;
     }
     if (error instanceof ApiError && [401, 403, 404, 410].includes(error.status)) {
@@ -235,12 +291,16 @@ export function useRealtimeCookingVoice(options: Options) {
       }
       await new Promise((resolve) => setTimeout(resolve, 350));
     }
-  }, [authFetch]);
+    if (activeRef.current && !mutedRef.current && responseGeneration.current === generation) {
+      await stop("等待回答超时，已停止监听。本轮未自动重试。", true);
+    }
+  }, [authFetch, stop]);
 
   const submitTurn = useCallback(async (transcript: string) => {
     const currentSession = sessionRef.current;
     if (!currentSession || !activeRef.current || mutedRef.current) return;
     setState("processing");
+    pendingTurnRef.current = true;
     const generation = responseGeneration.current + 1;
     responseGeneration.current = generation;
     try {
@@ -265,10 +325,16 @@ export function useRealtimeCookingVoice(options: Options) {
     } catch (error) {
       if (!activeRef.current || mutedRef.current || responseGeneration.current !== generation) return;
       if (handleConnectionError(error)) return;
+      if (error instanceof ApiError && error.status >= 500) {
+        await stop("连续语音服务暂不可用，已停止监听。本轮未自动重试。", true);
+        return;
+      }
       optionsRef.current.onError(error instanceof Error ? error.message : "实时语音处理失败");
       if (activeRef.current && !mutedRef.current) setState("listening");
+    } finally {
+      if (responseGeneration.current === generation) pendingTurnRef.current = false;
     }
-  }, [authFetch, handleConnectionError, pollAnswer]);
+  }, [authFetch, handleConnectionError, pollAnswer, stop]);
 
   // Communication audio focus is not proof of AEC or an isolated headset route.
   // Until a recorder exposes verified echo isolation, native input is half-duplex.
@@ -399,50 +465,167 @@ export function useRealtimeCookingVoice(options: Options) {
     }
   }, [flushNativeUtterance, nativeCaptureBlocked]);
 
-  const updateSession = useCallback((input: { muted?: boolean; reconnect?: boolean }) => (
-    sessionUpdaterRef.current!.enqueue((current) => heartbeatWithVersionRecovery(current, input, {
-      heartbeat: async (active, heartbeatInput) => (
-        await realtimeVoiceApi.heartbeat(authFetch, active.id, { version: active.version, ...heartbeatInput })
-      ).session,
-      refresh: async (sessionId) => (await realtimeVoiceApi.events(authFetch, sessionId, Number.MAX_SAFE_INTEGER)).session,
-      isVersionConflict: (error) => error instanceof ApiError && error.code === "REALTIME_VOICE_VERSION_CONFLICT",
-    }))
-  ), [authFetch]);
+  const updateSession = useCallback((input: { muted: boolean; reconnect: boolean }) => {
+    const lifecycle = lifecycleRef.current;
+    return sessionUpdaterRef.current!.enqueue(async (current) => {
+      const updated = await heartbeatWithVersionRecovery(current, input, {
+        heartbeat: async (active, heartbeatInput) => {
+          if (active.id !== current.id || lifecycle !== lifecycleRef.current) throw new Error("实时语音会话已变更");
+          return (await realtimeVoiceApi.heartbeat(authFetch, active.id, { version: active.version, ...heartbeatInput })).session;
+        },
+        refresh: async (sessionId) => (await realtimeVoiceApi.events(authFetch, sessionId, Number.MAX_SAFE_INTEGER)).session,
+        isVersionConflict: (error) => error instanceof ApiError && error.code === "REALTIME_VOICE_VERSION_CONFLICT",
+      });
+      if (lifecycle === lifecycleRef.current && (updated.id !== current.id || updated.status !== (input.muted ? "muted" : "active"))) {
+        interruptConnection("实时语音状态不一致，已停止持续监听，请重新开启");
+      }
+      return updated;
+    });
+  }, [authFetch, interruptConnection]);
+
+  const startWebRecognition = useCallback(function startRecognition(Constructor: new () => Recognition): void {
+    const recognition = new Constructor();
+    const owner = ownerRef.current;
+    let ended = false;
+    let finalizedThrough = -1;
+    let bargedIn = false;
+    const isCurrent = () => recognitionRef.current === recognition && activeRef.current && !mutedRef.current;
+    const isListening = () => !ended && isCurrent();
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.lang = "zh-CN";
+    recognition.onstart = () => {
+      // Permission may be granted after this specific capture was cancelled.
+      if (!isListening()) {
+        if (!stopRecognition(recognition) && mountedRef.current && ownerRef.current === owner) {
+          optionsRef.current.onError(RELEASE_WARNING);
+        }
+        return;
+      }
+      setState(pendingTurnRef.current ? "processing" : "listening");
+    };
+    const interrupt = () => {
+      if (bargedIn || (!pendingTurnRef.current && !hasPendingVoiceOutput())) return;
+      bargedIn = true;
+      if (pendingTurnRef.current) {
+        interruptedRef.current = true;
+        pendingTurnRef.current = false;
+        responseGeneration.current += 1;
+        setState("listening");
+      }
+      optionsRef.current.onBargeIn();
+    };
+    recognition.onspeechstart = () => {
+      // Speaker audio itself fires speechstart. During playback wait for the
+      // first distinguishable interim, even if the server reply is complete.
+      if (isListening() && !isVoiceOutputBlockingCapture()) interrupt();
+    };
+    recognition.onresult = (event: any) => {
+      if (!isListening()) return;
+      let interim = "";
+      // Web Speech results are cumulative. Retire final slots, not phrases:
+      // a user can still intentionally say the same command twice.
+      for (let index = Math.max(event.resultIndex, finalizedThrough + 1); index < event.results.length; index += 1) {
+        const result = event.results[index];
+        const text = String(result[0]?.transcript || "").trim();
+        if (result.isFinal) finalizedThrough = index;
+        if (!text || isLikelyWebVoiceEcho(text)) continue;
+        interrupt();
+        if (result.isFinal) {
+          bargedIn = false;
+          optionsRef.current.onTranscript(text, true);
+          void submitTurn(text);
+        } else interim += text;
+      }
+      if (interim) optionsRef.current.onTranscript(interim, false);
+    };
+    recognition.onerror = (event) => {
+      if (!isListening()) return;
+      if (["not-allowed", "service-not-allowed", "audio-capture"].includes(event?.error)) {
+        void stop("麦克风权限或设备不可用，已停止持续监听");
+      } else if (event?.error === "network") interruptConnection();
+      else if (event?.error === "aborted") {
+        void stop("语音识别已中断，如需继续请手动开启");
+      } else setState("reconnecting");
+    };
+    recognition.onend = () => {
+      if (!isListening() || restartTimerRef.current !== null) return;
+      ended = true;
+      setState("reconnecting");
+      restartTimerRef.current = setTimeout(() => {
+        restartTimerRef.current = null;
+        if (!isCurrent()) return;
+        if (typeof navigator !== "undefined" && navigator.onLine === false) return interruptConnection();
+        try { startRecognition(Constructor); } catch { void stop(); }
+      }, 300);
+    };
+    recognitionRef.current = recognition;
+    recognition.start();
+  }, [interruptConnection, stop, submitTurn]);
 
   const toggleMute = useCallback(async () => {
+    if (!mountedRef.current || ownerRef.current !== ownership) return false;
+    // While permission or startup is pending there is no recorder to pause yet.
+    if (startingRef.current) {
+      await stop();
+      return false;
+    }
     const nativeLease = nativeLeaseRef.current;
     const sessionId = sessionRef.current?.id;
     if (!sessionId || !activeRef.current || muteTransitionRef.current) return mutedRef.current;
-    muteTransitionRef.current = true;
-    const nextMuted = !mutedRef.current;
-    const stillActive = () => activeRef.current && sessionRef.current?.id === sessionId;
+    const transition = Symbol("mute");
+    muteTransitionRef.current = transition;
+    let locallyPaused = mutedRef.current;
+    const nextMuted = !locallyPaused;
+    const stillActive = () => muteTransitionRef.current === transition && activeRef.current && sessionRef.current?.id === sessionId;
+    const pauseInput = async () => {
+      // Android rejects a second pause. A failed heartbeat does not undo a successful pause.
+      if (locallyPaused) return;
+      if (Platform.OS === "web") {
+        if (!retireRecognition()) await stop(RELEASE_WARNING);
+      } else await nativeLease?.run(pauseNativeRecording);
+      locallyPaused = true;
+    };
     try {
       // Stop locally before waiting for any network request. Coalesce rapid taps.
       if (nextMuted) {
         mutedRef.current = true;
         responseGeneration.current += 1;
+        pendingTurnRef.current = false;
+        interruptedRef.current = false;
         setState("muted");
-        optionsRef.current.onStopOutput();
+        try { optionsRef.current.onStopOutput(); } catch { /* Always release input. */ }
         if (nativeSilenceTimerRef.current) clearTimeout(nativeSilenceTimerRef.current);
         nativeSilenceTimerRef.current = null;
         nativeSpeakingRef.current = false;
         nativeChunksRef.current = [];
         nativePreRollRef.current = [];
         nativeTurnIdRef.current = "";
-        if (Platform.OS === "web") recognitionRef.current?.abort();
-        else await nativeLease?.run(pauseNativeRecording);
+        nativeTranscribingRef.current = null;
+        nativePartialInFlightRef.current = null;
+        await pauseInput();
+        if (!stillActive()) return mutedRef.current;
       }
       const updated = await updateSession({ muted: nextMuted, reconnect: false });
       if (!updated || !stillActive()) return mutedRef.current;
       if (!nextMuted) {
-        if (Platform.OS === "web") recognitionRef.current?.start();
-        else await nativeLease?.run(resumeNativeRecording);
+        // Resume can throw after partially starting the hardware.
+        locallyPaused = false;
+        if (Platform.OS === "web") {
+          const Constructor = recognitionConstructor();
+          if (!Constructor) throw new Error("无法恢复持续监听，请重新开启");
+          mutedRef.current = false;
+          setState("connecting");
+          startWebRecognition(Constructor);
+        } else await nativeLease?.run(resumeNativeRecording);
         if (!stillActive()) {
           if (nativeLease) await nativeLease.stop().catch(() => undefined);
           return mutedRef.current;
         }
-        mutedRef.current = false;
-        setState("listening");
+        if (nativeLease) {
+          mutedRef.current = false;
+          setState("listening");
+        }
       }
       return nextMuted;
     } catch (error) {
@@ -450,22 +633,22 @@ export function useRealtimeCookingVoice(options: Options) {
         if (handleConnectionError(error)) return false;
         mutedRef.current = true;
         setState("muted");
-        // A failed resume can leave a partially started recorder behind.
-        try {
-          if (Platform.OS === "web") recognitionRef.current?.abort();
-          else await nativeLease?.run(pauseNativeRecording);
-        } catch { await stop(); }
-        if (stillActive()) void updateSession({ muted: true, reconnect: false }).catch(() => undefined);
-        optionsRef.current.onError(error instanceof Error ? error.message : "静音状态同步失败，请重试");
+        try { await pauseInput(); }
+        catch { await stop("静音失败，已结束持续语音，请重新开启"); }
+        if (stillActive()) {
+          void updateSession({ muted: true, reconnect: false }).catch(() => undefined);
+          optionsRef.current.onError(error instanceof Error ? error.message : "静音状态同步失败，请重试");
+        }
       }
       return mutedRef.current;
     } finally {
-      muteTransitionRef.current = false;
+      if (muteTransitionRef.current === transition) muteTransitionRef.current = null;
     }
-  }, [handleConnectionError, pauseNativeRecording, resumeNativeRecording, stop, updateSession]);
+  }, [handleConnectionError, ownership, pauseNativeRecording, resumeNativeRecording, retireRecognition, startWebRecognition, stop, updateSession]);
 
   const start = useCallback(async () => {
     if (!mountedRef.current || ownerRef.current !== ownership || optionsRef.current.focused === false || !foregroundRef.current || (Platform.OS === "web" && typeof document !== "undefined" && document.hidden) || startingRef.current || stoppingRef.current || muteTransitionRef.current || activeRef.current) return false;
+    setCanRecordOnce(false);
     const RecognitionConstructor = recognitionConstructor();
     const native = Platform.OS === "android" || Platform.OS === "ios";
     if ((!RecognitionConstructor && !native) || !Number.isInteger(optionsRef.current.recipeId) || optionsRef.current.recipeId <= 0) {
@@ -477,14 +660,13 @@ export function useRealtimeCookingVoice(options: Options) {
     const lifecycle = ++lifecycleRef.current;
     const isCurrent = () => lifecycleRef.current === lifecycle;
     try {
-      const network = Platform.OS === "web"
-        ? { isConnected: typeof navigator === "undefined" ? undefined : navigator.onLine }
-        : await Network.getNetworkStateAsync().catch(() => ({} as Network.NetworkState));
+      const offline = await isVoiceOffline();
       if (!isCurrent()) return false;
-      if (network.isConnected === false || ("isInternetReachable" in network && network.isInternetReachable === false)) {
+      if (offline) {
         interruptConnection();
         return false;
       }
+      remote.retryCloses();
       const created = await realtimeVoiceApi.create(authFetch, {
         recipeId: optionsRef.current.recipeId,
         platform: Platform.OS,
@@ -494,57 +676,15 @@ export function useRealtimeCookingVoice(options: Options) {
         recipeIngredients: optionsRef.current.recipeIngredients,
       });
       if (!isCurrent()) {
-        await realtimeVoiceApi.close(authFetch, created.session.id).catch(() => undefined);
+        void remote.close(created.session.id);
         return false;
       }
       sessionRef.current = created.session;
       setSession(created.session);
+      if (created.session.status !== "active") throw new Error("实时语音会话不可用，请重新开启");
       activeRef.current = true;
       if (RecognitionConstructor) {
-        const recognition = new RecognitionConstructor();
-        recognition.continuous = true;
-        recognition.interimResults = true;
-        recognition.lang = "zh-CN";
-        recognition.onstart = () => { if (isCurrent() && activeRef.current && !mutedRef.current) setState("listening"); };
-        recognition.onspeechstart = () => {
-          if (!isCurrent() || !activeRef.current || mutedRef.current) return;
-          if (stateRef.current === "processing") {
-            interruptedRef.current = true;
-            responseGeneration.current += 1;
-            optionsRef.current.onBargeIn();
-          }
-        };
-        recognition.onresult = (event: any) => {
-          if (!isCurrent() || !activeRef.current || mutedRef.current) return;
-          let interim = "";
-          for (let index = event.resultIndex; index < event.results.length; index += 1) {
-            const result = event.results[index];
-            const text = String(result[0]?.transcript || "").trim();
-            if (!text) continue;
-            optionsRef.current.onTranscript(text, Boolean(result.isFinal));
-            if (result.isFinal) void submitTurn(text);
-            else interim += text;
-          }
-          if (interim) optionsRef.current.onTranscript(interim, false);
-        };
-        recognition.onerror = (event) => {
-          if (!isCurrent() || !activeRef.current || mutedRef.current) return;
-          if (["not-allowed", "service-not-allowed", "audio-capture"].includes(event?.error)) {
-            void stop();
-            optionsRef.current.onError("麦克风权限或设备不可用，已停止持续监听");
-          } else if (event?.error === "network") interruptConnection();
-          else setState("reconnecting");
-        };
-        recognition.onend = () => {
-          if (!isCurrent() || !activeRef.current || mutedRef.current) return;
-          setState("reconnecting");
-          setTimeout(() => {
-            if (!activeRef.current || mutedRef.current || recognitionRef.current !== recognition) return;
-            try { recognition.start(); } catch { void stop(); }
-          }, 300);
-        };
-        recognitionRef.current = recognition;
-        recognition.start();
+        startWebRecognition(RecognitionConstructor);
       } else {
         const permission = await Audio.requestPermissionsAsync();
         if (!isCurrent()) return false;
@@ -561,8 +701,7 @@ export function useRealtimeCookingVoice(options: Options) {
           onAudioAnalysis: async event => { if (isCurrent()) await handleNativeAnalysis(event); },
           onRecordingInterrupted: () => {
             if (isCurrent() && activeRef.current) {
-              optionsRef.current.onError("录音被系统中断，已停止持续监听");
-              void stop();
+              void stop("录音被系统中断，已停止持续监听");
               setState("fallback");
             }
           },
@@ -573,8 +712,10 @@ export function useRealtimeCookingVoice(options: Options) {
         }
         setState("listening");
       }
+      if (!isCurrent()) return false;
       heartbeatRef.current = setInterval(() => {
-        if (!sessionRef.current) return;
+        // A transition writes its own heartbeat. Never queue the old mute flag behind it.
+        if (!isCurrent() || !sessionRef.current || muteTransitionRef.current) return;
         void updateSession({ muted: mutedRef.current, reconnect: false }).catch((error) => {
           if (!isCurrent() || !activeRef.current) return;
           if (!handleConnectionError(error)) {
@@ -585,28 +726,18 @@ export function useRealtimeCookingVoice(options: Options) {
       return true;
     } catch (error) {
       if (!isCurrent()) return false;
-      await stop();
+      await stop(error instanceof Error ? error.message : "实时通道不可用，请重新开启或使用文字输入",
+        error instanceof ApiError && (error.status === 404 || error.status >= 500));
       if (!mountedRef.current || ownerRef.current !== ownership || !foregroundRef.current) return false;
       setState("fallback");
-      optionsRef.current.onError(error instanceof Error ? error.message : "实时通道不可用，已切换按轮录音");
       return false;
     } finally {
       startingRef.current = false;
     }
-  }, [authFetch, handleConnectionError, handleNativeAnalysis, handleNativeAudio, interruptConnection, startNativeRecording, stopNativeRecording, stop, submitTurn, updateSession, ownership]);
+  }, [authFetch, handleConnectionError, handleNativeAnalysis, handleNativeAudio, interruptConnection, startNativeRecording, stopNativeRecording, stop, startWebRecognition, updateSession, ownership, remote]);
 
-  useEffect(() => {
-    if (Platform.OS === "web") {
-      const onOffline = () => interruptConnection();
-      window.addEventListener("offline", onOffline);
-      return () => window.removeEventListener("offline", onOffline);
-    }
-    const subscription = Network.addNetworkStateListener((network) => {
-      // Unknown reachability is not evidence of disconnection.
-      if (network.isConnected === false || network.isInternetReachable === false) interruptConnection();
-    });
-    return () => subscription.remove();
-  }, [interruptConnection]);
+  const onOffline = useCallback(() => interruptConnection(), [interruptConnection]);
+  useVoiceNetwork(onOffline, remote.retryCloses);
 
   useLayoutEffect(() => {
     ownerRef.current = ownership;
@@ -635,5 +766,6 @@ export function useRealtimeCookingVoice(options: Options) {
     };
   }, [stop]);
 
-  return { supported, session, state, active: !["off", "fallback"].includes(state), muted: state === "muted", start, stop, toggleMute };
+  return { supported, session, state, canRecordOnce: state === "fallback" && canRecordOnce,
+    active: !["off", "fallback"].includes(state), muted: state === "muted", start, stop, toggleMute };
 }

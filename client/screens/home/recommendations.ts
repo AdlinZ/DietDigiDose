@@ -16,3 +16,11 @@ export function formatRecommendationMetric(card: Record<string, unknown>) {
   if (NON_FOOD_RECOMMENDATION_PATTERN.test(searchableText) && (calories == null || calories <= 1)) return "查看建议";
   return calories != null && Number.isFinite(calories) && calories >= 0 ? `${calories} kcal` : "营养待补全";
 }
+
+export function formatRecommendationTime(cook?: number | null, estimate?: number, complete = false) {
+  const minutes = estimate || cook;
+  if (!minutes || minutes <= 0) return null;
+  if (complete && estimate) return `全程约 ${minutes} 分钟`;
+  if (!cook) return `备料约 ${minutes} 分钟`;
+  return minutes > cook ? `含备料约 ${minutes} 分钟` : `烹饪约 ${minutes} 分钟`;
+}

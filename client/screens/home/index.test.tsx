@@ -2,10 +2,12 @@ import React from "react";
 import renderer, { act } from "react-test-renderer";
 import { ScrollView, Text, TouchableOpacity } from "react-native";
 import HomeScreen from "./index";
+import { useHomeData } from "./useHomeData";
 
 const mockNavigate = jest.fn();
 const mockPush = jest.fn();
 let mockAuthenticated = true;
+let mockLoading = false;
 const mockAuthFetch = jest.fn();
 const mockRefresh = jest.fn();
 let mockRecords: unknown[] = [];
@@ -17,10 +19,10 @@ let mockPreparedMeals: unknown[] = [];
 let mockFailures: string[] = [];
 const mockRecipes = [{ id: 1, title: "未知营养菜谱", calories: null, protein: null, carbs: null, fat: null,
   nutrition_basis: "unknown", tags: [], ingredients: [], category: "其他" }];
-jest.mock("./useHomeData", () => ({ useHomeData: () => ({
+jest.mock("./useHomeData", () => ({ useHomeData: jest.fn(() => ({
   todayRecords: mockRecords, recipes: mockRecipes, inventoryItems: mockInventory,
-  expiringItems: mockExpiring, failures: mockFailures, recommendations: mockRecommendations, queue: mockQueue, preparedMeals: mockPreparedMeals, healthLogs: [], loading: false, error: null, refresh: mockRefresh,
-}) }));
+  expiringItems: mockExpiring, failures: mockFailures, recommendations: mockRecommendations, queue: mockQueue, preparedMeals: mockPreparedMeals, healthLogs: [], loading: mockLoading, error: null, refresh: mockRefresh,
+})) }));
 jest.mock("@/contexts/AuthContext", () => ({
   useAuth: () => ({ user: mockAuthenticated ? { id: 1 } : null, isAuthenticated: mockAuthenticated }), useAuthFetch: () => mockAuthFetch,
 }));
@@ -42,6 +44,22 @@ jest.mock("@/components/OnboardingProgressCard", () => ({ OnboardingProgressCard
 jest.mock("@/services/api", () => ({
   recommendationsApi: { event: async () => ({}) },
 }));
+
+test("focused kitchen requests the new local day without a resume event", async () => {
+  jest.useFakeTimers().setSystemTime(new Date(2026, 11, 31, 23, 59, 59));
+  let tree!: renderer.ReactTestRenderer;
+  try {
+    await act(async () => { tree = renderer.create(<HomeScreen />); });
+    expect(useHomeData).toHaveBeenLastCalledWith(mockAuthFetch, true, "2026-12-31");
+    mockRefresh.mockClear();
+    await act(async () => { jest.advanceTimersByTime(1000); });
+    expect(useHomeData).toHaveBeenLastCalledWith(mockAuthFetch, true, "2027-01-01");
+    expect(mockRefresh).toHaveBeenCalledTimes(1);
+  } finally {
+    if (tree) act(() => tree.unmount());
+    jest.useRealTimers();
+  }
+});
 
 test("the kitchen summary opens the canonical food journal", async () => {
   let tree!: renderer.ReactTestRenderer;
@@ -346,5 +364,25 @@ test("home counts only available batches after cooking uses up the last ingredie
   } finally {
     if (tree) act(() => tree.unmount());
     mockInventory.length = 0;
+  }
+});
+
+test("returning with cached recipes never starts a native pull gesture", async () => {
+  let tree!: renderer.ReactTestRenderer;
+  let finish!: () => void;
+  mockLoading = true;
+  try {
+    await act(async () => { tree = renderer.create(<HomeScreen />); });
+    const control = () => tree.root.findAllByType(ScrollView).find(node => node.props.refreshControl)!.props.refreshControl.props;
+    expect(control().refreshing).toBe(false);
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    mockRefresh.mockReturnValueOnce(pending);
+    await act(async () => { control().onRefresh(); });
+    expect(control().refreshing).toBe(true);
+    await act(async () => { finish(); await pending; });
+    expect(control().refreshing).toBe(false);
+  } finally {
+    mockLoading = false;
+    if (tree) act(() => tree.unmount());
   }
 });

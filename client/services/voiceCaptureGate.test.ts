@@ -1,4 +1,4 @@
-import { beginVoiceOutput, isVoiceOutputBlockingCapture, nativeVoiceCaptureMode } from "./voiceCaptureGate";
+import { beginVoiceOutput, isLikelyWebVoiceEcho, isVoiceOutputBlockingCapture, nativeVoiceCaptureMode, noteWebVoicePlayback } from "./voiceCaptureGate";
 
 describe("native echo safety", () => {
   beforeEach(() => { jest.useFakeTimers(); });
@@ -17,6 +17,26 @@ describe("native echo safety", () => {
     jest.advanceTimersByTime(301);
     expect(isVoiceOutputBlockingCapture()).toBe(false);
   });
+  it("matches dispatched Web chunks across punctuation, then allows repeats after the tail", () => {
+    const first = beginVoiceOutput(true);
+    const second = beginVoiceOutput();
+    noteWebVoicePlayback("下一");
+    expect(isLikelyWebVoiceEcho("下一步")).toBe(false);
+    first();
+    noteWebVoicePlayback("步，保持中火。");
+    expect(isLikelyWebVoiceEcho("下一步！")).toBe(true);
+    expect(isLikelyWebVoiceEcho("保持 中火")).toBe(true);
+    expect(isLikelyWebVoiceEcho("上一步")).toBe(false);
+    second();
+    jest.advanceTimersByTime(299);
+    expect(isLikelyWebVoiceEcho("下一步")).toBe(true);
+    jest.advanceTimersByTime(2);
+    expect(isLikelyWebVoiceEcho("下一步")).toBe(false);
+    const next = beginVoiceOutput();
+    expect(isLikelyWebVoiceEcho("下一步")).toBe(false);
+    next();
+  });
+
   it("ignores old completion after replacement or stop", () => {
     const old = beginVoiceOutput(true);
     const current = beginVoiceOutput(true);

@@ -77,6 +77,7 @@ jest.mock("expo-av", () => ({
           setOnPlaybackStatusUpdate: jest.fn((callback: null | ((status: unknown) => void)) => {
             callback?.({ isLoaded: true, didJustFinish: true });
           }),
+          playAsync: jest.fn(async () => undefined),
           stopAsync: jest.fn(async () => undefined),
           unloadAsync: jest.fn(async () => undefined),
         };
@@ -302,7 +303,7 @@ describe("voice audio cache account lifecycle", () => {
     mockRun.mockResolvedValueOnce({ audio: { data: new Float32Array(24_000) } });
     expect(await speakWithVoiceFallback(jest.fn(), "旧缓存", { userId: 101 })).toBe("local");
     expect(mockRun).toHaveBeenCalledTimes(1);
-    expect(Audio.Sound.createAsync).toHaveBeenCalledWith({ uri: expect.stringMatching(/\.wav$/) }, { shouldPlay: true });
+    expect(Audio.Sound.createAsync).toHaveBeenCalledWith({ uri: expect.stringMatching(/\.wav$/) }, { shouldPlay: false });
     expect(mockSynthesize).not.toHaveBeenCalled();
   });
 
@@ -339,6 +340,54 @@ describe("voice audio cache account lifecycle", () => {
     expect(mockSynthesize).toHaveBeenCalledTimes(2);
     expect(jest.mocked(Audio.Sound.createAsync).mock.calls[0][0])
       .not.toEqual(jest.mocked(Audio.Sound.createAsync).mock.calls[1][0]);
+  });
+
+  it("does not auto-play an audio asset whose load finishes after a barge-in", async () => {
+    const loading = deferred<void>();
+    const play = jest.fn(async () => undefined);
+    const unload = jest.fn(async () => undefined);
+    mockSynthesize.mockResolvedValueOnce({ audioBase64: "AQID", mimeType: "audio/mpeg" });
+    jest.mocked(Audio.Sound.createAsync).mockImplementationOnce(async (_source, initial) => {
+      await loading.promise;
+      // Expo applies the initial status before createAsync resolves.
+      if (initial?.shouldPlay) await play();
+      return { sound: { playAsync: play, unloadAsync: unload } } as never;
+    });
+    const stale = enqueueVoiceOutput(jest.fn(), "旧回答", { streamId: "late-load", userId: 101 });
+    await waitForCall(jest.mocked(Audio.Sound.createAsync));
+    await stopVoiceOutput();
+    loading.resolve();
+    await stale;
+    expect(unload).toHaveBeenCalledTimes(1);
+    expect(play).not.toHaveBeenCalled();
+    expect(Speech.speak).not.toHaveBeenCalled();
+  });
+
+  it.each(["asset", "system"])("settles interrupted %s speech even if the player emits no end event", async mode => {
+    const sound = { playAsync: jest.fn(async () => undefined), stopAsync: jest.fn(async () => undefined),
+      unloadAsync: jest.fn(async () => undefined), setOnPlaybackStatusUpdate: jest.fn() };
+    if (mode === "asset") {
+      mockSynthesize.mockResolvedValueOnce({ audioBase64: "AQID", mimeType: "audio/mpeg" });
+      jest.mocked(Audio.Sound.createAsync).mockResolvedValueOnce({ sound } as never);
+    } else {
+      mockStorage.set(voicePreferenceStorageKey(101), JSON.stringify({ preference: "system-only", version: 1 }));
+      jest.mocked(Speech.speak).mockImplementationOnce(() => undefined);
+    }
+    const settled = jest.fn();
+    const speech = enqueueVoiceOutput(jest.fn(), "被插话的段落", { streamId: "playing", userId: 101 }).then(settled);
+    const queued = enqueueVoiceOutput(jest.fn(), "不应播放", { streamId: "playing", userId: 101 });
+    await waitForCall(mode === "asset" ? sound.setOnPlaybackStatusUpdate : jest.mocked(Speech.speak));
+    expect(settled).not.toHaveBeenCalled();
+    await stopVoiceOutput();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(settled).toHaveBeenCalledTimes(1);
+    await speech;
+    await expect(queued).resolves.toBeNull();
+    if (mode === "asset") {
+      expect(sound.playAsync).toHaveBeenCalledTimes(1);
+      expect(sound.stopAsync).toHaveBeenCalledTimes(1);
+      expect(sound.unloadAsync).toHaveBeenCalledTimes(1);
+    } else expect(Speech.speak).toHaveBeenCalledTimes(1);
   });
 
   it("does not write, play or system-fallback a server result after playback cancellation", async () => {

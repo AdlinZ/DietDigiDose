@@ -15,6 +15,26 @@ import { cookingPlanDraftSchema, kitchenPreferencesSchema, type KitchenPreferenc
 import * as Crypto from "expo-crypto";
 import { mealPlansApi } from "@/services/api/mealPlans";
 
+import { QuantityDecimal } from "@dietdigidose/contracts/quantity-decimal";
+import { structuredUnitLabel } from "@/utils/structuredQuantity";
+
+// Keep the per-dish deductions intact for saving and replacement.
+function budgetLabels(parts: CookingPlanDraft["ingredientBudget"]) {
+  const totals = new Map<string, { name: string; unit: string; unknown: boolean; missing: QuantityDecimal }>();
+  for (const part of parts) {
+    const name = part.food_name.trim();
+    const key = JSON.stringify([name, part.unit]);
+    const total = totals.get(key) ?? { name, unit: structuredUnitLabel(part.unit), unknown: false, missing: QuantityDecimal.from(0) };
+    total.unknown ||= part.quantity_status === "unknown";
+    total.missing = total.missing.add(QuantityDecimal.from(part.missing_value));
+    totals.set(key, total);
+  }
+  return Array.from(totals.values(), ({ name, unit, unknown, missing }) => {
+    const status = unknown ? "数量或换算依据未知" : missing.compare(QuantityDecimal.from(0)) > 0 ? `缺 ${missing.toString()} ${unit}` : "已知库存足量";
+    return `${name}：${status}`;
+  });
+}
+
 export default function CookingPlanScreen() {
   const { user } = useAuth();
   // Route parameters can outlive the signed-in account, including its safety review.
@@ -242,7 +262,7 @@ function CookingPlanForm({ useInitialConditions }: { useInitialConditions: boole
           </View>)}
           {result.unresolved.filter(item => item.targetMealId === meal.id).map(item => <Text key={item.targetMealId} className="text-danger">{item.reason}</Text>)}
         </View>)}
-        <View className="rounded-2xl bg-surface p-4 gap-2"><Text className="font-black text-ink">整套原料预算</Text>{result.ingredientBudget.map((item, index) => <Text key={index} className="text-copy-muted">{item.food_name}：{item.quantity_status === "unknown" ? "数量或换算依据未知" : item.fully_covered ? "已知库存足量" : `缺 ${item.missing_value} ${item.unit}`}</Text>)}</View>
+        <View className="rounded-2xl bg-surface p-4 gap-2"><Text className="font-black text-ink">整套原料预算</Text>{budgetLabels(result.ingredientBudget).map((label, index) => <Text key={index} className="text-copy-muted">{label}</Text>)}</View>
         {result.weeklyShopping ? <View className="rounded-2xl bg-surface p-4 gap-2"><Text className="font-black text-ink">七日合并采购缺口（含原有安排）</Text>{result.weeklyShopping.map(item => <View key={`${item.foodName}:${item.unit}`}><Text className="text-copy-muted">{item.foodName}：需要 {item.required} {item.unit}，库存覆盖 {item.covered}，{item.uncertain ? "缺口待核对" : `还缺 ${item.missing}`}</Text>{item.sources.map((source,index) => <Text key={`${source.mealId}:${index}`} className="text-copy-muted text-xs">{result.meals.find(meal => meal.id === source.mealId)?.date ?? "原有安排"}：{source.required} {item.unit}</Text>)}</View>)}</View> : null}
         <Text className="text-copy-muted text-xs">此页只计算方案。实际制作时请按最新库存核对扣减；实际吃下后再记录饮食。</Text>
       </> : null}

@@ -340,6 +340,20 @@ describe("CookingPlanScreen", () => {
     expect(mockSaveDraft).not.toHaveBeenCalled();
   });
 
+  test("shows a shared ingredient shortage once without certifying partial stock", async () => {
+    const egg = sampleDraft.ingredientBudget[0];
+    mockCookingPlan.mockResolvedValueOnce({ ...sampleDraft, ingredientBudget: [
+      egg, { ...egg, fully_covered: false, covered_value: 1, missing_value: 1, quantity_status: "insufficient" },
+      { ...egg, food_name: "米", fully_covered: false, quantity_status: "unknown" },
+    ] });
+    await act(async () => { tree = renderer.create(<CookingPlanScreen />); });
+    await press("按当前库存重新计算");
+    const text = extractText(tree!.root);
+    expect(text).not.toContain("鸡蛋：已知库存足量");
+    expect(text).toContain("鸡蛋：缺 1");
+    expect(text).toContain("米：数量或换算依据未知");
+  });
+
   test("handles calculation error gracefully", async () => {
     mockCookingPlan.mockRejectedValueOnce(new Error("当前无可用食材"));
 

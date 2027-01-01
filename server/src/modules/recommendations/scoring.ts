@@ -127,7 +127,7 @@ function hardConflict(recipe: Row, ingredients: Array<{ name: string }>, dataset
 }
 
 export function scoreRecipeRecommendations(dataset: RecommendationDataset,
-  input: Omit<RecommendationInput, "cursor" | "pageSize">, timeBudget: number | null, today: string) {
+  input: Omit<RecommendationInput, "cursor" | "pageSize">, timeBudget: number | null, today: string, batchServings?: number) {
   dataset = { ...dataset, inventory: unexpiredInventory(dataset.inventory, today) };
   const eatenToday = new Set(input.surface === "home" && !input.search ? dataset.eatenTodayIds ?? [] : []);
   const favorites = new Set(dataset.favoriteIds); const recent = new Set(dataset.recentIds); const skipped = new Set(dataset.skippedIds.filter(id => !favorites.has(id) || dataset.explicitDislikedIds?.includes(id)));
@@ -147,7 +147,7 @@ export function scoreRecipeRecommendations(dataset: RecommendationDataset,
     const ingredients = ingredientList(recipe);
     if (hardConflict(recipe, ingredients, dataset, ownedTools, timeBudget)) return [];
     const nameMatched = ingredients.filter((ingredient) => dataset.inventory.some((item) => nameMatches(ingredient.name, String(item.food_name))));
-    const servings = Number(dataset.profile.kitchen.servings) || Number(recipe.serving_size) || 1;
+    const servings = batchServings ?? (Number(dataset.profile.kitchen.servings) || Number(recipe.serving_size) || 1);
     const summary = recipeSummary(recipe, dataset.requirements.get(Number(recipe.id)) || []);
     if (evaluateHandling(summary.execution_profile?.handling, { targetMealId: "candidate", recipeId: Number(recipe.id),
       productionDate: today, targetDate: today, preferences: dataset.profile.kitchen }).status === "conflict") return [];

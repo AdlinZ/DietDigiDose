@@ -27,6 +27,13 @@ const executionProfiles = (rows: Row[]) => new Map(rows.flatMap(row => {
   const review = reviewedExecution(row); return review ? [[Number(row.id), review] as const] : [];
 }));
 
+// Keep candidates that fit at least one outstanding batch. The draft scheduler
+// checks the actual portions of every dish together, including shared equipment.
+function smallestCookingBatch(meals: Array<{ cookServings: number }>) {
+  const batches = meals.map(meal => meal.cookServings).filter(value => value > 0);
+  return batches.length ? Math.min(...batches) : undefined;
+}
+
 export class RecommendationsService {
   private readonly repository: RecommendationsRepository;
   private readonly kitchenware: Pick<KitchenwareService, "requirements" | "evaluateRequirements">;
@@ -103,7 +110,8 @@ export class RecommendationsService {
 
   async cookingPlan(userId: number, input: MealPlanRequirementsInput) {
     const requirements = await this.planRequirements(userId, input);
-    const candidates = await this.compute(userId, { surface: "meal_plan" }, { ...input.preferences, ...(input.reheatingDeviceIds?.length ? { reheating_available: true } : {}) });
+    const candidates = await this.compute(userId, { surface: "meal_plan" }, { ...input.preferences, ...(input.reheatingDeviceIds?.length ? { reheating_available: true } : {}) },
+      currentDateKey(), smallestCookingBatch(requirements.meals));
     const hasPrepared = requirements.meals.some(meal => meal.allocations.length);
     const [stock, devices, prepared, rows] = await Promise.all([this.repository.inventory(userId), this.repository.kitchenware(userId),
       hasPrepared ? this.repository.preparedMeals(userId) : Promise.resolve([]), hasPrepared ? this.repository.recipes({ timeBudget: null }) : Promise.resolve([])]);
@@ -113,7 +121,8 @@ export class RecommendationsService {
 
   async replaceCookingItem(userId: number, input: ReplaceCookingPlanItemInput) {
     const request = replaceCookingPlanItemSchema.parse(input);
-    const candidates = await this.compute(userId, { surface: "meal_plan" }, request.draft.effectivePreferences);
+    const candidates = await this.compute(userId, { surface: "meal_plan" }, request.draft.effectivePreferences,
+      currentDateKey(), request.draft.planningMode === "weekly" ? undefined : smallestCookingBatch(request.draft.meals));
     const dates = request.draft.meals.map(meal => meal.date).sort();
     const [stock, devices, prepared, recipes, state] = await Promise.all([
       this.repository.inventory(userId), this.repository.kitchenware(userId), this.repository.preparedMeals(userId),
@@ -127,7 +136,7 @@ export class RecommendationsService {
 
   versions() { return { scoringVersion: RECIPE_SCORING_VERSION, candidateVersion: RECIPE_CANDIDATE_VERSION }; }
 
-  async compute(userId: number, input: Omit<RecommendationInput, "cursor" | "pageSize">, override: KitchenPreferences = {}, date = currentDateKey()) {
+  async compute(userId: number, input: Omit<RecommendationInput, "cursor" | "pageSize">, override: KitchenPreferences = {}, date = currentDateKey(), batchServings?: number) {
     const profile = formatRecommendationProfile(await this.repository.profile(userId));
     profile.kitchen = resolveKitchenPreferences(profile.kitchen, override);
     const timeBudget = input.maxCookTime ?? resolveKitchenPreferences(profile.kitchen).meal_time_minutes;
@@ -146,7 +155,7 @@ export class RecommendationsService {
       requirements: new Map(requirementEntries) as RecommendationDataset["requirements"],
       compatibility: new Map(compatibilityEntries) as RecommendationDataset["compatibility"],
     };
-    return scoreRecipeRecommendations(dataset, input, timeBudget, date);
+    return scoreRecipeRecommendations(dataset, input, timeBudget, date, batchServings);
   }
 
   async page(userId: number, input: RecommendationInput) {

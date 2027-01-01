@@ -373,6 +373,36 @@ test("intervention snapshots use local-day stock and preserve engine hard-constr
   assert.equal((await blocked.compute(7,{ surface: "inventory" },{},snapshot.dates[0])).results.length,0);
 });
 
+test("prepared portions reduce the candidate batch before checking the whole session budget", async () => {
+  const { executionFixture } = await import("./helpers/recipeExecution.js");
+  const { executionRecipeKey } = await import("../src/modules/recipes/execution.js");
+  const recipes = [1, 2].map(id => {
+    const row = { id, title: "蛋羹" + id, status: "approved", serving_size: 2, prep_time: 5, cook_time: 10,
+      ingredients_json: [{ name: "鸡蛋", amount: "2个" }], steps_json: ["准备", "烹饪", "收尾"] };
+    return { ...row, execution_json: { recipeKey: executionRecipeKey(row), reviewedBy: 1, reviewedAt: "2026-10-01T00:00:00Z", profile: executionFixture } };
+  });
+  const batch = { id: "52a6a5f0-4fa8-45a2-812f-8dbb1461d194", version: 1, food_name: "余餐", remaining_servings: 1,
+    produced_servings: 1, produced_at: "2030-09-09T00:00:00Z", nutrition_per_serving_json: {} };
+  const service = new RecommendationsService(repository({
+    recipes: async () => recipes, preparedMeals: async () => [batch],
+    inventory: async () => [{ id: 1, food_name: "鸡蛋", quantity_value: 3, quantity_unit: "piece", expiration_date: "2099-01-01", version: 1 }],
+    kitchenware: async () => [{ id: 7, catalog_id: 1, name: "测试锅", attributes_json: { capacityMl: 1000 } }],
+  }), kitchenware);
+  const date = "2030-09-09";
+  const input = { excludedPreparedMealIds: [], preferences: { servings: 3, meal_time_minutes: 30 },
+    meals: [{ id: "lunch", date, mealType: "lunch" as const, servings: 3 }] };
+  const single = await service.cookingPlan(7, input);
+  assert.equal(single.cooking[0]?.servings, 2);
+  assert.equal(single.effectivePreferences.servings, 3);
+  assert.equal(single.time.exceedsBudget, false);
+  const draft = await service.cookingPlan(7, { ...input, meals: [...input.meals, { id: "dinner", date, mealType: "dinner", servings: 2 }] });
+  assert.equal(draft.cooking.length, 2);
+  const changed = await service.replaceCookingItem(7, { draft, targetMealId: "dinner", recipeId: draft.cooking[0].recipeId === 1 ? 2 : 1 });
+  assert.equal(changed.draft.time.exceedsBudget, true);
+  assert.equal(changed.draft.ingredientBudget.reduce((total, part) => total + part.missing_value, 0), 1);
+  assert.equal(batch.remaining_servings, 1);
+});
+
 test("single-session recommendations use only unallocated portions across all active plans", async () => {
   const batch = { id: "52a6a5f0-4fa8-45a2-812f-8dbb1461d194", version: 1, food_name: "昨天的饭", remaining_servings: 2,
     produced_servings: 2, produced_at: "2030-09-08T12:00:00Z", nutrition_per_serving_json: {} };

@@ -507,6 +507,21 @@ async function main() {
     await activeServer.stop();
     activeServer = null;
 
+    const cliStartedAt = Date.now();
+    const cli = spawnSync(process.execPath, [path.join(serverRoot, "dist", "database-backup.js"), "inspect", backupPath], {
+      cwd: serverRoot,
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 30_000,
+    });
+    if (cli.error) throw cli.error;
+    if (cli.status !== 0 || !cli.stdout.trim()) throw new Error("bundled backup CLI did not return an inspection result");
+    const inspected = JSON.parse(cli.stdout);
+    if (inspected.operation !== "inspect" || inspected.integrityCheck !== "ok" || inspected.sha256 !== backup.sha256) {
+      throw new Error("bundled backup CLI did not verify the backup");
+    }
+    checks.push({ name: "backup.cli-inspect", durationMs: Date.now() - cliStartedAt, details: { checksumMatched: true } });
+
     const independentRestoreStartedAt = new Date();
     const independentRestore = await restoreDatabaseBackup(independentRecoveryPath, backupPath);
     if (independentRestore.safetyPath !== null) throw new Error("independent restore unexpectedly replaced an existing database");

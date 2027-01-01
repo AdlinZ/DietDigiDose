@@ -191,7 +191,11 @@ async function main() {
   throw new Error("Usage: pnpm db:backup [destination.db] | pnpm db:restore <backup.db> --force | pnpm db:inspect [database.db]");
 }
 
-const isEntryPoint = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]!).href;
+// esbuild can move this module into a shared chunk next to both CLI entry points.
+const entryUrl = process.argv[1] ? pathToFileURL(process.argv[1]).href : "";
+const isEntryPoint = ["./database-backup.ts", "./database-backup.js"].some(
+  (file) => new URL(file, import.meta.url).href === entryUrl,
+);
 if (isEntryPoint) {
   main().catch((error) => {
     console.error(JSON.stringify({ success: false, error: error instanceof Error ? error.message : String(error) }));

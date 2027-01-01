@@ -94,6 +94,7 @@ module.exports = ({ config }) => ({
   },
   plugins: [
     './plugins/withIosSceneLifecycle',
+    './plugins/withIosPodBundles',
     ['./plugins/withAndroidArtifactSecurity', { allowInsecureHttp }],
     ['./plugins/withApkUpdates', {
       channel: channelForProfile(easBuildProfile),

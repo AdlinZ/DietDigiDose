@@ -185,3 +185,15 @@ index e45b20a2c718fffac50812c06cadc44b0619537f..eb871c52380986c4e233dff4fd87a7a0
                      Log.e("RecordingActionReceiver", "$action failed: $message", cause)
                      isProcessingAction.set(false)
                  }
+diff --git a/ios/AudioStudio.podspec b/ios/AudioStudio.podspec
+--- a/ios/AudioStudio.podspec
++++ b/ios/AudioStudio.podspec
+@@ -10,7 +10,7 @@ Pod::Spec.new do |s|
+   s.license        = package['license']
+   s.author         = package['author']
+   s.homepage       = package['homepage']
+-  s.platforms      = { :ios => '16.4', :tvos => '16.4' }
++  s.platforms      = { :ios => '15.1', :tvos => '16.4' }
+   s.swift_version  = '5.4'
+   s.source         = { git: 'https://github.com/deeeed/audiolab' }
+   s.static_framework = true

@@ -1,6 +1,12 @@
 import { z } from "zod";
 
 export const APP_UPDATE_MANIFEST_MAX_BYTES = 1024 * 1024;
+// Allow 3 Mbit/s plus a minute for setup. The publisher separately limits idle time.
+export function apkVerificationTimeoutMs(sizeBytes: number): number {
+  const transferMs = Math.ceil(sizeBytes / 375_000) * 1_000;
+  return Math.min(25 * 60_000, Math.max(120_000, transferMs + 60_000));
+}
+
 export const appUpdateChannelSchema = z.enum(["preview", "candidate", "production"]);
 export const appUpdateApplicationIdSchema = z.string().max(200).regex(/^[A-Za-z]\w*(?:\.[A-Za-z]\w*)+$/);
 export const appUpdateHttpsUrlSchema = z.string().max(2048).url().refine((value) => {
@@ -40,6 +46,8 @@ export const appUpdateManifestSchema = z.object({
 });
 
 export const appUpdateQuerySchema = z.object({
+  // React Native's whatwg-fetch appends _=<epoch ms> for GET with cache: "no-store".
+  _: z.string().regex(/^\d{13}$/).optional(),
   platform: z.literal("android"),
   applicationId: appUpdateApplicationIdSchema,
   channel: appUpdateChannelSchema,

@@ -1,3 +1,4 @@
+import { verifyHostedApk } from "../../services/verifyHostedApk.js";
 import { Router } from "express";
 import { z } from "zod";
 import {
@@ -25,7 +26,7 @@ const revokeBodySchema = z.object({
 export function createAdminAppUpdatesRouter(options = {
   manifestPath: process.env.APP_UPDATE_MANIFEST_PATH,
   allowedOrigins: process.env.APP_UPDATE_ALLOWED_ORIGINS,
-}) {
+}, requestApk: typeof fetch = fetch) {
   const router = Router();
 
   router.get("/app-updates", async (_req, res, next) => {
@@ -61,15 +62,37 @@ export function createAdminAppUpdatesRouter(options = {
         if (!manifestPath || allowedOrigins.length === 0) {
           return sendError(res, 400, "服务端尚未配置 APP_UPDATE_MANIFEST_PATH 或 APP_UPDATE_ALLOWED_ORIGINS", "APP_UPDATE_CONFIG_MISSING");
         }
-        const release = req.body;
+        const release: z.infer<typeof appUpdateReleaseSchema> = req.body;
         const urlOrigin = new URL(release.url).origin.toLowerCase();
         if (!allowedOrigins.some((allowed) => allowed.toLowerCase() === urlOrigin)) {
           return sendError(res, 400, `APK 下载域名 ${urlOrigin} 不在受信任的下载源白名单中`, "UNTRUSTED_APK_ORIGIN");
         }
 
+        // Keep network I/O outside the write lock so withdrawal stays available.
+        const before = await readAppUpdateManifest(manifestPath);
+        if (before.error) return sendError(res, 500, "更新清单读取失败", "APP_UPDATE_READ_ERROR");
+        const target = (item: typeof release) => item.applicationId === release.applicationId && item.channel === release.channel;
+        const previous = before.manifest.releases.find(target);
+        if (res.destroyed) return;
+        const cancelled = new AbortController();
+        const disconnect = () => cancelled.abort();
+        res.once("close", disconnect);
+        try {
+          await verifyHostedApk(release, requestApk, cancelled.signal);
+        } catch {
+          if (res.destroyed) return;
+          return sendError(res, 422, "无法验证安装包，请检查直链、网速、大小及 SHA-256", "APK_VERIFICATION_FAILED");
+        } finally {
+          res.off("close", disconnect);
+        }
+
         let updatedManifest;
         try {
           updatedManifest = await mutateAppUpdateManifest(manifestPath, (currentManifest) => {
+            if (res.destroyed) throw new Error("发布连接已断开");
+            if (JSON.stringify(currentManifest.releases.find(target)) !== JSON.stringify(previous)) {
+              throw new Error("校验期间该渠道已变更，请刷新后重试");
+            }
             const next = replaceManifestRelease(currentManifest, release);
             return { result: next, manifest: next };
           });

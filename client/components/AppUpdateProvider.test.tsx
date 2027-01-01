@@ -1,9 +1,15 @@
 import React, { useEffect } from 'react';
 import renderer, { act } from 'react-test-renderer';
-import { Text, TouchableOpacity } from 'react-native';
+import AboutScreen from '@/screens/about';
+import { Platform, Text, TouchableOpacity } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppUpdateProvider, useAppUpdate } from './AppUpdateProvider';
 import { apkUpdates, checkAppUpdate, installedApp, type DownloadProgress } from '@/services/appUpdates';
+
+jest.mock('@/components/Screen', () => ({ Screen: ({ children }: { children: React.ReactNode }) => children }));
+jest.mock('@/components/ThemedFontAwesome6', () => 'FontAwesome6');
+jest.mock('@/hooks/useSafeRouter', () => ({ useSafeRouter: () => ({ back: jest.fn() }) }));
+jest.mock('@/services/api', () => ({ systemApi: { version: async () => null } }));
 
 const release = {
   schemaVersion: 1, platform: 'android', applicationId: 'com.dietdigidose.app.preview', channel: 'preview',
@@ -28,11 +34,12 @@ function Consumer() {
   return null;
 }
 async function mount() { await act(async () => { tree = renderer.create(<AppUpdateProvider><Consumer /></AppUpdateProvider>); }); }
-async function press(label: string) {
+async function press(label: string, twice = false) {
   await act(async () => {
     const button = tree.root.findAllByType(TouchableOpacity).find((item) => item.findAllByType(Text).some((text) => text.props.children === label));
     expect(button).toBeDefined();
     button!.props.onPress();
+    if (twice) button!.props.onPress();
   });
 }
 const shown = () => JSON.stringify(tree.toJSON());
@@ -130,4 +137,30 @@ test('offline recheck preserves verified download and does not enter system inst
   expect(apkUpdates!.install).not.toHaveBeenCalled();
   expect(shown()).toContain('未启动安装');
   expect(shown()).toContain('安装更新');
+});
+
+test('About entry retries offline and mismatched downloads and hands off only once on double taps', async () => {
+  const os = Platform.OS;
+  Platform.OS = 'android';
+  try {
+    await act(async () => { tree = renderer.create(<AppUpdateProvider><AboutScreen /></AppUpdateProvider>); });
+    await press('检查应用更新', true);
+    expect(checkAppUpdate).toHaveBeenCalledTimes(1);
+    expect(shown()).toContain(release.releaseNotes);
+    for (const error of ['offline', '安装包与当前应用或版本不匹配', '安装包发行渠道不匹配', '安装包签名不匹配']) {
+      jest.mocked(apkUpdates!.download).mockRejectedValueOnce(new Error(error));
+      await press('下载更新', true);
+      expect(shown()).toContain(error === 'offline' ? '请检查网络' : error);
+      expect(shown()).not.toContain('安装更新');
+    }
+    await press('下载更新', true);
+    expect(apkUpdates!.download).toHaveBeenCalledTimes(5);
+    expect(apkUpdates!.download).toHaveBeenLastCalledWith(expect.any(String), release.url, release.sizeBytes, release.sha256, release.buildNumber);
+    await press('安装更新', true);
+    expect(checkAppUpdate).toHaveBeenCalledTimes(2);
+    expect(apkUpdates!.install).toHaveBeenCalledTimes(1);
+    expect(apkUpdates!.install).toHaveBeenCalledWith(release.sizeBytes, release.sha256, release.buildNumber);
+  } finally {
+    Platform.OS = os;
+  }
 });

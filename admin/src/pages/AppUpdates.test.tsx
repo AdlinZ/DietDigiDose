@@ -80,6 +80,70 @@ describe('AppUpdates page', () => {
     }
   });
 
+  it('starts a new release without stale metadata and derives the read-only build from the snapshot', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<AppUpdates />));
+      const open = [...container.querySelectorAll('button')].find(b => b.textContent?.trim() === '发布新版本')!;
+      await act(async () => open.click());
+      const field = container.querySelector<HTMLInputElement>('input[placeholder="26w44a"]')!;
+      const build = container.querySelector<HTMLInputElement>('input[readonly]')!;
+      expect(field.value).toBe('');
+      expect(build.value).toBe('');
+      const change = async (value: string) => act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await change('26w53b');
+      expect(build.value).toBe('265302');
+      await change('26w54a');
+      expect(build.value).toBe('');
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('allows a slow full-file check, prevents duplicate submits and refreshes after stopping', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    let signal: AbortSignal | undefined;
+    vi.mocked(api.post).mockClear().mockImplementationOnce((_url, _payload, options) => {
+      const pending = options?.signal as AbortSignal;
+      signal = pending;
+      return new Promise<never>((_, reject) => {
+        pending.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      });
+    });
+    const button = (text: string) => [...container.querySelectorAll('button')].find(b => b.textContent?.trim() === text)!;
+    try {
+      await act(async () => root.render(<AppUpdates />));
+      await act(async () => button('更新').click());
+      const form = container.querySelector('form')!;
+      await act(async () => {
+        form.requestSubmit();
+        form.requestSubmit();
+      });
+      expect(api.post).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(api.post).mock.calls[0][2]?.timeout).toBeGreaterThan(450_000);
+      expect(container.textContent).toContain('正在下载并校验完整 APK');
+      expect(form.querySelector('fieldset')!.disabled).toBe(true);
+      const calls = vi.mocked(api.get).mock.calls.length;
+      await act(async () => button('停止等待').click());
+      expect(signal?.aborted).toBe(true);
+      expect(api.get).toHaveBeenCalledTimes(calls + 1);
+      expect(container.textContent).toContain('已停止等待发布结果');
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
   it('shows manifest errors and clears them after a successful refresh', async () => {
     vi.mocked(api.get).mockResolvedValueOnce({ data: {
       configured: false,

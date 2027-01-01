@@ -41,14 +41,19 @@ async function fixture(t: TestContext) {
   return directory;
 }
 
-async function startServer(t: TestContext, options: Parameters<typeof createAdminAppUpdatesRouter>[0]) {
+async function startServer(t: TestContext, options: Parameters<typeof createAdminAppUpdatesRouter>[0], onDownload?: (signal: AbortSignal) => Promise<void>) {
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
     (req as any).user = { id: 1, role: "admin", username: "AdminTester" };
     next();
   });
-  app.use("/admin", createAdminAppUpdatesRouter(options));
+  app.use("/admin", createAdminAppUpdatesRouter(options, async (url, init) => {
+    assert.equal(url, sampleRelease.url);
+    assert.equal(init?.redirect, "manual");
+    await onDownload?.(init!.signal!);
+    return new Response(sampleBytes);
+  }));
   app.use("/admin/client-updates", createAppUpdatesRouter(options));
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -205,6 +210,17 @@ test("createAdminAppUpdatesRouter handles GET, publish, and revoke operations", 
   assert.equal(publishedState.configured, true);
   assert.equal(publishedState.error, null);
 
+  const query = "/client-updates?" + new URLSearchParams({
+    platform: "android", applicationId: sampleRelease.applicationId, channel: "preview", buildNumber: "264301",
+  });
+  assert.deepEqual(await (await request(query)).json(), { update: sampleRelease });
+  const corrupt = await request("/app-updates/publish", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...sampleRelease, snapshot: "26w44b", buildNumber: 264402, sha256: "0".repeat(64) }),
+  });
+  assert.equal(corrupt.status, 422);
+  assert.deepEqual(await (await request(query)).json(), { update: sampleRelease });
+
   // 5. Revoke release
   const revokeRes = await request("/app-updates/revoke", {
     method: "POST",
@@ -217,6 +233,7 @@ test("createAdminAppUpdatesRouter handles GET, publish, and revoke operations", 
   assert.equal(revokeRes.status, 200);
   const revokeBody = (await revokeRes.json()) as Record<string, any>;
   assert.equal(revokeBody.success, true);
+  assert.deepEqual(await (await request(query)).json(), { update: null });
   assert.equal(revokeBody.manifest.releases.length, 0);
 
   // 6. Revoke non-existent returns 404
@@ -273,4 +290,52 @@ test("admin exposes untrusted stored releases and allows withdrawal to restore c
   assert.equal(recovered.configured, true);
   assert.equal(recovered.error, null);
   assert.deepEqual(await (await request(query)).json(), { update: null });
+});
+
+test("withdrawal during a slow APK verification wins over the stale publish", { timeout: 10000 }, async (t) => {
+  const manifestPath = join(await fixture(t), "manifest.json");
+  await writeAppUpdateManifest(manifestPath, { schemaVersion: 1, releases: [sampleRelease] });
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const request = await startServer(t, { manifestPath, allowedOrigins: "https://dietdigidose.top" }, async () => {
+    started.resolve();
+    await resume.promise;
+  });
+  const post = (body: unknown) => ({
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  const pending = request("/app-updates/publish", post(sampleRelease));
+  await started.promise;
+  try {
+    const revoked = await request("/app-updates/revoke", post({
+      applicationId: sampleRelease.applicationId, channel: sampleRelease.channel,
+    }));
+    assert.equal(revoked.status, 200);
+  } finally {
+    resume.resolve();
+  }
+  assert.equal((await pending).status, 400);
+  assert.deepEqual((await readAppUpdateManifest(manifestPath)).manifest.releases, []);
+});
+
+test("disconnect during APK preflight stops the download without publishing", { timeout: 10000 }, async (t) => {
+  const manifestPath = join(await fixture(t), "manifest.json");
+  await writeAppUpdateManifest(manifestPath, { schemaVersion: 1, releases: [] });
+  const started = Promise.withResolvers<void>();
+  const disconnected = Promise.withResolvers<void>();
+  const request = await startServer(t, { manifestPath, allowedOrigins: "https://dietdigidose.top" }, async (signal) => {
+    started.resolve();
+    await once(signal, "abort");
+    disconnected.resolve();
+  });
+  const controller = new AbortController();
+  const result = request("/app-updates/publish", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(sampleRelease), signal: controller.signal,
+  });
+  await started.promise;
+  controller.abort();
+  await assert.rejects(result, { name: "AbortError" });
+  await disconnected.promise;
+  assert.deepEqual((await readAppUpdateManifest(manifestPath)).manifest.releases, []);
 });

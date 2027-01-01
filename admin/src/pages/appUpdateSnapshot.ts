@@ -1,7 +1,2 @@
-export {
-  apkVerificationTimeoutMs,
-  computeBuildNumberFromSnapshot,
-  type AppUpdateChannel,
-  type AppUpdateManifest,
-  type AppUpdateRelease,
-} from '@dietdigidose/contracts/app-updates';
+export { apkVerificationTimeoutMs, computeBuildNumberFromSnapshot } from '@dietdigidose/contracts/app-update-helpers';
+export type { AppUpdateChannel, AppUpdateManifest, AppUpdateRelease } from '@dietdigidose/contracts/app-updates';

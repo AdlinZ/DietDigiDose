@@ -354,6 +354,25 @@ describe("CookingPlanScreen", () => {
     expect(text).toContain("米：数量或换算依据未知");
   });
 
+  test("restoring a draft and refreshing stock preserves its dates, portions and excluded batches", async () => {
+    const dinner = sampleDraft.meals[0];
+    const lunch = { ...dinner, id: "lunch", mealType: "lunch" as const, servings: 2, cookServings: 2 };
+    const excludedPreparedMealIds = ["52a6a5f0-4fa8-45a2-812f-8dbb1461d194"];
+    const draft = { ...sampleDraft, excludedPreparedMealIds, meals: [lunch, dinner], totalCookServings: 3,
+      cooking: [{ ...sampleDraft.cooking[0], targetMealId: "lunch", servings: 2 }, ...sampleDraft.cooking] };
+    mockParams = { planId: "saved" };
+    mockGetMealPlan.mockResolvedValueOnce({ id: "saved", version: 2, status: "draft", constraints: { currentCookingDraft: draft } });
+    await act(async () => { tree = renderer.create(<CookingPlanScreen />); });
+    expect(extractText(tree!.root)).toContain("已保存");
+    await act(async () => { tree!.root.findByProps({ accessibilityLabel: "本次时间上限" }).props.onChangeText("45"); });
+    await press("按当前库存重新计算");
+    const request = mockCookingPlan.mock.calls[0][1];
+    expect(request.meals).toEqual(draft.meals.map(({ id, date, mealType, servings }) => ({ id, date, mealType, servings })));
+    expect(request.excludedPreparedMealIds).toEqual(excludedPreparedMealIds);
+    expect(request.preferences.meal_time_minutes).toBe(45);
+    expect(mockUpdateDraft).not.toHaveBeenCalled();
+  });
+
   test("handles calculation error gracefully", async () => {
     mockCookingPlan.mockRejectedValueOnce(new Error("当前无可用食材"));
 

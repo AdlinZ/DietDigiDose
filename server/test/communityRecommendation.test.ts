@@ -23,6 +23,14 @@ const post = (input: Partial<Record<string, unknown>> & { id: number; content: s
 });
 
 describe("community recommendation", () => {
+  test("default topics do not imply a personal health goal", () => {
+    const posts = [post({ id: 1, content: "高蛋白鸡胸肉" })];
+    const reason = (userId: number | null, healthGoal: string | null) =>
+      recommendCommunityPosts(posts, { userId, healthGoal }, now)[0]?.recommendation_reason;
+    assert.notEqual(reason(null, "healthy"), "贴合你的健康目标");
+    assert.notEqual(reason(42, null), "贴合你的健康目标");
+    assert.equal(reason(42, "healthy"), "贴合你的健康目标");
+  });
   test("fresh relevant posts can outrank old viral fixtures", () => {
     const ranked = recommendCommunityPosts([
       post({ id: 1, content: "普通甜品分享", likes_count: 10_000, created_at: "2026-06-01 12:00:00" }),

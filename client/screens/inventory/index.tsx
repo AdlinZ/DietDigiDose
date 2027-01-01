@@ -1607,7 +1607,7 @@ function PantryAndRecipes({ recipeLibraryOnly = false, embedded = false }: { rec
         )}
         {activeSegment === "recipes" && (
           <View className="flex-1">
-            <TouchableOpacity accessibilityRole="button" onPress={() => router.push(isAuthenticated ? "/recipe-import" : "/login")} className="self-end rounded-full bg-brand-fill px-3 py-2"><Text className="text-xs font-bold text-on-brand">智能导入</Text></TouchableOpacity>
+            <TouchableOpacity accessibilityRole="button" onPress={() => router.push(isAuthenticated ? "/recipe-import" : "/login")} className="mx-4 mt-2 min-h-10 self-end justify-center rounded-full bg-brand-fill px-3 py-2"><Text className="text-xs font-bold text-on-brand">智能导入</Text></TouchableOpacity>
             <RecipeBrowseControls
               scope={activeRecipeLibrary} onScope={setRecipeLibrary} canViewPersonal={isAuthenticated}
               onLogin={() => router.push("/login", { returnTo: { pathname: "/recipes" } })}

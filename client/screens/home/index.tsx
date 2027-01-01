@@ -51,6 +51,17 @@ function KitchenToday() {
     if (today === toLocalDateKey()) void refresh();
   }, [today, refresh]));
 
+  // A focus refresh must not pull the iOS scroll view down over cached content.
+  const [pulling, setPulling] = useState(false);
+  const onPull = async () => {
+    setPulling(true);
+    try {
+      await refresh();
+    } finally {
+      setPulling(false);
+    }
+  };
+
   const resumes = isAuthenticated ? getCookingResumeEntries(queue, directResume) : [];
 
   return (
@@ -58,7 +69,7 @@ function KitchenToday() {
       <KitchenHeader active="today" />
       <ScrollView showsVerticalScrollIndicator={false} className="bg-canvas"
         contentContainerStyle={{ paddingBottom: bottom + 104 }}
-        refreshControl={<RefreshControl refreshing={loading && recipes.length > 0} onRefresh={refresh} tintColor={colors.brand} />}>
+        refreshControl={<RefreshControl refreshing={pulling} onRefresh={onPull} tintColor={colors.brand} />}>
         <View className="mx-auto w-full max-w-[600px] px-4 pt-4">
           <OnboardingProgressCard />
           {error && (

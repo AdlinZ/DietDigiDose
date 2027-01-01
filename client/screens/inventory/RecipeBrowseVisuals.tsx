@@ -29,7 +29,7 @@ export function RecipeBrowseControls(p: Props) {
   const {width} = useWindowDimensions();
   const count = Number(p.time > 0) + Number(p.match !== "全部");
   return <View className="mx-4 mb-2 mt-2 gap-2.5">
-    <View className="flex-row items-center justify-between gap-2">
+    <View className="flex-row flex-wrap items-center justify-between gap-2">
       <View className="min-h-10 flex-row items-center rounded-full border border-line bg-kitchen-sand p-1">
         {(["official", "personal"] as const).map(scope => <TouchableOpacity key={scope} accessibilityRole="button"
           accessibilityLabel={scope === "official" ? "官方库" : "我的食谱"} accessibilityState={{selected: p.scope === scope}}

@@ -73,7 +73,7 @@ describe("candidate build transport policy", () => {
     expect(config.extra.buildFlavor).toBe("standard");
   });
 
-  it.each(["preview", "china-preview", "global-preview", "candidate", "production"])("preserves %s identity after standard example initialization", (profile) => {
+  it.each(["preview", "china-preview", "global-preview", "candidate", "production", "china-production", "global-production"])("preserves %s identity after standard example initialization", (profile) => {
     const example = readFileSync(path.resolve(__dirname, "../.env.example"), "utf8");
     for (const line of example.split(/\r?\n/)) {
       const match = line.match(/^([A-Z_]+)=(.*)$/);
@@ -85,6 +85,57 @@ describe("candidate build transport policy", () => {
     expect(config.ios.bundleIdentifier).toBe(identifier);
     expect(config.name).toBe("食光烙记");
   });
+
+  it.each(["preview", "china-preview", "global-preview", "candidate", "production", "china-production", "global-production"])(
+    "rejects stale reserved identifiers from the other distribution for %s", (profile) => {
+      const conflict = profile.includes("preview") ? "com.dietdigidose.app" : "com.dietdigidose.app.preview";
+      process.env.EXPO_PUBLIC_ANDROID_PACKAGE = conflict;
+      expect(() => loadExpoConfig(profile, "https://api.example.test")).toThrow(/EXPO_PUBLIC_ANDROID_PACKAGE/);
+      Reflect.deleteProperty(process.env, "EXPO_PUBLIC_ANDROID_PACKAGE");
+      process.env.EXPO_PUBLIC_IOS_BUNDLE_IDENTIFIER = conflict;
+      expect(() => loadExpoConfig(profile, "https://api.example.test")).toThrow(/EXPO_PUBLIC_IOS_BUNDLE_IDENTIFIER/);
+    },
+  );
+
+  it("keeps explicit matching identities and a separate lab application usable", () => {
+    for (const id of ["com.dietdigidose.app.preview", "com.dietdigidose.lab219"]) {
+      process.env.EXPO_PUBLIC_ANDROID_PACKAGE = id;
+      const config = loadExpoConfig("preview", "https://api.example.test");
+      expect(config.android.package).toBe(id);
+      expect(config.extra.buildFlavor).toBe("preview");
+    }
+  });
+
+  it("keeps the API base and the native download allowlist independent", () => {
+    const api = "https://api.example.test";
+    process.env.EXPO_PUBLIC_APK_DOWNLOAD_ORIGINS = "https://apk.example.test:443/";
+    const config = loadExpoConfig("china-preview", api);
+    const options = (name: string) => config.plugins.find((plugin: unknown) => Array.isArray(plugin) && plugin[0] === name)[1];
+    expect(options("expo-router").origin).toBe(api);
+    expect(options("./plugins/withApkUpdates")).toEqual({
+      channel: "preview", origins: ["https://apk.example.test"], snapshot: config.extra.releaseSnapshot,
+    });
+    Reflect.deleteProperty(process.env, "EXPO_PUBLIC_APK_DOWNLOAD_ORIGINS");
+    const empty = loadExpoConfig("preview", api);
+    expect(empty.plugins.find((p: unknown) => Array.isArray(p) && p[0] === "./plugins/withApkUpdates")[1].origins).toEqual([]);
+  });
+
+  it.each(["https://", "https:///host", "https://u:p@api.example.test", "https://api.example.test?x=1", "https://api.example.test#x"])(
+    "rejects unusable or credential-bearing HTTPS bases (%#)", (base) => {
+      expect(() => loadExpoConfig("preview", base)).toThrow(/require an HTTPS/);
+    },
+  );
+
+  it.each([["26w00a", 260001], ["26w54a", 265401], ["27w53a", 275301], ["26w53b", 265303], ["26w53b", "265302"]])(
+    "rejects invalid or inconsistent release metadata (%#)", (snapshot, buildNumber) => {
+      jest.doMock("../../release.json", () => ({ productVersion: "1.1.0", snapshot, buildNumber }));
+      try {
+        expect(() => loadExpoConfig("preview", "https://api.example.test")).toThrow(/snapshot|buildNumber/);
+      } finally {
+        jest.dontMock("../../release.json");
+      }
+    },
+  );
 
   it("gives the HTTPS preview build an isolated identity", () => {
     const config = loadExpoConfig("preview", "https://api.example.test");

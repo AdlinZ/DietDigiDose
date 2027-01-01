@@ -1,5 +1,7 @@
 /* global module, process, require */
 
+const { URL } = require('node:url');
+const { validateReleaseNumber } = require('../scripts/release-snapshot.cjs');
 const release = require('../release.json');
 const { channelForProfile, parseDownloadOrigins } = require('./plugins/withApkUpdates');
 
@@ -9,21 +11,41 @@ if (!['china', 'global'].includes(deploymentProfile)) {
   throw new Error(`EXPO_PUBLIC_DEPLOYMENT_PROFILE must be china or global; received ${JSON.stringify(deploymentProfile)}`);
 }
 const easBuildProfile = process.env.EAS_BUILD_PROFILE;
-const isPreview = ['preview', 'china-preview', 'global-preview'].includes(easBuildProfile);
+const channel = channelForProfile(easBuildProfile);
+const isPreview = channel === 'preview';
 const appName = process.env.EXPO_PUBLIC_APP_NAME || '食光烙记';
-const androidPackage = process.env.EXPO_PUBLIC_ANDROID_PACKAGE || (isPreview ? 'com.dietdigidose.app.preview' : 'com.dietdigidose.app');
-const iosBundleIdentifier = process.env.EXPO_PUBLIC_IOS_BUNDLE_IDENTIFIER || (isPreview ? 'com.dietdigidose.app.preview' : 'com.dietdigidose.app');
+const standardId = 'com.dietdigidose.app';
+const previewId = 'com.dietdigidose.app.preview';
+
+// A stale .env must not swap the two reserved identities. Independent lab
+// identifiers are still allowed and cannot replace either installed app.
+function resolveIdentifier(variable, override) {
+  const value = override?.trim();
+  if (!value) return isPreview ? previewId : standardId;
+  if (channel && value.toLowerCase() === (isPreview ? standardId : previewId)) {
+    throw new Error(`${variable} conflicts with ${easBuildProfile}. Remove the override to use the profile default.`);
+  }
+  return value;
+}
+const androidPackage = resolveIdentifier('EXPO_PUBLIC_ANDROID_PACKAGE', process.env.EXPO_PUBLIC_ANDROID_PACKAGE);
+const iosBundleIdentifier = resolveIdentifier('EXPO_PUBLIC_IOS_BUNDLE_IDENTIFIER', process.env.EXPO_PUBLIC_IOS_BUNDLE_IDENTIFIER);
 const insecureHttpBuildProfiles = new Set(['simulator']);
 const allowInsecureHttp = (!easBuildProfile || insecureHttpBuildProfiles.has(easBuildProfile))
   && process.env.EXPO_PUBLIC_ALLOW_INSECURE_HTTP === '1';
+validateReleaseNumber(release);
 const appVersion = release.productVersion;
 const buildNumber = release.buildNumber;
 const easProjectId = 'c89b45c8-5a27-4f6f-af05-4b656f534994';
 // Expo 会在打包时解析 app.config；未显式指定时，这里就是本次构建的时间。
 const buildTime = process.env.EXPO_PUBLIC_BUILD_TIME || new Date().toISOString();
 
-if (easBuildProfile && !allowInsecureHttp && !process.env.EXPO_PUBLIC_BACKEND_BASE_URL?.startsWith('https://')) {
-  throw new Error(`${easBuildProfile} builds require an HTTPS EXPO_PUBLIC_BACKEND_BASE_URL`);
+const backendBaseUrl = process.env.EXPO_PUBLIC_BACKEND_BASE_URL?.trim();
+if (easBuildProfile && !allowInsecureHttp) {
+  // The client appends API paths to this base. Query strings, fragments and
+  // credentials cannot be part of a distributable build's base URL.
+  if (!backendBaseUrl || !/^https:\/\/[^/?#@\\\s]+(?:\/[^?#\\\s]*)?$/i.test(backendBaseUrl) || !URL.canParse(backendBaseUrl)) {
+    throw new Error(`${easBuildProfile} builds require an HTTPS EXPO_PUBLIC_BACKEND_BASE_URL without credentials, query or fragment`);
+  }
 }
 
 module.exports = ({ config }) => ({
@@ -97,7 +119,7 @@ module.exports = ({ config }) => ({
     './plugins/withIosPodBundles',
     ['./plugins/withAndroidArtifactSecurity', { allowInsecureHttp }],
     ['./plugins/withApkUpdates', {
-      channel: channelForProfile(easBuildProfile),
+      channel,
       origins: parseDownloadOrigins(process.env.EXPO_PUBLIC_APK_DOWNLOAD_ORIGINS),
       snapshot: release.snapshot,
     }],
@@ -105,7 +127,7 @@ module.exports = ({ config }) => ({
     [
       'expo-router',
       {
-        ...(process.env.EXPO_PUBLIC_BACKEND_BASE_URL ? { origin: process.env.EXPO_PUBLIC_BACKEND_BASE_URL } : {}),
+        ...(backendBaseUrl ? { origin: backendBaseUrl } : {}),
         asyncRoutes: { web: true, default: false },
       },
     ],

@@ -9,6 +9,14 @@ test("uses ISO weeks in Shanghai, including year boundaries", () => {
   assert.equal(buildWeek(new Date("2026-09-06T15:59:59Z")), "26w36");
   assert.equal(buildWeek(monday), "26w37");
   assert.equal(buildWeek(new Date("2027-01-01T00:00:00+08:00")), "26w53");
+  assert.equal(buildWeek(new Date("2027-01-03T15:59:59Z")), "26w53");
+  assert.equal(buildWeek(new Date("2027-01-03T16:00:00Z")), "27w01");
+});
+
+test("rejects a nonexistent ISO week even for an explicitly requested revision", () => {
+  assert.throws(() => nextBuildRelease(release, [], monday, "27w53a"), /Invalid requested snapshot/);
+  assert.equal(nextBuildRelease(release, [], monday, "26w53a").buildNumber, 265301);
+  assert.equal(nextBuildRelease(release, [], monday, "32w53a").buildNumber, 325301);
 });
 
 test("increments each build in a week, including reserved builds from other revisions", () => {

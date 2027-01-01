@@ -11,10 +11,8 @@ const expo = configureExpo({ config: { extra: {}, ios: {}, android: {} } });
 
 assert.match(release.productVersion, /^\d+\.\d+\.\d+$/, "productVersion must be a release semver");
 assert.equal(packageJson.version, release.productVersion, "package.json and release.json product versions diverged");
-const snapshot = /^(\d{2})w(\d{2})([a-z])$/.exec(release.snapshot);
-assert.ok(snapshot, "snapshot must use YYwWW revision format, for example 26w35a");
-const expectedBuildNumber = Number(`${snapshot[1]}${snapshot[2]}${String(snapshot[3].charCodeAt(0) - 96).padStart(2, "0")}`);
-assert.equal(release.buildNumber, expectedBuildNumber, "buildNumber does not match the release snapshot");
+// Loading the Expo configuration above also validates the ISO snapshot and
+// build number used by local builds that do not run this CI entry point.
 assert.equal(expo.version, release.productVersion, "Expo marketing version diverged");
 assert.equal(expo.ios.buildNumber, String(release.buildNumber), "iOS buildNumber diverged");
 assert.equal(expo.android.versionCode, release.buildNumber, "Android versionCode diverged");

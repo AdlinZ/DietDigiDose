@@ -135,6 +135,35 @@ test("multiple meal allocations require explicit selection and send its version"
   act(() => tree.unmount());
 });
 
+test("opening yesterday's meal after midnight dates both half portions to the new day", async () => {
+  jest.useFakeTimers().setSystemTime(new Date(2026, 11, 31, 23, 59, 59));
+  const batch = (version: number, remaining: number) => ({
+    ...meal(version, remaining), produced_servings: 1, food_name: "番茄豆腐菌菇汤",
+  });
+  mockList.mockResolvedValueOnce([batch(1, 1)]).mockResolvedValueOnce([batch(2, 0.5)]).mockResolvedValue([]);
+  mockEvent.mockResolvedValueOnce({ prepared_meal: batch(2, 0.5), repeated: false })
+    .mockResolvedValueOnce({ prepared_meal: batch(3, 0), repeated: false });
+  mockRandomUUID.mockReturnValueOnce("eat").mockReturnValueOnce("discard");
+  let tree!: renderer.ReactTestRenderer;
+  try {
+    tree = await renderScreen();
+    jest.setSystemTime(new Date(2027, 0, 1, 0, 1));
+    expect(mockEvent).not.toHaveBeenCalled();
+    await act(async () => press(tree, "我吃了"));
+    await act(async () => press(tree, "半份"));
+    await act(async () => press(tree, "确认保存"));
+    await act(async () => press(tree, "丢弃"));
+    await act(async () => press(tree, "确认保存"));
+    expect(mockEvent.mock.calls.map(([, , input]) => input)).toEqual([
+      expect.objectContaining({ type: "eat", version: 1, servings: 0.5, recorded_at: "2027-01-01" }),
+      expect.objectContaining({ type: "discard", version: 2, servings: 0.5, recorded_at: "2027-01-01" }),
+    ]);
+  } finally {
+    if (tree) act(() => tree.unmount());
+    jest.useRealTimers();
+  }
+});
+
 test("half-portion shortcut previews the remainder and saves only after confirmation", async () => {
   mockList.mockResolvedValue([meal(3, 2)]);
   const tree = await renderScreen();

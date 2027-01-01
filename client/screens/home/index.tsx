@@ -10,6 +10,7 @@ import { Screen } from "@/components/Screen";
 import { useAuth, useAuthFetch } from "@/contexts/AuthContext";
 import { useHealthSummary } from "@/hooks/useHealthSummary";
 import { useAppThemeColors } from "@/hooks/useAppThemeColors";
+import { useLocalToday } from "@/hooks/useLocalToday";
 import { toLocalDateKey } from "@/utils/date";
 import { readLatestDirectCooking, type DirectCookingResume } from "@/utils/cookingProgress";
 import { getPrivateStorageGeneration } from "@/utils/userStorage";
@@ -43,13 +44,11 @@ function KitchenToday() {
   const { bottom } = useSafeAreaInsets();
   const colors = useAppThemeColors();
   const router = useSafeRouter();
-  const [today, setToday] = useState(() => toLocalDateKey());
+  const today = useLocalToday();
   const { recipes, recommendations, inventoryItems, expiringItems, preparedMeals, queue, todayRecords,
     healthLogs, loading, error, failures, refresh } = useHomeData(authFetch, isAuthenticated, today);
   useFocusEffect(useCallback(() => {
-    const date = toLocalDateKey();
-    if (date !== today) setToday(date);
-    else void refresh();
+    if (today === toLocalDateKey()) void refresh();
   }, [today, refresh]));
 
   const resumes = isAuthenticated ? getCookingResumeEntries(queue, directResume) : [];

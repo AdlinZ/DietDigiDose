@@ -1,5 +1,6 @@
 import { songti } from "@/utils/typography";
 import { useActionAlert } from "@/components/useActionAlert";
+import { useLocalToday } from "@/hooks/useLocalToday";
 import { useRefreshOnResume } from "@/hooks/useRefreshOnResume";
 import { MEAL_PHOTO_UNCLEAR, readMealPhotoEstimate } from "@/utils/mealPhotoEstimate";
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
@@ -87,7 +88,7 @@ export default function DietRecordScreen({ embedded = false, historyTarget, pane
   const { targetCalories: targetCal, targetLabel } = useHealthSummary();
 
   const isStats = embedded && panel === "stats";
-  const [todayStr, setTodayStr] = useState(() => toLocalDateKey());
+  const todayStr = useLocalToday();
   const target = historyTarget ?? params;
   const viewDate = typeof target.view_date === "string" && target.view_date <= todayStr && parseDateKey(target.view_date)
     ? target.view_date : null;
@@ -99,8 +100,10 @@ export default function DietRecordScreen({ embedded = false, historyTarget, pane
     followsToday.current = follow;
     setSelectedDate(date);
   };
-  const [weekOffset, setWeekOffset] = useState(() => viewDate
-    ? weekOffsetForDate(parseDateKey(viewDate)!, parseDateKey(todayStr)!) : 0);
+  // A selected date can move into an older seven-day window overnight.
+  const todayDate = useMemo(() => parseDateKey(todayStr)!, [todayStr]);
+  const selectedMonth = parseDateKey(selectedDate) || todayDate;
+  const weekOffset = weekOffsetForDate(selectedMonth, todayDate);
   const accountScope = useMemo(() => ({ userId: user?.id, isAuthenticated, authFetch, sessionGeneration }), [user?.id, isAuthenticated, authFetch, sessionGeneration]);
   const recordScope = useMemo(() => ({ accountScope, selectedDate }), [accountScope, selectedDate]);
   const actionAlert = useActionAlert(recordScope);
@@ -179,15 +182,12 @@ export default function DietRecordScreen({ embedded = false, historyTarget, pane
     if (!viewDate) return;
     followsToday.current = false;
     setSelectedDate(viewDate);
-    setWeekOffset(weekOffsetForDate(parseDateKey(viewDate)!, addLocalDays(0)));
   }, [viewDate, viewRecordId]);
 
   // 监听路由预填参数
   useEffect(() => {
     if (params.action === "add" && isAuthenticated) {
       const day = toLocalDateKey();
-      setTodayStr(day);
-      setWeekOffset(0);
       selectDay(day, true);
       openAddModal();
       router.setParams({}, ["action"]);
@@ -217,7 +217,7 @@ export default function DietRecordScreen({ embedded = false, historyTarget, pane
 
   // 生成当前浏览周期的 7 天日期数组；weekOffset 为负数时查看更早周期。
   const pastSevenDays = Array.from({ length: 7 }).map((_, i) => {
-    const d = addLocalDays(weekOffset * 7 - (6 - i));
+    const d = addLocalDays(weekOffset * 7 - (6 - i), todayDate);
     const dateStr = toLocalDateKey(d);
     const dayName = ["日", "一", "二", "三", "四", "五", "六"][d.getDay()];
     const isToday = dateStr === todayStr;
@@ -243,13 +243,12 @@ export default function DietRecordScreen({ embedded = false, historyTarget, pane
 
   const changeWeek = (delta: -1 | 1) => {
     const nextOffset = Math.min(0, weekOffset + delta);
-    setWeekOffset(nextOffset);
-    selectDay(toLocalDateKey(addLocalDays(nextOffset * 7)), nextOffset === 0);
+    selectDay(toLocalDateKey(addLocalDays(nextOffset * 7, todayDate)), nextOffset === 0);
   };
 
   const goToToday = () => {
-    setWeekOffset(0);
     selectDay(todayStr, true);
+    setCalendarVisible(false);
   };
 
   const openCalendar = () => {
@@ -272,8 +271,8 @@ export default function DietRecordScreen({ embedded = false, historyTarget, pane
     const selectedStart = new Date(date.getFullYear(), date.getMonth(), date.getDate());
     if (selectedStart > todayStart) return;
 
-    setWeekOffset(weekOffsetForDate(selectedStart, todayStart));
-    selectDay(toLocalDateKey(selectedStart), toLocalDateKey(selectedStart) === todayStr);
+    // Picking a numbered day pins that date, even if it happens to be today.
+    selectDay(toLocalDateKey(selectedStart));
     setCalendarVisible(false);
   };
 
@@ -306,7 +305,7 @@ export default function DietRecordScreen({ embedded = false, historyTarget, pane
 
     const days = Array.from(
       { length: 7 },
-      (_, index) => toLocalDateKey(addLocalDays(weekOffset * 7 + index - 6))
+      (_, index) => toLocalDateKey(addLocalDays(weekOffset * 7 + index - 6, todayDate))
     );
     const results = await Promise.allSettled(days.map((date) => dietApi.list(authFetch, date)));
     if (!mounted.current || currentWeekScope.current !== weekScope || weekRequest.current !== request) return;
@@ -314,7 +313,7 @@ export default function DietRecordScreen({ embedded = false, historyTarget, pane
       key: days[index],
       records: result.status === "fulfilled" && Array.isArray(result.value) ? result.value : null,
     })) });
-  }, [accountScope, authFetch, weekOffset, weekScope]);
+  }, [accountScope, authFetch, todayDate, weekOffset, weekScope]);
 
   useFocusEffect(
     useCallback(() => {
@@ -330,17 +329,15 @@ export default function DietRecordScreen({ embedded = false, historyTarget, pane
     }, [fetchWeeklyRecordCounts])
   );
 
-  // Let the default embedded journal follow the calendar, never retarget an
+  // Let the default journal follow the calendar, never retarget an
   // explicitly opened day, visible form or pending write.
   useEffect(() => {
-    if (!embedded || !followsToday.current || selectedDate === todayStr
+    if (!followsToday.current || selectedDate === todayStr
       || modalVisible || calendarVisible || saving || pendingSave.pending) return;
-    setWeekOffset(0);
     setSelectedDate(todayStr);
-  }, [embedded, selectedDate, todayStr, modalVisible, calendarVisible, saving, pendingSave.pending]);
+  }, [selectedDate, todayStr, modalVisible, calendarVisible, saving, pendingSave.pending]);
 
   useRefreshOnResume(useCallback(() => {
-    setTodayStr(toLocalDateKey());
     if (!accountScope.isAuthenticated || !accountScope.userId) return;
     dietApi.invalidateLists(authFetch);
     void fetchRecords();
@@ -570,10 +567,9 @@ export default function DietRecordScreen({ embedded = false, historyTarget, pane
   const progressPercent = completeCalories ? Math.min(Math.round((dayCalories.total! / targetCal) * 100), 100) : null;
   const remainingCal = completeCalories ? Math.max(0, targetCal - dayCalories.total!) : null;
   const isSelectedToday = selectedDate === todayStr;
-  const relativeDay = isSelectedToday ? "今天" : selectedDate === toLocalDateKey(addLocalDays(-1,parseDateKey(todayStr)!)) ? "昨天" : selectedDate === toLocalDateKey(addLocalDays(-2,parseDateKey(todayStr)!)) ? "前天" : "这天";
+  const relativeDay = isSelectedToday ? "今天" : selectedDate === toLocalDateKey(addLocalDays(-1, todayDate)) ? "昨天" : selectedDate === toLocalDateKey(addLocalDays(-2, todayDate)) ? "前天" : "这天";
   const incompleteNutritionCount = sortedRecords.filter(r => [r.calories,r.protein,r.carbs,r.fat].some(v => v == null)).length;
   const optionalFilled = Boolean(mealType || calories || protein || carbs || fat || imageUrl);
-  const selectedMonth = parseDateKey(selectedDate) || new Date();
 
   const handleCloseModal = () => {
     formRevision.current += 1;
@@ -640,7 +636,7 @@ export default function DietRecordScreen({ embedded = false, historyTarget, pane
               {pastSevenDays.map(item => {
                 const isSelected = item.dateStr === selectedDate;
                 const hasRecord = (weeklyMeals.find(day => day.key === item.dateStr)?.records?.length ?? 0)>0;
-                return <TouchableOpacity key={item.dateStr} onPress={() => selectDay(item.dateStr,item.dateStr === todayStr)} accessibilityRole="button" accessibilityState={{selected:isSelected}} accessibilityLabel={(item.isToday ? "今天" : "周"+item.dayName)+" "+item.dayNum+"日"} className={"min-h-[60px] flex-1 items-center justify-center gap-1 rounded-2xl pb-2 "+(isSelected ? "bg-surface":"")}>
+                return <TouchableOpacity key={item.dateStr} onPress={() => selectDay(item.dateStr)} accessibilityRole="button" accessibilityState={{selected:isSelected}} accessibilityLabel={(item.isToday ? "今天" : "周"+item.dayName)+" "+item.dayNum+"日"} className={"min-h-[60px] flex-1 items-center justify-center gap-1 rounded-2xl pb-2 "+(isSelected ? "bg-surface":"")}>
                   <Text className={"text-xs " + (isSelected||item.isToday ? "font-semibold text-brand" : "text-copy-muted")}>{item.dayName}</Text>
                   <View className={"h-7 w-7 items-center justify-center rounded-full "+(isSelected?"bg-brand-fill":item.isToday?"border border-brand":"")}><Text className={"text-sm "+(isSelected?"font-bold text-white":item.isToday?"font-bold text-brand":"text-ink")}>{item.dayNum}</Text></View>
                   <View className={"absolute bottom-1 h-1 w-1 rounded-full "+(hasRecord?"bg-brand-fill":"bg-transparent")} />
@@ -918,7 +914,7 @@ export default function DietRecordScreen({ embedded = false, historyTarget, pane
               </View>
 
               <TouchableOpacity
-                onPress={() => selectCalendarDate(new Date())}
+                onPress={goToToday}
                 accessibilityRole="button"
                 accessibilityLabel="选择今天"
                 className="mt-4 py-3 rounded-2xl bg-brand/10 items-center active:opacity-70"

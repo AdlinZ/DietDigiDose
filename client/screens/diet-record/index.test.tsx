@@ -434,6 +434,62 @@ test("web deletion presents explicit cancel and delete choices", async () => {
 });
 
 
+test.each([
+  { choice: "12月31日，今天", expected: "12月31日 周四" },
+  { choice: "今天 31日", expected: "12月31日 周四" },
+  { choice: "选择今天", expected: "1月1日 周五" },
+])("date selection distinguishes a specific day from the Today shortcut: $choice", async ({ choice, expected }) => {
+  jest.setSystemTime(new Date(2026, 11, 31, 23, 59, 59));
+  mockParams = { view_date: "2026-12-30" };
+  const tree = await renderScreen();
+  try {
+    if (choice !== "今天 31日") await act(async () => press(tree, "打开月历选择日期"));
+    await act(async () => press(tree, choice));
+    expect(output(tree)).toContain("12月31日 周四");
+    await act(async () => { jest.advanceTimersByTime(1000); });
+    expect(output(tree)).toContain(expected);
+  } finally { act(() => tree.unmount()); }
+});
+
+test("the first date in the seven-day strip stays selected and visible after midnight", async () => {
+  jest.setSystemTime(new Date(2026, 11, 31, 23, 59, 59));
+  let tree!: renderer.ReactTestRenderer;
+  await act(async () => { tree = renderer.create(<DietRecordScreen embedded />); });
+  try {
+    await act(async () => press(tree, "周五 25日"));
+    await act(async () => { jest.advanceTimersByTime(1000); });
+    const day = tree.root.findAllByType(TouchableOpacity).find(node => node.props.accessibilityLabel === "周五 25日");
+    expect(day?.props.accessibilityState.selected).toBe(true);
+    expect(output(tree)).toContain("12月25日 周五");
+    await act(async () => press(tree, "回今天"));
+    expect(output(tree)).toContain("1月1日 周五");
+  } finally { act(() => tree.unmount()); }
+});
+
+test.each(["default", "manual", "draft"])("focused journal crosses New Year without a resume event: %s", async mode => {
+  jest.setSystemTime(new Date(2026, 11, 31, 23, 59, 59));
+  mockList.mockImplementation((_auth, date) => Promise.resolve([record("meal-" + date, date)]));
+  let tree!: renderer.ReactTestRenderer;
+  await act(async () => { tree = renderer.create(<DietRecordScreen embedded />); });
+  try {
+    if (mode === "manual") await act(async () => press(tree, "周三 30日"));
+    if (mode === "draft") await act(async () => press(tree, "编辑meal-2026-12-31"));
+    const original = mode === "manual" ? "2026-12-30" : "2026-12-31";
+    expect(output(tree)).toContain("meal-" + original);
+    await act(async () => { jest.advanceTimersByTime(1000); });
+    expect(tree.root.findAllByProps({ accessibilityLabel: "今天 1日" }).length).toBeGreaterThan(0);
+    expect(output(tree)).toContain("meal-" + (mode === "default" ? "2027-01-01" : original));
+    if (mode === "manual") await act(async () => press(tree, "回今天"));
+    if (mode === "draft") {
+      const form = tree.root.findAllByType(Modal).find(m => m.props.visible)!;
+      await act(async () => form.props.onRequestClose());
+    }
+    expect(output(tree)).toContain("meal-2027-01-01");
+    expect(mockCreate).not.toHaveBeenCalled();
+    expect(mockUpdate).not.toHaveBeenCalled();
+  } finally { act(() => tree.unmount()); }
+});
+
 test.each([{mode:"default", expected:"NEW_DAY_MEAL"}, {mode:"history", expected:"HISTORY_MEAL"}, {mode:"draft", expected:"OLD_DAY_MEAL"}])("embedded journal across midnight: $mode", async ({mode, expected}) => {
   jest.setSystemTime(new Date(2026, 11, 19, 23, 59));
   if (mode === "history") mockParams = { view_date: "2026-12-18", view_record_id: "1" };

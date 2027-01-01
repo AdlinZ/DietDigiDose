@@ -17,15 +17,15 @@ function loadEnv(): void {
 function getSupabaseCredentials(): SupabaseCredentials {
   loadEnv();
 
-  const url = process.env.SUPABASE_URL || '';
-  const anonKey = process.env.SUPABASE_ANON_KEY || '';
+  const url = process.env.SUPABASE_URL?.trim() || '';
+  const anonKey = process.env.SUPABASE_ANON_KEY?.trim() || '';
 
   return { url, anonKey };
 }
 
 function getSupabaseServiceRoleKey(): string | undefined {
   loadEnv();
-  return process.env.SUPABASE_SERVICE_ROLE_KEY;
+  return process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || undefined;
 }
 
 function getSupabaseClient(token?: string): SupabaseClient | null {

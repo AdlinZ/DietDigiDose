@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -28,7 +28,7 @@ describe("media storage validation", () => {
     assert.throws(() => parseImageDataUrl("data:image/png;base64,"), InvalidMediaError);
   });
 
-  it("overwrites a deterministic migration object on safe reruns", async () => {
+  it("reuses an intact local migration object and refuses to overwrite unexpected bytes", async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), "dietdigidose-media-migration-"));
     const previousRoot = process.env.MEDIA_LOCAL_ROOT;
     const previousProfile = process.env.DEPLOYMENT_PROFILE;
@@ -37,10 +37,14 @@ describe("media storage validation", () => {
       process.env.MEDIA_LOCAL_ROOT = root;
       process.env.DEPLOYMENT_PROFILE = "china";
       const dataUrl = `data:image/png;base64,${png.toString("base64")}`;
-      const options = { deterministicKey: "a".repeat(64), overwrite: true };
+      const options = { deterministicKey: "a".repeat(64) };
       const first = await uploadImageDataUrl(dataUrl, 42, "community", options);
       const second = await uploadImageDataUrl(dataUrl, 42, "community", options);
       assert.equal(first.url, second.url);
+      const target = path.join(root, first.objectPath);
+      writeFileSync(target, "different");
+      await assert.rejects(uploadImageDataUrl(dataUrl, 42, "community", options), MediaStorageUnavailableError);
+      assert.equal(readFileSync(target, "utf8"), "different");
       assert.match(first.url, /\/community\/42\/migration\/a{64}\.png$/);
     } finally {
       if (previousRoot === undefined) delete process.env.MEDIA_LOCAL_ROOT;
@@ -99,12 +103,17 @@ describe("media storage validation", () => {
       process.env.SUPABASE_ANON_KEY = "";
       await assert.rejects(() => deleteStoredMediaReferences(references), MediaStorageUnavailableError);
 
+      process.env.SUPABASE_ANON_KEY = "  ";
+      await assert.rejects(() => deleteStoredMediaReferences(references), MediaStorageUnavailableError);
       process.env.SUPABASE_ANON_KEY = "anon-key";
-      globalThis.fetch = async () => new Response(JSON.stringify({ message: "storage outage" }), {
+      process.env.SUPABASE_SERVICE_ROLE_KEY = "  ";
+      await assert.rejects(() => deleteStoredMediaReferences(references), MediaStorageUnavailableError);
+      process.env.SUPABASE_SERVICE_ROLE_KEY = "service-role";
+      globalThis.fetch = async () => new Response(JSON.stringify({ message: "storage outage with private diagnostic" }), {
         status: 503,
         headers: { "Content-Type": "application/json" },
       });
-      await assert.rejects(() => deleteStoredMediaReferences(references), /媒体删除失败/);
+      await assert.rejects(() => deleteStoredMediaReferences(references), { message: "媒体删除失败" });
     } finally {
       globalThis.fetch = previousFetch;
       for (const key of keys) {

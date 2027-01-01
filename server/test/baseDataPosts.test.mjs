@@ -7,7 +7,7 @@ import vm from 'node:vm';
 // Execute the actual CLI body with an in-memory database double. No archive,
 // credentials, PostgreSQL connection, or persistent data is used by these tests.
 const source = readFileSync(new URL('../scripts/import-base-data-runtime.mjs', import.meta.url), 'utf8')
-  .replace(/^import .*;\n/gm, '');
+  .replace(/^import .*;\r?\n/gm, '');
 const checksum = '57f20c858bac5823985f0fc402dc1e432c8a61c8e7984eaa46f443d2d6813ab8';
 
 async function runImport(recipeFields, { existingPost = false } = {}) {

@@ -191,6 +191,15 @@ describe("CookingModeScreen", () => {
     await pressButton("完成烹饪!");
   };
 
+  test.each([
+    { servings: null, label: "份数待确认" },
+    { servings: 1.5, label: "1.5 份" },
+  ])("private recipe shows $label on the stove", async ({ servings, label }) => {
+    mockRecipeDetail.mockResolvedValue({ ...sampleRecipe, source: "private_import", serving_size: servings });
+    await act(async () => { tree = renderer.create(<CookingModeScreen />); });
+    expect(extractText(tree!.root)).toContain(`第 1/3 步 · ${label}`);
+  });
+
   test("uses the soup's own steps and does not add pork, beef or seasoning advice", async () => {
     const source = [
       "将食材洗净并按用量切配。",

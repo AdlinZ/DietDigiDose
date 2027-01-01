@@ -967,7 +967,7 @@ export default function CookingModeScreen() {
           </Text>
           {resumedStep !== null ? <Text className="text-xs text-brand">已恢复到第 {resumedStep} 步</Text> : null}
           <Text className="text-brand text-[11px] font-bold mt-0.5">
-            第 {currentStep + 1}/{cookingSteps.length || 1} 步 · {producedServings} 份
+            第 {currentStep + 1}/{cookingSteps.length || 1} 步 · {producedServings.trim() ? `${producedServings.trim()} 份` : "份数待确认"}
           </Text>
         </View>
 

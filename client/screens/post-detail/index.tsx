@@ -112,6 +112,7 @@ export default function PostDetailScreen() {
   const authFetch = useAuthFetch();
 
   const [post, setPost] = useState<Post | null>(null);
+  const isOwnPost = post !== null && post.user_id === user?.id;
   const [loading, setLoading] = useState(true);
   const [detailError, setDetailError] = useState<"unavailable" | "load" | null>(null);
   const [isFollowing, setIsFollowing] = useState(false);
@@ -261,6 +262,7 @@ export default function PostDetailScreen() {
     if (!isAuthenticated || !post || !params.pendingAction) return;
     const pendingAction = params.pendingAction;
     router.setParams({ pendingAction: undefined, commentId: undefined });
+    if (pendingAction === "follow" && isOwnPost) return;
     if (pendingAction === "comment") {
       setIsCommentComposerVisible(true);
       return;
@@ -273,7 +275,7 @@ export default function PostDetailScreen() {
       collect: "收藏帖子",
     };
     Alert.alert("已返回原帖", `请再次点击“${actionLabel[pendingAction]}”完成操作。`);
-  }, [isAuthenticated, params.pendingAction, post?.id]);
+  }, [isAuthenticated, isOwnPost, params.pendingAction, post?.id]);
 
   const handleLike = async () => {
     if (!post) return;
@@ -304,7 +306,7 @@ export default function PostDetailScreen() {
       promptForLogin("登录后关注", "登录后即可关注这位创作者。", "follow");
       return;
     }
-    if (post.user_id === user?.id) return;
+    if (isOwnPost) return;
     const previous = isFollowing;
     setFollowPending(true);
     setIsFollowing(!previous);
@@ -561,24 +563,25 @@ export default function PostDetailScreen() {
               </View>
             </TouchableOpacity>
 
-            {/* 关注按钮 */}
-            <TouchableOpacity
-              disabled={followPending}
-              onPress={() => void handleFollow()}
-              className={`shrink-0 px-3 py-1 rounded-full border ${followPending ? "opacity-60" : ""} ${
-                isFollowing
-                  ? "bg-background-secondary border-line"
-                  : "bg-brand-fill border-brand"
-              }`}
-            >
-              <Text
-                className={`text-[11px] font-bold ${
-                  isFollowing ? "text-copy-muted" : "text-white"
+            {!isOwnPost && (
+              <TouchableOpacity
+                disabled={followPending}
+                onPress={() => void handleFollow()}
+                className={`shrink-0 px-3 py-1 rounded-full border ${followPending ? "opacity-60" : ""} ${
+                  isFollowing
+                    ? "bg-background-secondary border-line"
+                    : "bg-brand-fill border-brand"
                 }`}
               >
+                <Text
+                  className={`text-[11px] font-bold ${
+                    isFollowing ? "text-copy-muted" : "text-white"
+                  }`}
+                >
                   {followPending ? "处理中" : isFollowing ? "已关注" : "+ 关注"}
-              </Text>
-            </TouchableOpacity>
+                </Text>
+              </TouchableOpacity>
+            )}
           </View>
 
           <View className="shrink-0 flex-row items-center gap-2">

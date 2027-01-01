@@ -101,7 +101,7 @@ export default function RecipeImport() {
             <TextInput className={field} accessibilityLabel="公开菜谱链接" placeholder="https://…" keyboardType="url"
               autoCapitalize="none" autoCorrect={false} editable={!busy} value={link} maxLength={384}
               onChangeText={value => { setLink(value); setRights(false); setExisting(null); setError(""); }} />
-            <TouchableOpacity accessibilityRole="checkbox" accessibilityState={{ checked: rights }} disabled={busy}
+            <TouchableOpacity accessibilityRole="checkbox" aria-checked={rights} accessibilityState={{ checked: rights }} disabled={busy}
               onPress={() => setRights(!rights)} className="rounded-xl bg-brand-soft p-4">
               <Text className="font-bold text-brand">{rights ? "已确认 ·" : "□"} 我有权导入这条公开菜谱</Text>
             </TouchableOpacity>
@@ -112,7 +112,7 @@ export default function RecipeImport() {
           <Text className="text-sm leading-6 text-copy-muted">只使用有权分享的素材。点击 AI 识别会将所选内容发送至配置的模型服务。</Text>
           {photo ? <>
             <Image source={{ uri: photo }} resizeMode="contain" className="h-52 w-full rounded-xl bg-surface" />
-            <TouchableOpacity accessibilityRole="checkbox" accessibilityState={{ checked: rights }} disabled={busy}
+            <TouchableOpacity accessibilityRole="checkbox" aria-checked={rights} accessibilityState={{ checked: rights }} disabled={busy}
               onPress={() => setRights(!rights)} className="rounded-xl bg-brand-soft p-4">
               <Text className="font-bold text-brand">{rights ? "已确认 ·" : "□"} 我有权使用此图片并同意发送识别</Text>
             </TouchableOpacity>

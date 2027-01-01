@@ -1,11 +1,11 @@
 import React from "react";
 import renderer, { act } from "react-test-renderer";
-import { Dimensions, Keyboard, Modal, Platform, ScrollView, View, type KeyboardEvent } from "react-native";
+import { Alert, Dimensions, Keyboard, Modal, Platform, ScrollView, View, type KeyboardEvent } from "react-native";
 
 const mockFetch = jest.fn();
 const mockPost = jest.fn(async () => ({ id: 1, user_id: 1, username: "食友", content: "正文", likes_count: 0, created_at: "2026-10-01T00:00:00Z" }));
 const mockRouter = { setParams: jest.fn(), push: jest.fn(), back: jest.fn() };
-const mockParams = { id: 1 };
+const mockParams: { id: number; pendingAction?: string } = { id: 1 };
 jest.mock("expo-router", () => ({ useFocusEffect: (callback: () => void) => require("react").useEffect(callback, [callback]) }));
 jest.mock("@/hooks/useSafeRouter", () => ({ useSafeRouter: () => mockRouter, useSafeSearchParams: () => mockParams }));
 jest.mock("@/contexts/AuthContext", () => ({
@@ -88,6 +88,26 @@ test("Android composer follows its own measured window and keeps controls outsid
     if (tree) act(() => tree.unmount());
     jest.restoreAllMocks();
     Platform.OS = originalOS;
+  }
+});
+
+test.each([1, 2])("shows follow only for another author, including after login (author %i)", async authorId => {
+  const alert = jest.spyOn(Alert, "alert").mockImplementation(() => undefined);
+  const post = { id: 1, user_id: authorId, username: "食友", content: "正文", likes_count: 0, created_at: "2026-10-01T00:00:00Z" };
+  mockPost.mockResolvedValueOnce(post);
+  mockParams.pendingAction = "follow";
+  mockRouter.setParams.mockClear();
+  let tree!: renderer.ReactTestRenderer;
+  try {
+    await act(async () => { tree = renderer.create(<PostDetailScreen />); });
+    expect(JSON.stringify(tree.toJSON())).toContain("正文");
+    expect(JSON.stringify(tree.toJSON()).includes("+ 关注")).toBe(authorId !== 1);
+    expect(mockRouter.setParams).toHaveBeenCalledWith({ pendingAction: undefined, commentId: undefined });
+    expect(alert.mock.calls.some(([, message]) => message?.includes("关注作者"))).toBe(authorId !== 1);
+  } finally {
+    delete mockParams.pendingAction;
+    if (tree) act(() => tree.unmount());
+    alert.mockRestore();
   }
 });
 

@@ -122,7 +122,7 @@ export class SqliteRealtimeVoiceRepository implements RealtimeVoiceRepository {
   async emitEvent(sessionId: string, eventType: string, payload: Record<string, unknown>) {
     return this.atomic(() => {
       if ((eventType === "response.cancelled" || eventType === "response.failed")
-        && !this.database.prepare(eligibleAnswer).get(sessionId, payload.turnId)) return 0;
+        && !this.canWriteAnswer(sessionId, payload.turnId)) return 0;
       return this.event(sessionId, eventType, payload);
     });
   }
@@ -130,12 +130,9 @@ export class SqliteRealtimeVoiceRepository implements RealtimeVoiceRepository {
   async appendResponseDelta(input: { sessionId: string; userId: number; turnId: string; runId: string; index: number;
     delta: string; firstResponseMs: number }) {
     return this.atomic(() => {
-      const eligible = this.database.prepare(`${eligibleAnswer} AND s.user_id=? AND t.agent_run_id=?`)
-        .get(input.sessionId, input.turnId, input.userId, input.runId);
-      if (!eligible) return false;
+      if (!this.canWriteAnswer(input.sessionId, input.turnId, input)) return false;
       this.event(input.sessionId, "response.text.delta", { turnId: input.turnId, index: input.index, delta: input.delta, upstream: true });
-      this.database.prepare("UPDATE realtime_voice_sessions SET first_response_ms=COALESCE(first_response_ms,?) WHERE id=?")
-        .run(input.firstResponseMs, input.sessionId);
+      this.recordFirstResponse(input.sessionId, input.firstResponseMs);
       return true;
     });
   }
@@ -149,15 +146,14 @@ export class SqliteRealtimeVoiceRepository implements RealtimeVoiceRepository {
 
   async completeResponse(input: { sessionId: string; turnId: string; text: string; status: string; firstResponseMs: number }) {
     this.atomic(() => {
-      if (!this.database.prepare(eligibleAnswer).get(input.sessionId, input.turnId)) return;
+      if (!this.canWriteAnswer(input.sessionId, input.turnId)) return;
       const alreadyStreamed = this.database.prepare(`SELECT 1 FROM realtime_voice_events
         WHERE session_id=? AND event_type='response.text.delta' AND json_extract(payload_json,'$.turnId')=? LIMIT 1`)
         .get(input.sessionId, input.turnId);
       if (!alreadyStreamed) input.text.split(/(?<=[。！？!?])/).filter(Boolean).forEach((delta, index) =>
         this.event(input.sessionId, "response.text.delta", { turnId: input.turnId, index, delta, upstream: false }));
       this.event(input.sessionId, "response.completed", { turnId: input.turnId, text: input.text, status: input.status });
-      this.database.prepare("UPDATE realtime_voice_sessions SET first_response_ms=COALESCE(first_response_ms,?) WHERE id=?")
-        .run(input.firstResponseMs, input.sessionId);
+      this.recordFirstResponse(input.sessionId, input.firstResponseMs);
     });
   }
 
@@ -181,12 +177,20 @@ export class SqliteRealtimeVoiceRepository implements RealtimeVoiceRepository {
     return this.database.prepare("SELECT * FROM realtime_voice_sessions WHERE id=? AND user_id=?").get(sessionId, userId) as Row | undefined;
   }
   private atomic<T>(work: () => T) { return this.database.transaction(work)(); }
+  private canWriteAnswer(sessionId: string, turnId: unknown, scope?: { userId: number; runId: string }) {
+    if (typeof turnId !== "string") return false;
+    const filter = scope ? " AND s.user_id=? AND t.agent_run_id=?" : "";
+    return Boolean(this.database.prepare(eligibleAnswer + filter)
+      .get(sessionId, turnId, ...(scope ? [scope.userId, scope.runId] : [])));
+  }
+  private recordFirstResponse(sessionId: string, firstResponseMs: number) {
+    this.database.prepare("UPDATE realtime_voice_sessions SET first_response_ms=COALESCE(first_response_ms,?) WHERE id=?")
+      .run(firstResponseMs, sessionId);
+  }
   private event(sessionId: string, eventType: string, payload: Record<string, unknown>) {
-    const sequence = Number((this.database.prepare(`SELECT COALESCE(MAX(sequence),0)+1 AS value FROM realtime_voice_events WHERE session_id=?`)
-      .get(sessionId) as { value: number }).value);
-    this.database.prepare(`INSERT INTO realtime_voice_events(session_id,sequence,event_type,payload_json) VALUES(?,?,?,?)`)
-      .run(sessionId, sequence, eventType, JSON.stringify(payload));
-    return sequence;
+    return Number(this.database.prepare(`INSERT INTO realtime_voice_events(session_id,sequence,event_type,payload_json)
+      SELECT ?,COALESCE(MAX(sequence),0)+1,?,? FROM realtime_voice_events WHERE session_id=? RETURNING sequence`)
+      .pluck().get(sessionId, eventType, JSON.stringify(payload), sessionId));
   }
   private object(value: unknown) {
     if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;

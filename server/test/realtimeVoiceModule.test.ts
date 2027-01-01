@@ -353,6 +353,22 @@ describe("realtime voice module", () => {
     assert.deepEqual(await repository.recentAnswers("session-other", 42), []);
   });
 
+  test("SQLite scopes stream writes, sequences events per session and retains first response timing", async (t) => {
+    const { database, repository } = voiceDatabase();
+    t.after(() => database.close());
+    database.prepare(`INSERT INTO realtime_voice_sessions(id,user_id,status,expires_at)
+      VALUES('session-2',42,'active',datetime('now','+1 hour'))`).run();
+    const input = { sessionId: "session-1", userId: 42, turnId: "turn-1", runId: "run-1",
+      index: 1, delta: "开火", firstResponseMs: 41 };
+    assert.equal(await repository.appendResponseDelta({ ...input, userId: 43 }), false);
+    assert.equal(await repository.appendResponseDelta({ ...input, runId: "other" }), false);
+    assert.equal(await repository.appendResponseDelta(input), true);
+    assert.equal(await repository.emitEvent("session-2", "session.started", {}), 1);
+    await repository.completeResponse({ ...input, text: "开火", status: "completed", firstResponseMs: 85 });
+    assert.deepEqual((await repository.events("session-1", 0)).map(e => e.sequence), [1, 2]);
+    assert.equal(database.prepare("SELECT first_response_ms FROM realtime_voice_sessions WHERE id='session-1'").pluck().get(), 41);
+  });
+
   test("SQLite commits only one terminal event when failure races cancellation", async (t) => {
     const { database, repository } = voiceDatabase();
     t.after(() => database.close());

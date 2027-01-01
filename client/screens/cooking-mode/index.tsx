@@ -165,7 +165,7 @@ export default function CookingModeScreen() {
   // 🎙️ Live Direct Voice HUD Toast State (底栏上方半透明 HUD 悬浮卡片状态)
   const [voiceHudState, setVoiceHudState] = useState<{
     visible: boolean;
-    type: "listening" | "processing" | "result";
+    type: "listening" | "processing" | "result" | "notice";
     userText?: string;
     aiText?: string;
     actionDoneText?: string;
@@ -401,9 +401,11 @@ export default function CookingModeScreen() {
     discardRecording: discardVoiceRecording,
   } = useVoiceRecorder({
     focused,
-    onDiscard: () => {
+    onDiscard: (reason) => {
       voiceGeneration.current += 1;
-      setVoiceHudState({ visible: false, type: "listening" });
+      setVoiceHudState(reason === "offline"
+        ? { visible: true, type: "notice", aiText: "网络中断，本轮录音已取消，请联网后手动重试" }
+        : { visible: false, type: "listening" });
       if (voiceHudTimerRef.current) clearTimeout(voiceHudTimerRef.current);
       voiceHudTimerRef.current = null;
       void stopVoiceOutput();
@@ -484,7 +486,7 @@ export default function CookingModeScreen() {
       Alert.alert("需要屏幕确认", message);
       setVoiceHudState({ visible: true, type: "result", aiText: message });
     },
-    onError: (message) => setVoiceHudState({ visible: true, type: "result", aiText: message }),
+    onError: (message) => setVoiceHudState({ visible: true, type: "notice", aiText: message }),
   });
 
   // 🎙️ Direct Voice Mic Handler (点击底栏麦克风直接唤起/停止半透明 HUD 卡片与麦克风)
@@ -494,8 +496,8 @@ export default function CookingModeScreen() {
     } catch {}
 
     if (realtimeVoice.active) {
+      setVoiceHudState({ visible: false, type: "listening" });
       void realtimeVoice.stop();
-      void stopVoiceOutput();
       return;
     }
     if (isVoiceRecording) {
@@ -503,25 +505,31 @@ export default function CookingModeScreen() {
       return;
     }
 
-    if (voiceHudTimerRef.current) clearTimeout(voiceHudTimerRef.current);
-    setVoiceHudState({
-      visible: true,
-      type: "listening",
-    });
+    const beginListening = () => {
+      if (!focused || !isVoiceScopeCurrent()) return;
+      if (voiceHudTimerRef.current) clearTimeout(voiceHudTimerRef.current);
+      setVoiceHudState({ visible: true, type: "listening" });
+      if (realtimeVoice.supported) void realtimeVoice.start();
+      else toggleVoiceRecording();
+    };
     if (realtimeVoice.supported) {
-      const disclosure = "持续语音仅在本次做饭页面前台监听；退出、静音或关闭页面会立即停止。原始音频不长期保存。是否开启？";
+      const processing = Platform.OS === "web"
+        ? "浏览器可能将音频发送给其语音识别服务，识别结果会发送给食光烙记。"
+        : "录音片段会发送给食光烙记进行转写，原始音频不长期保存。";
+      const disclosure = `持续语音仅在做饭页面前台监听，静音或离开页面会停止监听。${processing}是否开启？`;
       if (Platform.OS === "web" && typeof window !== "undefined") {
-        if (window.confirm(disclosure)) void realtimeVoice.start();
+        if (window.confirm(disclosure)) beginListening();
       } else {
         Alert.alert("开启连续语音", disclosure, [
           { text: "取消", style: "cancel" },
-          { text: "开启", onPress: () => void realtimeVoice.start() },
+          { text: "开启", onPress: beginListening },
         ]);
       }
       return;
     }
-    toggleVoiceRecording();
+    beginListening();
   };
+  const connectingVoice = realtimeVoice.state === "connecting";
 
   const formatTime = (seconds: number): string => {
     const mins = Math.floor(seconds / 60);
@@ -1135,32 +1143,34 @@ export default function CookingModeScreen() {
 
       {/* LIVE SEMI-TRANSPARENT FROSTED GLASS VOICE HUD TOAST */}
       {voiceHudState.visible && (
-        <View className="absolute bottom-24 left-4 right-4 z-50 bg-surface/95 backdrop-blur-md rounded-2xl p-4 border border-line shadow-2xl">
+        <View className="absolute bottom-32 left-4 right-4 z-50 bg-surface/95 backdrop-blur-md rounded-2xl p-4 border border-line shadow-2xl">
           <View className="flex-row items-center justify-between mb-2 pb-1.5 border-b border-line">
-            <View className="flex-row items-center gap-2">
+            <View className="flex-1 flex-row items-center gap-2">
               <View
                 className={`w-2.5 h-2.5 rounded-full ${
                   realtimeVoice.muted ? "bg-copy-muted" : realtimeVoice.active || isVoiceRecording ? "bg-critical-fill" : "bg-brand-fill"
                 }`}
               />
-              <Text className="text-xs font-black text-brand-strong tracking-wide">
-                {realtimeVoice.active
+              <Text className="flex-1 text-xs font-black text-brand-strong tracking-wide">
+                {connectingVoice
+                  ? "正在连接持续语音，点麦克风取消"
+                  : realtimeVoice.active
                   ? realtimeVoice.muted ? "持续监听已静音，点麦克风恢复" : realtimeVoice.state === "reconnecting" ? "连接较弱，正在恢复连续语音..." : Platform.OS === "web" ? "连续语音已开启，可直接说话或插话" : "连续语音已开启，请等回复结束后再说话"
                   : isVoiceRecording
                   ? "正在录制本轮语音，请说话..."
                   : isVoiceTranscribing || voiceHudState.type === "processing"
                   ? "正在调用 AI 大模型解答中..."
-                  : "AI 厨艺语音解答"}
+                  : voiceHudState.type === "notice" ? "语音提示" : "AI 厨艺语音解答"}
               </Text>
             </View>
             {realtimeVoice.active ? (
               <TouchableOpacity
-                onPress={() => void realtimeVoice.toggleMute()}
+                onPress={connectingVoice ? handleToggleDirectMic : () => void realtimeVoice.toggleMute()}
                 accessibilityRole="button"
-                accessibilityLabel={realtimeVoice.muted ? "恢复持续监听" : "静音持续监听"}
-                className="ml-auto mr-2 h-7 w-7 items-center justify-center rounded-full bg-background-secondary"
+                accessibilityLabel={connectingVoice ? "取消开启持续监听" : realtimeVoice.muted ? "恢复持续监听" : "静音持续监听"}
+                className="mx-1 h-10 w-10 items-center justify-center rounded-full bg-background-secondary"
               >
-                <FontAwesome6 name={realtimeVoice.muted ? "microphone-slash" : "microphone"} size={10} colorClassName="accent-copy-muted" />
+                <FontAwesome6 name={realtimeVoice.muted ? "microphone-slash" : "microphone"} size={14} colorClassName="accent-copy-muted" />
               </TouchableOpacity>
             ) : null}
             {voiceSource ? (
@@ -1169,20 +1179,24 @@ export default function CookingModeScreen() {
               </Text>
             ) : null}
             <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="关闭语音助手"
               onPress={() => {
-                if (isVoiceRecording) stopVoiceRecording();
-                if (realtimeVoice.active) void realtimeVoice.stop();
-                void stopVoiceOutput();
                 setVoiceHudState((prev) => ({ ...prev, visible: false }));
+                if (isVoiceRecording || isVoiceTranscribing) discardVoiceRecording();
+                if (realtimeVoice.active) void realtimeVoice.stop();
+                else void stopVoiceOutput();
               }}
-              className="w-6 h-6 rounded-full bg-background-secondary border border-line items-center justify-center active:bg-background-secondary"
+              className="w-10 h-10 rounded-full bg-background-secondary border border-line items-center justify-center active:bg-background-secondary"
             >
               <FontAwesome6 name="xmark" size={11} colorClassName="accent-ink" />
             </TouchableOpacity>
           </View>
 
           {/* Listening State Mode */}
-          {voiceHudState.type === "listening" ? (
+          {voiceHudState.type === "notice" ? (
+            <Text accessibilityLiveRegion="polite" className="text-xs font-bold text-copy-muted">{voiceHudState.aiText}</Text>
+          ) : voiceHudState.type === "listening" ? (
             <View className="gap-2">
               {voiceHudState.userText ? (
                 <View className="flex-row items-start gap-1.5 bg-brand-soft p-2.5 rounded-xl border border-brand/20">
@@ -1191,7 +1205,7 @@ export default function CookingModeScreen() {
                 </View>
               ) : (
                 <Text className="text-xs font-bold text-copy-muted">
-                  请直接说出问题，或点击下方常用指令：
+                  {connectingVoice || realtimeVoice.muted ? "可以点击下方常用指令" : "请直接说出问题，或点击下方常用指令："}
                 </Text>
               )}
 

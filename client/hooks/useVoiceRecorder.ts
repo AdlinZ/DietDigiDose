@@ -4,6 +4,7 @@ import { Audio } from "expo-av";
 import * as FileSystem from "expo-file-system/legacy";
 import { useAuthFetch } from "@/contexts/AuthContext";
 import { aiApi, waitForAgentRun } from "@/services/api";
+import { isVoiceOffline, useVoiceNetwork } from "./useVoiceNetwork";
 
 // expo-av's native stop/unload APIs operate on a platform singleton, not an
 // individual Recording. Keep ownership through cleanup, including across mounts.
@@ -36,7 +37,7 @@ interface VoiceRecorderOptions {
   /** Whether the owning route is focused; refocusing never resumes capture. */
   focused?: boolean;
   /** Invalidate downstream voice work when capture ownership is lost. */
-  onDiscard?: () => void;
+  onDiscard?: (reason?: "offline") => void;
   /** 识别中的临时文本，用于更新 UI。 */
   onSpeechResult?: (text: string) => void;
   /** 一轮录音完成后的最终文本。无论自动停顿或手动结束，都只触发一次。 */
@@ -66,7 +67,7 @@ export function useVoiceRecorder({ scopeKey, focused = true, onDiscard, onSpeech
   const onDiscardRef = useRef(onDiscard);
   useLayoutEffect(() => { onDiscardRef.current = onDiscard; }, [onDiscard]);
   const foreground = useRef(AppState.currentState !== "background" && AppState.currentState !== "inactive");
-  const discardCapture = useCallback(() => {
+  const discardCapture = useCallback((reason?: "offline") => {
     generation.current += 1;
     pendingStart.current = null;
     const recorder = mediaRecorderRef.current;
@@ -79,15 +80,22 @@ export function useVoiceRecorder({ scopeKey, focused = true, onDiscard, onSpeech
     cleanupAudioRef.current?.(); cleanupAudioRef.current = null;
     const native = nativeRecordingRef.current; nativeRecordingRef.current = null;
     if (native) void native.stop().catch(() => undefined);
-    onDiscardRef.current?.();
+    onDiscardRef.current?.(reason);
   }, []);
-  const discardRecording = useCallback(() => {
+  const discardRecording = useCallback((reason?: "offline") => {
     if (!isCurrent()) return;
-    discardCapture();
+    discardCapture(reason);
     setIsRecording(false);
     setIsTranscribing(false);
-    setStatusText("");
+    setStatusText(reason === "offline" ? "网络中断，本轮录音已取消，请联网后手动重试" : "");
   }, [discardCapture, isCurrent]);
+  const onOffline = useCallback(() => {
+    // The cooking screen mounts both recorders. An idle one must not hide the other's warning.
+    if (pendingStart.current !== null || nativeRecordingRef.current || mediaRecorderRef.current) {
+      discardRecording("offline");
+    }
+  }, [discardRecording]);
+  useVoiceNetwork(onOffline);
   useLayoutEffect(() => {
     currentScope.current = scope;
     disposed.current = false;
@@ -209,6 +217,9 @@ export function useVoiceRecorder({ scopeKey, focused = true, onDiscard, onSpeech
     transcriptRef.current = "";
     submittedRef.current = false;
     emptyNotifiedRef.current = false;
+    const offline = await isVoiceOffline();
+    if (!isSessionCurrent()) return;
+    if (offline) return discardRecording("offline");
 
     if (Platform.OS !== "web") {
       let release: (() => void) | undefined;
@@ -367,7 +378,8 @@ export function useVoiceRecorder({ scopeKey, focused = true, onDiscard, onSpeech
       } catch (err) {
         if (recorder) {
           recorder.onstop = null;
-          if (recorder.state !== "inactive") recorder.stop();
+          recorder.ondataavailable = null;
+          try { if (recorder.state !== "inactive") recorder.stop(); } catch { /* Release the stream below. */ }
         }
         releaseStream?.();
         closeAudioContext?.();
@@ -385,7 +397,7 @@ export function useVoiceRecorder({ scopeKey, focused = true, onDiscard, onSpeech
       setIsRecording(false);
       setStatusText("");
     }
-  }, [authFetch, emitEmptySpeech, emitFinalTranscript, focused, isCurrent, onSpeechResult]);
+  }, [authFetch, discardRecording, emitEmptySpeech, emitFinalTranscript, focused, isCurrent, onSpeechResult]);
 
   const toggleRecording = useCallback(() => {
     if (isRecording) {

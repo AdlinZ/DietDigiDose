@@ -2,6 +2,7 @@ import React from "react";
 import renderer, { act } from "react-test-renderer";
 import { Alert, AppState, Linking, Platform } from "react-native";
 import { Audio } from "expo-av";
+import * as Network from "expo-network";
 import * as FileSystem from "expo-file-system/legacy";
 import { aiApi, waitForAgentRun } from "@/services/api";
 import { useVoiceRecorder } from "./useVoiceRecorder";
@@ -11,6 +12,11 @@ const mockPrepareRecording = jest.fn();
 const mockStartRecording = jest.fn();
 jest.mock("@/contexts/AuthContext", () => ({
   useAuthFetch: () => mockAuthFetch,
+}));
+
+jest.mock("expo-network", () => ({
+  addNetworkStateListener: jest.fn(() => ({ remove: jest.fn() })),
+  getNetworkStateAsync: jest.fn(async () => ({ isConnected: true })),
 }));
 
 jest.mock("expo-av", () => ({
@@ -464,11 +470,36 @@ describe("useVoiceRecorder", () => {
     expect(onSpeechEmpty).not.toHaveBeenCalled();
   });
 
-  test.each(["stop", "discard", "blur", "background"])("%s while web microphone permission is pending releases the late stream", async reason => {
+  test.each(["ios", "web"] as const)("%s does not prompt for microphone access while offline", async platform => {
+    Platform.OS = platform;
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    const getUserMedia = jest.fn();
+    if (platform === "web") {
+      Object.defineProperty(globalThis, "navigator", { configurable: true, value: { onLine: false, mediaDevices: { getUserMedia } } });
+    } else jest.mocked(Network.getNetworkStateAsync).mockResolvedValueOnce({ isInternetReachable: false });
+    try {
+      await act(async () => { tree = renderer.create(<TestComponent />); });
+      await act(async () => { await recorderHook.startRecording(); });
+      expect(recorderHook.isRecording).toBe(false);
+      expect(recorderHook.statusText).toContain("请联网后手动重试");
+      expect(getUserMedia).not.toHaveBeenCalled();
+      expect(Audio.requestPermissionsAsync).not.toHaveBeenCalled();
+    } finally {
+      if (previous) Object.defineProperty(globalThis, "navigator", previous);
+      else Reflect.deleteProperty(globalThis, "navigator");
+    }
+  });
+
+  test.each(["stop", "discard", "blur", "background", "offline"])("%s while web microphone permission is pending releases the late stream", async reason => {
     Platform.OS = "web";
     const pending = deferred<any>();
     const stop = jest.fn();
     const previous = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    const add = Object.getOwnPropertyDescriptor(window, "addEventListener");
+    const remove = Object.getOwnPropertyDescriptor(window, "removeEventListener");
+    const listeners = new Map<string, () => void>();
+    Object.defineProperty(window, "addEventListener", { configurable: true, value: (key: string, fn: () => void) => listeners.set(key, fn) });
+    Object.defineProperty(window, "removeEventListener", { configurable: true, value: (key: string) => listeners.delete(key) });
     Object.defineProperty(globalThis, "navigator", { configurable: true, value: { mediaDevices: { getUserMedia: jest.fn(() => pending.promise) } } });
     try {
       await act(async () => { tree = renderer.create(<TestComponent />); });
@@ -477,6 +508,7 @@ describe("useVoiceRecorder", () => {
       act(() => {
         if (reason === "blur") tree!.update(<TestComponent focused={false} />);
         else if (reason === "background") jest.mocked(AppState.addEventListener).mock.calls.at(-1)![1]("background");
+        else if (reason === "offline") listeners.get("offline")!();
         else if (reason === "discard") recorderHook.discardRecording();
         else recorderHook.stopRecording();
       });
@@ -484,14 +516,20 @@ describe("useVoiceRecorder", () => {
       expect(stop).toHaveBeenCalledTimes(1);
       expect(aiApi.transcribe).not.toHaveBeenCalled();
       expect(recorderHook.isRecording).toBe(false);
-      expect(recorderHook.statusText).toBe("");
+      if (reason === "offline") expect(recorderHook.statusText).toContain("请联网后手动重试");
+      else expect(recorderHook.statusText).toBe("");
     } finally {
+      act(() => { tree?.unmount(); tree = null; });
+      if (add) Object.defineProperty(window, "addEventListener", add);
+      else Reflect.deleteProperty(window, "addEventListener");
+      if (remove) Object.defineProperty(window, "removeEventListener", remove);
+      else Reflect.deleteProperty(window, "removeEventListener");
       if (previous) Object.defineProperty(globalThis, "navigator", previous);
       else Reflect.deleteProperty(globalThis, "navigator");
     }
   });
 
-  test.each(["stop", "setup failure", "hidden", "pagehide", "blur"])("web callbacks cannot affect a newer session (%s)", async reason => {
+  test.each(["stop", "setup failure", "hidden", "pagehide", "blur", "offline"])("web callbacks cannot affect a newer session (%s)", async reason => {
     const setupFailure = reason === "setup failure";
     Platform.OS = "web";
     const oldStop = jest.fn();
@@ -535,6 +573,7 @@ describe("useVoiceRecorder", () => {
       const staleOnData = recordings[0].ondataavailable;
       if (!setupFailure) act(() => {
         if (reason === "blur") tree!.update(<TestComponent focused={false} />);
+        else if (reason === "offline") listeners.get("offline")?.();
         else if (reason === "hidden") {
           Object.defineProperty(document, "hidden", { configurable: true, value: true });
           listeners.get("visibilitychange")!();
@@ -565,7 +604,7 @@ describe("useVoiceRecorder", () => {
     }
   });
 
-  test.each(["background", "blur", "discard"])("discards capture without ASR on %s, and never resumes automatically", async reason => {
+  test.each(["background", "blur", "discard", "offline"])("discards capture without ASR on %s, and never resumes automatically", async reason => {
     const recording = { stopAndUnloadAsync: jest.fn().mockResolvedValue(undefined), getURI: jest.fn() };
     jest.mocked(Audio.requestPermissionsAsync).mockResolvedValue({ granted: true } as never);
     jest.mocked(Audio.setAudioModeAsync).mockResolvedValue(undefined);
@@ -575,8 +614,10 @@ describe("useVoiceRecorder", () => {
     await act(async () => {
       if (reason === "background") jest.mocked(AppState.addEventListener).mock.calls.at(-1)![1]("background");
       else if (reason === "blur") tree!.update(<TestComponent focused={false} />);
+      else if (reason === "offline") jest.mocked(Network.addNetworkStateListener).mock.calls.at(-1)?.[0]({ isConnected: false });
       else recorderHook.discardRecording();
     });
+    expect(recording.stopAndUnloadAsync).toHaveBeenCalledTimes(1);
     await act(async () => { recorderHook.discardRecording(); recorderHook.discardRecording(); });
     expect(recording.stopAndUnloadAsync).toHaveBeenCalledTimes(1);
     expect(aiApi.transcribe).not.toHaveBeenCalled();
@@ -584,6 +625,7 @@ describe("useVoiceRecorder", () => {
     await act(async () => {
       if (reason === "background") jest.mocked(AppState.addEventListener).mock.calls.at(-1)![1]("active");
       if (reason === "blur") tree!.update(<TestComponent focused />);
+      if (reason === "offline") jest.mocked(Network.addNetworkStateListener).mock.calls.at(-1)?.[0]({ isConnected: true });
     });
     expect(mockPrepareRecording).toHaveBeenCalledTimes(1);
     expect(onSpeechFinal).not.toHaveBeenCalled();

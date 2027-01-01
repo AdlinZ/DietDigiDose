@@ -324,6 +324,26 @@ describe("useRealtimeCookingVoice startup cleanup", () => {
     expect(voice.state).toBe("off");
   });
 
+  it.each(["android", "ios"] as const)("stops active %s capture before remote close and stays off on foreground", async platform => {
+    Platform.OS = platform;
+    await act(async () => { tree.unmount(); tree = renderer.create(<Harness onUpdate={value => { voice = value; }} />); });
+    let recording = false;
+    mockStartNativeRecording.mockImplementation(async () => { recording = true; });
+    mockStopNativeRecording.mockImplementation(async () => { recording = false; });
+    const change = jest.mocked(AppState.addEventListener).mock.calls.at(-1)![1];
+    await act(async () => { await voice.start(); });
+    expect(recording).toBe(true);
+    await act(async () => { change("background"); });
+    expect(recording).toBe(false);
+    expect(mockStopNativeRecording.mock.invocationCallOrder[0])
+      .toBeLessThan(jest.mocked(realtimeVoiceApi.close).mock.invocationCallOrder[0]);
+    await act(async () => { expect(await voice.start()).toBe(false); change("active"); });
+    expect(mockStartNativeRecording).toHaveBeenCalledTimes(1);
+    expect(voice.active).toBe(false);
+    await act(async () => { expect(await voice.start()).toBe(true); });
+    expect(recording).toBe(true);
+  });
+
   it("invalidates pending startup when the app backgrounds", async () => {
     let onChange!: (state: "background") => void;
     const spy = jest.spyOn(AppState, "addEventListener").mockImplementation((_event, listener) => {
@@ -407,6 +427,205 @@ describe("useRealtimeCookingVoice startup cleanup", () => {
     expect(voice.state).toBe("fallback");
     expect(options.onError).toHaveBeenCalledWith("native recorder failed");
   });
+  it.each(["create", "permission", "start"])("cancels pending %s when mute is pressed before capture is ready", async stage => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let recording = false;
+    if (stage === "create") jest.mocked(realtimeVoiceApi.create).mockImplementationOnce(async () => {
+      await gate;
+      return { session: createdSession, repeated: false };
+    });
+    if (stage === "permission") jest.mocked(Audio.requestPermissionsAsync).mockImplementationOnce(async () => {
+      await gate;
+      return { granted: true } as never;
+    });
+    mockStartNativeRecording.mockImplementation(async () => {
+      if (stage === "start") await gate;
+      recording = true;
+    });
+    mockStopNativeRecording.mockImplementation(async () => { recording = false; });
+    mockPauseNativeRecording.mockImplementation(async () => { recording = false; });
+    let starting!: Promise<boolean>;
+    let cancelling!: Promise<boolean>;
+    await act(async () => { starting = voice.start(); });
+    expect(voice.state).toBe("connecting");
+    await act(async () => { cancelling = voice.toggleMute(); });
+    await act(async () => { release(); await Promise.all([starting, cancelling]); });
+    expect(recording).toBe(false);
+    expect(voice.active).toBe(false);
+    expect(voice.session).toBeNull();
+    expect(mockStartNativeRecording).toHaveBeenCalledTimes(stage === "start" ? 1 : 0);
+    expect(realtimeVoiceApi.close).toHaveBeenCalledTimes(1);
+    expect(realtimeVoiceApi.heartbeat).not.toHaveBeenCalled();
+  });
+
+  it("does not queue the old mute flag behind a resume spanning a periodic heartbeat", async () => {
+    jest.useFakeTimers();
+    let recording = false;
+    mockStartNativeRecording.mockImplementation(async () => { recording = true; });
+    mockPauseNativeRecording.mockImplementation(async () => { recording = false; });
+    mockResumeNativeRecording.mockImplementation(async () => { recording = true; });
+    mockStopNativeRecording.mockImplementation(async () => { recording = false; });
+    try {
+      await act(async () => { await voice.start(); await voice.toggleMute(); });
+      // Resume just before the scheduled heartbeat. Its response arrives 200 ms later.
+      await act(async () => { jest.advanceTimersByTime(19_900); });
+      let resume!: Promise<boolean>;
+      jest.mocked(realtimeVoiceApi.heartbeat).mockImplementationOnce(async () => {
+        await new Promise(resolve => setTimeout(resolve, 200));
+        return { session: { ...createdSession, version: 3 } };
+      });
+      await act(async () => { resume = voice.toggleMute(); });
+      expect(recording).toBe(false);
+      await act(async () => { jest.advanceTimersByTime(200); await resume; });
+      expect(recording).toBe(true);
+      expect(voice.state).toBe("listening");
+      expect(voice.session?.status).toBe("active");
+      expect(jest.mocked(realtimeVoiceApi.heartbeat).mock.calls.map(([, , input]) => input.muted)).toEqual([true, false]);
+      await act(async () => { jest.advanceTimersByTime(20_000); });
+      expect(realtimeVoiceApi.heartbeat).toHaveBeenLastCalledWith(mockAuthFetch, createdSession.id,
+        expect.objectContaining({ muted: false, version: 3 }));
+    } finally { jest.useRealTimers(); }
+  });
+
+  it("does not resume the recorder when the server still reports a muted session", async () => {
+    await act(async () => { await voice.start(); await voice.toggleMute(); });
+    jest.mocked(realtimeVoiceApi.heartbeat).mockResolvedValueOnce({ session: { ...createdSession, version: 3, status: "muted" } });
+    await act(async () => { await voice.toggleMute(); });
+    expect(mockResumeNativeRecording).not.toHaveBeenCalled();
+    expect(voice.state).not.toBe("listening");
+  });
+
+  it.each(["stopped", "muted", "resumed", "offline"])("retires late Web recognition callbacks when %s", async phase => {
+    Platform.OS = "web";
+    const instances: FakeRecognition[] = [];
+    class FakeRecognition {
+      recording = false;
+      onstart?: () => void;
+      onend?: () => void;
+      onresult?: (event: unknown) => void;
+      constructor() { instances.push(this); }
+      start() { this.recording = true; this.onstart?.(); }
+      abort() { this.recording = false; }
+    }
+    Object.defineProperty(window, "SpeechRecognition", { configurable: true, value: FakeRecognition });
+    jest.useFakeTimers();
+    try {
+      await act(async () => { tree.unmount(); tree = renderer.create(<Harness onUpdate={value => { voice = value; }} />); });
+      await act(async () => { await voice.start(); });
+      const first = instances[0];
+      const lateResult = first.onresult!;
+      const lateStart = first.onstart!;
+      const lateEnd = first.onend!;
+      await act(async () => {
+        if (phase === "stopped") await voice.stop();
+        else if (phase === "offline") {
+          (jest.mocked(window.addEventListener).mock.calls.find(([event]) => event === "offline")![1] as () => void)();
+        } else {
+          await voice.toggleMute();
+          if (phase === "resumed") await voice.toggleMute();
+        }
+      });
+      await act(async () => {
+        // A queued permission/start callback can arrive after the first abort.
+        first.recording = true;
+        lateStart();
+        lateResult({ resultIndex: 0, results: [{ 0: { transcript: "过期模拟指令" }, isFinal: true }] });
+        lateEnd();
+        jest.advanceTimersByTime(500);
+      });
+      expect(first.recording).toBe(false);
+      expect(instances.filter(item => item.recording)).toHaveLength(phase === "resumed" ? 1 : 0);
+      expect(options.onTranscript).not.toHaveBeenCalled();
+      expect(realtimeVoiceApi.turn).not.toHaveBeenCalled();
+      expect(voice.state).toBe(phase === "resumed" ? "listening" : phase === "muted" ? "muted" : phase === "offline" ? "fallback" : "off");
+    } finally { Reflect.deleteProperty(window, "SpeechRecognition"); jest.useRealTimers(); }
+  });
+
+  it("cancels a pending Web end timer across a quick mute and resume", async () => {
+    Platform.OS = "web";
+    const start = jest.fn();
+    const recognizers: { onend?: () => void }[] = [];
+    Object.defineProperty(window, "SpeechRecognition", { configurable: true, value: class {
+      constructor() { recognizers.push(this); }
+      onend?: () => void;
+      onstart?: () => void;
+      start() { start(); this.onstart?.(); }
+      abort = jest.fn();
+    } });
+    jest.useFakeTimers();
+    try {
+      await act(async () => { await voice.start(); });
+      await act(async () => { recognizers[0].onend!(); await voice.toggleMute(); await voice.toggleMute(); });
+      await act(async () => { jest.advanceTimersByTime(500); });
+      expect(start).toHaveBeenCalledTimes(2);
+      expect(voice.state).toBe("listening");
+    } finally { Reflect.deleteProperty(window, "SpeechRecognition"); jest.useRealTimers(); }
+  });
+
+  it("starts a fresh session after offline without waiting for a stale resume heartbeat", async () => {
+    let release!: () => void;
+    const pendingResponse = new Promise<void>(done => { release = done; });
+    await act(async () => { await voice.start(); await voice.toggleMute(); });
+    jest.mocked(realtimeVoiceApi.heartbeat).mockImplementationOnce(async () => {
+      await pendingResponse;
+      return { session: { ...createdSession, version: 3 } };
+    });
+    let pending!: Promise<boolean>;
+    await act(async () => { pending = voice.toggleMute(); });
+    await act(async () => { networkChange({ isConnected: false }); });
+    await act(async () => { networkChange({ isConnected: true }); });
+    expect(mockResumeNativeRecording).not.toHaveBeenCalled();
+    expect(mockStartNativeRecording).toHaveBeenCalledTimes(1);
+    await act(async () => { expect(await voice.start()).toBe(true); });
+    let newMute!: Promise<boolean>;
+    await act(async () => { newMute = voice.toggleMute(); });
+    expect(realtimeVoiceApi.heartbeat).toHaveBeenCalledTimes(3);
+    await act(async () => { release(); await Promise.all([pending, newMute]); });
+    expect(mockResumeNativeRecording).not.toHaveBeenCalled();
+    expect(voice.muted).toBe(true);
+    expect(voice.session).toMatchObject({ status: "muted", version: 2 });
+  });
+
+  it.each(["muted", "closed", "expired"] as const)("refuses to capture when create returns a %s session", async status => {
+    jest.mocked(realtimeVoiceApi.create).mockResolvedValueOnce({ session: { ...createdSession, status }, repeated: true });
+    await act(async () => { expect(await voice.start()).toBe(false); });
+    expect(Audio.requestPermissionsAsync).not.toHaveBeenCalled();
+    expect(mockStartNativeRecording).not.toHaveBeenCalled();
+    expect(voice.session).toBeNull();
+    expect(realtimeVoiceApi.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes the original session if a response belongs to a different recorder", async () => {
+    await act(async () => { await voice.start(); await voice.toggleMute(); });
+    jest.mocked(realtimeVoiceApi.heartbeat).mockResolvedValueOnce({ session: { ...createdSession, id: "unrelated" } });
+    await act(async () => { await voice.toggleMute(); });
+    expect(mockResumeNativeRecording).not.toHaveBeenCalled();
+    expect(voice.active).toBe(false);
+    expect(realtimeVoiceApi.close).toHaveBeenCalledWith(mockAuthFetch, createdSession.id);
+  });
+
+  it.each(["mute", "resume"])("keeps Android paused after a failed %s heartbeat without issuing a second pause", async target => {
+    let recording = false;
+    mockStartNativeRecording.mockImplementation(async () => { recording = true; });
+    mockStopNativeRecording.mockImplementation(async () => { recording = false; });
+    mockPauseNativeRecording.mockImplementation(async () => {
+      // AudioStudio's Android recorder rejects a duplicate pause.
+      if (!recording) throw new Error("NOT_RECORDING_OR_ALREADY_PAUSED");
+      recording = false;
+    });
+    await act(async () => { await voice.start(); });
+    if (target === "resume") await act(async () => { await voice.toggleMute(); });
+    jest.mocked(realtimeVoiceApi.heartbeat).mockRejectedValueOnce(new ApiError("temporary", 503));
+    await act(async () => { await voice.toggleMute(); });
+    expect(recording).toBe(false);
+    expect(mockPauseNativeRecording).toHaveBeenCalledTimes(1);
+    expect(mockResumeNativeRecording).not.toHaveBeenCalled();
+    expect(mockStopNativeRecording).not.toHaveBeenCalled();
+    expect(voice.muted).toBe(true);
+    expect(voice.session?.status).toBe("muted");
+  });
+
   it("pauses the native microphone immediately even while the heartbeat hangs or fails", async () => {
     let recording = false;
     mockStartNativeRecording.mockImplementation(async () => { recording = true; });
@@ -417,12 +636,89 @@ describe("useRealtimeCookingVoice startup cleanup", () => {
     jest.mocked(realtimeVoiceApi.heartbeat).mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
     let pending!: Promise<boolean>;
     await act(async () => { pending = voice.toggleMute(); });
+    expect(mockPauseNativeRecording.mock.invocationCallOrder[0])
+      .toBeLessThan(jest.mocked(realtimeVoiceApi.heartbeat).mock.invocationCallOrder[0]);
     expect(recording).toBe(false);
     expect(voice.muted).toBe(true);
     expect(options.onStopOutput).toHaveBeenCalled();
     await act(async () => { reject(new Error("offline")); await pending; });
     expect(recording).toBe(false);
     expect(voice.muted).toBe(true);
+  });
+
+  it.each(["HTTP 503", "timeout", "connection lost"])("Web abort precedes a failed DDD heartbeat (%s), without a browser offline event", async failure => {
+    Platform.OS = "web";
+    let recording = false;
+    const order: string[] = [];
+    const start = jest.fn(() => { recording = true; });
+    Object.defineProperty(window, "SpeechRecognition", { configurable: true, value: class {
+      start = start;
+      abort() { recording = false; order.push("abort"); }
+    } });
+    try {
+      await act(async () => { await voice.start(); });
+      expect(recording).toBe(true);
+      jest.mocked(realtimeVoiceApi.heartbeat).mockImplementationOnce(async () => {
+        order.push(recording ? "still capturing" : "heartbeat");
+        if (failure === "HTTP 503") throw new ApiError("unavailable", 503);
+        throw new ApiTransportError(failure, null);
+      });
+      await act(async () => { await voice.toggleMute(); });
+      expect(order).toEqual(["abort", "heartbeat"]);
+      expect(recording).toBe(false);
+      expect(start).toHaveBeenCalledTimes(1);
+      if (failure === "HTTP 503") {
+        expect(voice.muted).toBe(true);
+        expect(voice.session?.status).toBe("muted");
+      } else {
+        expect(voice.active).toBe(false);
+        expect(options.onError).toHaveBeenCalledWith(expect.stringContaining("请检查网络后手动开启"));
+      }
+    } finally { Reflect.deleteProperty(window, "SpeechRecognition"); }
+  });
+
+  it.each([true, false])("tries stop when Web abort throws and reports unconfirmed release (stop succeeds: %s)", async succeeds => {
+    Platform.OS = "web";
+    let recording = false;
+    const stop = jest.fn(() => {
+      if (!succeeds) throw new Error("synthetic stop failure");
+      recording = false;
+    });
+    Object.defineProperty(window, "SpeechRecognition", { configurable: true, value: class {
+      start() { recording = true; }
+      abort() { throw new Error("synthetic abort failure"); }
+      stop = stop;
+    } });
+    try {
+      await act(async () => { await voice.start(); await voice.toggleMute(); });
+      expect(stop).toHaveBeenCalledTimes(1);
+      if (succeeds) {
+        expect(recording).toBe(false);
+        expect(voice.muted).toBe(true);
+      } else {
+        expect(voice.active).toBe(false);
+        expect(options.onError).toHaveBeenCalledWith(expect.stringContaining("无法确认麦克风已关闭"));
+        expect(realtimeVoiceApi.close).toHaveBeenCalledTimes(1);
+      }
+    } finally { Reflect.deleteProperty(window, "SpeechRecognition"); }
+  });
+
+  it.each(["network", "not-allowed"])("does not hide a failed release behind the Web %s notice", async error => {
+    Platform.OS = "web";
+    const engines: { onerror?: (event: { error: string }) => void }[] = [];
+    Object.defineProperty(window, "SpeechRecognition", { configurable: true, value: class {
+      constructor() { engines.push(this); }
+      onerror?: (event: { error: string }) => void;
+      start = jest.fn();
+      abort() { throw new Error("synthetic abort failure"); }
+      stop() { throw new Error("synthetic stop failure"); }
+    } });
+    try {
+      await act(async () => { await voice.start(); });
+      await act(async () => { engines[0].onerror?.({ error }); });
+      expect(voice.active).toBe(false);
+      expect(options.onError).toHaveBeenLastCalledWith(expect.stringContaining("无法确认麦克风已关闭"));
+    } finally { Reflect.deleteProperty(window, "SpeechRecognition"); }
   });
 
   it("coalesces rapid Web resume taps and never restarts after stop", async () => {
@@ -588,7 +884,7 @@ describe("useRealtimeCookingVoice startup cleanup", () => {
     } finally { jest.useRealTimers(); }
   });
 
-  it("never restarts Web recognition after a network error or offline event", async () => {
+  it.each(["network", "aborted"])("never restarts Web recognition after a %s error or offline event", async error => {
     Object.defineProperty(Platform, "OS", { value: "web", configurable: true });
     const start = jest.fn(); const abort = jest.fn();
     const recognitions: any[] = [];
@@ -600,7 +896,7 @@ describe("useRealtimeCookingVoice startup cleanup", () => {
     try {
       await act(async () => { tree.unmount(); tree = renderer.create(<Harness onUpdate={value => { voice = value; }} />); });
       await act(async () => { await voice.start(); });
-      await act(async () => { recognitions.at(-1).onerror({ error: "network" }); recognitions.at(-1).onend();  jest.advanceTimersByTime(1000); });
+      await act(async () => { recognitions.at(-1).onerror({ error }); recognitions.at(-1).onend();  jest.advanceTimersByTime(1000); });
       expect(start).toHaveBeenCalledTimes(1);
       expect(abort).toHaveBeenCalledTimes(1);
       await act(async () => { await voice.start(); (jest.mocked(window.addEventListener).mock.calls.find(([event]) => event === "offline")![1] as () => void)(); recognitions.at(-1).onend(); jest.advanceTimersByTime(1000); });
@@ -637,6 +933,35 @@ describe("useRealtimeCookingVoice startup cleanup", () => {
     await act(async () => { networkChange({ isConnected: false }); });
     expect(options.onError).toHaveBeenCalledWith(expect.stringContaining("无法确认麦克风已关闭"));
     expect(voice.active).toBe(false);
+    expect(realtimeVoiceApi.close).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["before", "after"])("retries only the close when its failure arrives %s connectivity returns", async timing => {
+    let reject!: (error: Error) => void;
+    jest.mocked(realtimeVoiceApi.close).mockReturnValueOnce(new Promise((_resolve, fail) => { reject = fail; }));
+    await act(async () => { await voice.start(); });
+    await act(async () => { networkChange({ isConnected: false }); });
+    expect(mockStopNativeRecording).toHaveBeenCalledTimes(1);
+    expect(realtimeVoiceApi.close).toHaveBeenCalledTimes(1);
+    const failClose = () => reject(new ApiTransportError("offline", null));
+    if (timing === "before") await act(async () => { failClose(); });
+    await act(async () => { networkChange({}); networkChange({ isInternetReachable: false }); });
+    expect(realtimeVoiceApi.close).toHaveBeenCalledTimes(1);
+    await act(async () => { networkChange({ isInternetReachable: true }); });
+    if (timing === "after") await act(async () => { failClose(); });
+    await act(async () => { networkChange({ isConnected: true }); });
+    expect(realtimeVoiceApi.close).toHaveBeenCalledTimes(2);
+    expect(realtimeVoiceApi.close).toHaveBeenLastCalledWith(mockAuthFetch, createdSession.id);
+    expect(voice.active).toBe(false);
+    expect(mockStartNativeRecording).toHaveBeenCalledTimes(1);
+    expect(mockResumeNativeRecording).not.toHaveBeenCalled();
+    expect(realtimeVoiceApi.heartbeat).not.toHaveBeenCalled();
+  });
+
+  it("does not retry a rejected close when connectivity changes", async () => {
+    jest.mocked(realtimeVoiceApi.close).mockRejectedValueOnce(new ApiError("expired", 403));
+    await act(async () => { await voice.start(); await voice.stop(); });
+    await act(async () => { networkChange({ isConnected: true }); });
     expect(realtimeVoiceApi.close).toHaveBeenCalledTimes(1);
   });
 
